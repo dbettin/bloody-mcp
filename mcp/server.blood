@@ -66,6 +66,12 @@ pub shareable service Handler {
     fn extension_request(_method: str, _params: str, mut _ctx: Context) -> Option<str> fails { jsonrpc.RpcError } {
         .None
     }
+
+    /// Runs alongside the server for as long as it serves, to announce changes that don't come
+    /// from a request, such as a file the server watches. Tell listening clients with
+    /// [[Watch.announce]], wait with [[Watch.sleep]], and return once [[Watch.stopping]] is
+    /// true; the server waits for it before it returns.
+    fn watch(_w: Watch) {}
 }
 
 /// The error for a `tools/call` naming a tool the server doesn't have (Invalid params).
@@ -449,7 +455,8 @@ pub const STDIO_WORKERS: u64 = 16
 /// Requests run at once, up to [[STDIO_WORKERS]], so answers can come out of order. A tool's
 /// progress is written while it runs, ahead of its result. `notifications/cancelled` cancels the
 /// request it names: [[Context.cancelled]] turns true and no result is sent. It also closes a
-/// `subscriptions/listen` stream, which otherwise hears about every change a tool reports.
+/// `subscriptions/listen` stream, which otherwise hears about every change a tool reports or
+/// [[Handler.watch]] announces.
 pub fn serve_stdio() needs { Handler, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
     let out: std.sync.Channel<str> = std.sync.Channel.unbounded<str>()
     let jobs: std.sync.Channel<Job> = std.sync.Channel.unbounded<Job>()
@@ -458,9 +465,13 @@ pub fn serve_stdio() needs { Handler, std.sys.Stdio, std.tasks.Tasks } fails { s
     // Releasing a channel's last sink closes it, so this one keeps `out` open until every
     // request's outbox is gone, and closes it for the writer after.
     let open: std.sync.Sink<str> = out.sink()
+    let changes: std.sync.Channel<Change> = std.sync.Channel.unbounded<Change>()
+    let stop: std.tasks.CancelSource = std.tasks.CancelSource.new()
     provide { Listening.Memory } {
         scope {
             let writer = fork { write_lines(out) }
+            let watcher = fork { watch_changes(changes.sink(), stop.share()) }
+            let announcer = fork { announce_changes(changes, out) }
             let workers: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
             for _ in 0u64..STDIO_WORKERS {
                 let w = fork { work_lines(jobs, out, done) }
@@ -469,10 +480,16 @@ pub fn serve_stdio() needs { Handler, std.sys.Stdio, std.tasks.Tasks } fails { s
             read = try read_lines(jobs, out, done)
             for _ in 0u64..STDIO_WORKERS { close_job(job_sent(jobs, Job { line: "", id: .None, stop: std.tasks.CancelSource.new(), last: true })) }
             for w in move workers { w.join_ok() }
+            // The watcher's sink is the channel's last, so the announcer ends after it.
+            stop.cancel()
+            watcher.join_ok()
+            announcer.join_ok()
             open.release()
             writer.join_ok()
         }
     }
+    stop.close()
+    changes.release()
     std.sync.Channel.close_drain<Job>(move jobs, |move j: Job| { close_job(.Some(move j)) })
     out.release()
     done.release()
@@ -667,6 +684,14 @@ priv fn work_lines(jobs: std.sync.Channel<Job>, out: std.sync.Channel<str>, done
         }
         ctx.close()
         if id is .Some(i) { let _ = done.send(i) }
+    }
+}
+
+/// Sends the changes [[Handler.watch]] announces to the listen streams that asked for them.
+priv fn announce_changes(changes: std.sync.Channel<Change>, out: std.sync.Channel<str>) needs { Listening } {
+    loop {
+        let change: Change = try { changes.recv()? } catch { std.sync.ChannelClosed { .. } => return }
+        for n in Listening.notifications([change]) { let _ = out.send(n.clone()) }
     }
 }
 

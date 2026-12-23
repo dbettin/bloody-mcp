@@ -158,9 +158,23 @@ for i in 1..steps + 1 {
 }
 ```
 
-Over stdio the client cancels with `notifications/cancelled`. Over HTTP it closes the response stream: a tool call that reports progress is answered with an SSE stream that carries the progress as it happens, then the result, and closing that stream cancels the call. A tool that finishes without reporting progress is answered with plain JSON.
+Over stdio the client cancels with `notifications/cancelled`. Over HTTP it closes the connection: a request that reports progress is answered with an SSE stream that carries the progress as it happens, then the result. A request that finishes without reporting progress is answered with plain JSON.
 
 Code that makes its own `mcp.Context`, such as a test calling `mcp.handle_with`, closes it with `ctx.close()` when done.
+
+## Changes outside a request
+
+Override `watch` to announce changes that don't come from a request, such as a file the server serves changing on disk. The server runs it alongside itself and waits for it when it stops, so return once `w.stopping()` is true. `w.sleep(ms)` waits and returns `false` when the server is stopping:
+
+```rust
+fn watch(w: mcp.Watch) {
+    while w.sleep(1000) {
+        if notes_changed_on_disk() { w.announce(.ResourcesListChanged) }
+    }
+}
+```
+
+`w.announce` takes the same changes as the request context: `.ToolsListChanged`, `.PromptsListChanged`, `.ResourcesListChanged` and `.ResourceUpdated(uri)`. Over HTTP they reach listen streams on every server thread within 20 ms. The demo server's `demo://clock` resource changes this way once a second.
 
 ## Asking the client for input
 

@@ -81,10 +81,12 @@ for (const [name, open] of Object.entries(transports)) {
 
       test('resources/list and resources/read', async () => {
         const { resources } = await client.listResources();
-        assert.deepEqual(resources.map(r => r.uri), ['demo://readme']);
+        assert.deepEqual(resources.map(r => r.uri), ['demo://readme', 'demo://clock']);
         const read = await client.readResource({ uri: 'demo://readme' });
         assert.equal(read.contents[0].mimeType, 'text/markdown');
         assert.match(read.contents[0].text, /^# Blood MCP demo/);
+        const clock = await client.readResource({ uri: 'demo://clock' });
+        assert.match(clock.contents[0].text, /^\d{4}-\d{2}-\d{2}T/);
       });
 
       test('prompts/list and prompts/get', async () => {

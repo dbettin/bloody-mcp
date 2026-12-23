@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Checks the demo server on one thread over HTTP: a slow tool call doesn't hold up other
-# requests, progress arrives while the tool runs, a client that hangs up cancels its call, and a
-# checked header sent twice is refused.
+# requests, progress arrives while the tool runs, a client that hangs up cancels its call, a
+# checked header sent twice is refused, and changes announced outside a request reach listeners.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 bin=$(mktemp -d)/demo-server
@@ -60,4 +60,8 @@ took=$(( $(ms) - start ))
 status=$(post tools/call echo "{\"name\":\"echo\",\"arguments\":{\"text\":\"hi\"},\"_meta\":{$meta}}" -H 'Mcp-Name: add' -o /dev/null -w '%{http_code}')
 [ "$status" = 400 ] || fail "a repeated Mcp-Name header got $status, not 400"
 
-echo "http: slow calls don't block, progress streams, hang-ups cancel, repeated headers are refused"
+# The demo announces that demo://clock changed once a second, from Handler.watch.
+updates=$(post subscriptions/listen "" "{\"notifications\":{\"resourceSubscriptions\":[\"demo://clock\"]},\"_meta\":{$meta}}" --max-time 2.5 | grep -c 'notifications/resources/updated' || true)
+[ "$updates" -ge 2 ] || fail "a listen stream heard $updates clock updates in 2.5 s"
+
+echo "http: slow calls don't block, progress streams, hang-ups cancel, repeated headers are refused, watched changes arrive"

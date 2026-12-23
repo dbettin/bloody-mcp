@@ -1,5 +1,6 @@
-/// An MCP server with tools, a resource and a prompt, over stdio or Streamable HTTP. `countdown`
-/// reports progress; `flip` turns the `farewell` tool on or off and tells listening clients.
+/// An MCP server with tools, resources and a prompt, over stdio or Streamable HTTP. `countdown`
+/// reports progress; `flip` turns the `farewell` tool on or off and tells listening clients;
+/// `demo://clock` changes every second.
 /// With a token, `flip` needs the `demo:write` scope.
 ///
 ///     blood build demo_server.main -o /tmp/demo-server
@@ -38,7 +39,7 @@ priv struct Sum {
 
 priv const EMPTY_SCHEMA: str = r#"{"type":"object"}"#
 
-priv layer Demo: mcp.Handler needs { std.sys.Clock } {
+priv layer Demo: mcp.Handler needs { std.sys.Clock, std.tasks.Tasks } {
     /// Whether the `farewell` tool is on.
     let farewell: std.sync.Mutex<bool> = std.sync.Mutex.new(false)
 
@@ -47,7 +48,8 @@ priv layer Demo: mcp.Handler needs { std.sys.Clock } {
             implementation: mcp.Implementation { name: "blood-demo", version: "0.1.0", title: .Some("Blood MCP demo") },
             capabilities: mcp.ServerCapabilities {
                 tools: .Some(mcp.ListChanged { list_changed: .Some(true) }),
-            }.with_resources().with_prompts(),
+                resources: .Some(mcp.ResourcesCapability { subscribe: .Some(true) }),
+            }.with_prompts(),
             instructions: .Some("Use `echo` to repeat text and `add` to add two integers."),
         }
     }
@@ -112,15 +114,27 @@ priv layer Demo: mcp.Handler needs { std.sys.Clock } {
 
     fn list_resources(_cursor: Option<str>) -> mcp.ListResourcesResult fails { jsonrpc.RpcError } {
         mcp.ListResourcesResult {
-            resources: [mcp.Resource { uri: "demo://readme", name: "readme", mime_type: .Some("text/markdown") }],
+            resources: [
+                mcp.Resource { uri: "demo://readme", name: "readme", mime_type: .Some("text/markdown") },
+                mcp.Resource { uri: "demo://clock", name: "clock", description: .Some("The server's time, updated every second"), mime_type: .Some("text/plain") },
+            ],
         }
     }
 
     fn read_resource(params: mcp.ReadResourceParams, mut _ctx: mcp.Context) -> mcp.ReadResourceResult fails { jsonrpc.RpcError } {
+        if params.uri == "demo://clock" {
+            let now: str = std.time.format_rfc3339(std.time.Timestamp { ns: std.time.wall_ns() })
+            return mcp.ReadResourceResult { contents: [mcp.ResourceContents { uri: "demo://clock", mime_type: .Some("text/plain"), text: .Some(now) }] }
+        }
         if params.uri != "demo://readme" { fail mcp.resource_not_found(params.uri) }
         mcp.ReadResourceResult {
             contents: [mcp.ResourceContents { uri: "demo://readme", mime_type: .Some("text/markdown"), text: .Some("# Blood MCP demo\n\nA server written in Blood.\n") }],
         }
+    }
+
+    /// Tells clients that listen to `demo://clock` that it changed, once a second.
+    fn watch(w: mcp.Watch) {
+        while w.sleep(1000) { w.announce(.ResourceUpdated("demo://clock")) }
     }
 
     fn list_prompts(_cursor: Option<str>) -> mcp.ListPromptsResult fails { jsonrpc.RpcError } {
@@ -159,11 +173,11 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Pol
         return 2
     }
     let served: Result<(), str> = try {
-        provide { Demo } {
+        provide { std.tasks.PoolTasks, Demo } {
             if http_port is .Some(text) {
                 let port: u16 = std.num.parse_u64(text)?.to_u16()
                 std.sys.Stdio.eprintln("demo_server: serving MCP at http://127.0.0.1:$port/mcp")
-                provide { std.tasks.PoolTasks } {
+                {
                     let threads: u64 = if std.sys.Env.var("DEMO_THREADS") is .Some(n) { std.num.parse_u64(n)? } else { std.tasks.Tasks.width() }
                     if std.sys.Env.var("DEMO_TOKEN") is .Some(token) {
                         let resource: str = "http://127.0.0.1:$port/mcp"
@@ -178,7 +192,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Pol
                     }
                 }
             } else {
-                provide { std.tasks.PoolTasks } { mcp.serve_stdio()? }
+                mcp.serve_stdio()?
             }
         }
         .Ok(())

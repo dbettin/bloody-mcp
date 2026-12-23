@@ -73,6 +73,37 @@ pub enum Change {
     EventsListChanged
 }
 
+/// How [[Handler.watch]] tells listening clients about changes made outside a request.
+pub linear struct Watch {
+    priv changes: std.sync.Sink<Change>
+    priv stop: std.tasks.CancelSource
+}
+
+/// Sends `change` to every listen stream that asked for it.
+pub fn Watch.announce(w: Watch, change: Change) {
+    let _ = w.changes.send(change.clone())
+}
+
+/// Whether the server is shutting down.
+pub fn Watch.stopping(w: Watch) -> bool {
+    w.stop.is_cancelled()
+}
+
+/// Waits `ms` milliseconds, or less when the server starts shutting down. `false` once it has.
+pub fn Watch.sleep(w: Watch, ms: u64) -> bool needs { std.tasks.Tasks } {
+    !w.stop.token().wait_timeout(ms * 1_000_000)
+}
+
+/// Runs [[Handler.watch]] with a [[Watch]] that sends changes to `changes` until `stop` is
+/// cancelled. For transports.
+pub fn watch_changes(move changes: std.sync.Sink<Change>, move stop: std.tasks.CancelSource) needs { Handler } {
+    let w: Watch = Watch { changes, stop }
+    Handler.watch(w)
+    let Watch { changes: c, stop: s } = move w
+    c.release()
+    s.close()
+}
+
 pub fn Context.new() -> Context {
     Context {}
 }

@@ -173,7 +173,28 @@ pub fn serve(port: u16, options: Options = Options {}) needs { mcp.Handler, Hook
 
 /// Like [[serve]], checking bearer tokens with [[Tokens]] when `options.auth` is set.
 pub fn serve_authorized(port: u16, options: Options) needs { mcp.Handler, Hooks, Tokens, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
-    provide { Runner.Pool, http.SseHub.Memory(http.SseHubConfig {}), Fanout.None, Listeners.Local, Lane(options), http.PipeLane.None, http.Ticker.None, Endpoint(options) } {
+    let changes: std.sync.Channel<mcp.Change> = std.sync.Channel.unbounded<mcp.Change>()
+    defer { changes.release() }
+    let stop: std.tasks.CancelSource = std.tasks.CancelSource.new()
+    defer { stop.close() }
+    provide { Fanout.Memory } {
+        scope {
+            let watcher = fork { mcp.watch_changes(changes.sink(), stop.share()) }
+            let relay = fork { relay_changes(changes) }
+            defer {
+                stop.cancel()
+                watcher.join_ok()
+                relay.join_ok()
+            }
+            serve_one(port, options)?
+        }
+    }
+}
+
+/// [[serve_authorized]] on the calling thread, with [[Fanout]] carrying the changes
+/// [[mcp.Handler.watch]] announces.
+priv fn serve_one(port: u16, options: Options) needs { mcp.Handler, Hooks, Tokens, Fanout, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
+    provide { Runner.Pool, http.SseHub.Memory(http.SseHubConfig {}), Listeners.Local, Relay, Lane(options), http.PipeLane.None, Endpoint(options) } {
         scope {
             let workers = fork { run_requests(HTTP_WORKERS) }
             defer {
@@ -196,8 +217,19 @@ pub fn serve_parallel(port: u16, threads: u64, options: Options = Options {}) ne
 
 /// Like [[serve_parallel]], checking bearer tokens with [[Tokens]] when `options.auth` is set.
 pub fn serve_parallel_authorized(port: u16, threads: u64, options: Options) needs { mcp.Handler, Hooks, Tokens, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError } {
+    let changes: std.sync.Channel<mcp.Change> = std.sync.Channel.unbounded<mcp.Change>()
+    defer { changes.release() }
+    let stop: std.tasks.CancelSource = std.tasks.CancelSource.new()
+    defer { stop.close() }
     provide { Fanout.Memory } {
         scope {
+            let watcher = fork { mcp.watch_changes(changes.sink(), stop.share()) }
+            let relay = fork { relay_changes(changes) }
+            defer {
+                stop.cancel()
+                watcher.join_ok()
+                relay.join_ok()
+            }
             let shards: Vec<std.tasks.Task<(), std.sys.IoError>> = Vec.new_linear<std.tasks.Task<(), std.sys.IoError>>()
             for _ in 0..(if threads == 0 { 1 } else { threads }) {
                 shards.push_linear(fork { serve_shard(port, options)? })
@@ -211,6 +243,15 @@ pub fn serve_parallel_authorized(port: u16, threads: u64, options: Options) need
             }
             if failed is .Some(e) { fail e.clone() }
         }
+    }
+}
+
+/// Hands the changes [[mcp.Handler.watch]] announces to every server thread, which sends them
+/// to its listen streams on its next tick.
+priv fn relay_changes(changes: std.sync.Channel<mcp.Change>) needs { Fanout } {
+    loop {
+        let change: mcp.Change = try { changes.recv()? } catch { std.sync.ChannelClosed { .. } => return }
+        Fanout.publish(0, [change])
     }
 }
 

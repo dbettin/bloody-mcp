@@ -355,3 +355,33 @@ test "serve_stdio stops a cancelled request and sends no result for it" {
         assert !text.contains("waited")
     }
 }
+
+/// Announces that its tools changed every 20 ms until the server stops.
+priv layer Watching: Handler needs { std.sys.Clock, std.tasks.Tasks } {
+    fn info() -> ServerInfo {
+        ServerInfo { implementation: Implementation { name: "watching", version: "1.0.0" }, capabilities: ServerCapabilities { tools: .Some(ListChanged { list_changed: .Some(true) }) } }
+    }
+
+    fn call_tool(params: CallToolParams, mut _ctx: Context) -> CallToolResult fails { jsonrpc.RpcError } {
+        std.time.sleep(std.time.millis(300))
+        CallToolResult.text(params.name.clone())
+    }
+
+    fn watch(w: Watch) {
+        while w.sleep(20) { w.announce(.ToolsListChanged) }
+    }
+}
+
+test "serve_stdio sends changes announced outside a request to listen streams" {
+    provide { Watching, std.sys.Clock.Live, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+        let input: str = r#"{"jsonrpc":"2.0","id":"l","method":"subscriptions/listen","params":{"notifications":{"toolsListChanged":true},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
+        input.push("\n")
+        input.push(req("1", "tools/call", r#""name":"slow""#))
+        input.push("\n")
+        std.sys.Stdio.Capture.feed_text(input)
+        serve_stdio()?
+        let text: str = std.sys.Stdio.Capture.stdout_text()?
+        assert text.contains("notifications/tools/list_changed")
+        assert text.contains(r#""text":"slow""#)
+    }
+}
