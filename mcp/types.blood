@@ -145,6 +145,9 @@ pub struct ResourceContents {
     pub text: Option<str> = .None
     @std.Json(omit_empty: true)
     pub blob: Option<str> = .None
+    /// `_meta` as a JSON object, written as-is; empty means absent.
+    @std.Json(rename: "_meta", raw: true, omit_empty: true)
+    pub meta: str = ""
 }
 
 /// Text contents of the resource at `uri`.
@@ -238,6 +241,9 @@ pub struct Tool {
     pub output_schema: str = ""
     @std.Json(omit_empty: true)
     pub annotations: Option<ToolAnnotations> = .None
+    /// `_meta` as a JSON object, written as-is; empty means absent.
+    @std.Json(rename: "_meta", raw: true, omit_empty: true)
+    pub meta: str = ""
 }
 
 /// A tool named `name` described by `description`, taking arguments that match `input_schema`.
@@ -329,6 +335,9 @@ pub struct Resource {
     pub size: Option<u64> = .None
     @std.Json(omit_empty: true)
     pub annotations: Option<Annotations> = .None
+    /// `_meta` as a JSON object, written as-is; empty means absent.
+    @std.Json(rename: "_meta", raw: true, omit_empty: true)
+    pub meta: str = ""
 }
 
 /// A family of resources named by an RFC 6570 URI template.

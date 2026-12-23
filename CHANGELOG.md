@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- MCP Apps in `mcp.ext`: `AppView` serves an HTML view as a `ui://` resource, `with_view` and `for_view_only` point tools at it, and `shows_apps(ctx)` says whether the client can show it.
+- `mcp.Tool`, `mcp.Resource` and `mcp.ResourceContents` have a `meta` field for `_meta`.
 - Progress is sent while a tool runs, over stdio and over HTTP, and clients can cancel requests: `notifications/cancelled` over stdio, closing the response stream over HTTP. Tools check `ctx.cancelled()`.
 - `serve_stdio` runs up to 16 requests at once, so answers can come back out of order.
 - Breaking: `mcp.serve_stdio`, `mcp.http.serve` and `mcp.http.serve_authorized` need `std.tasks.Tasks`; provide `std.tasks.PoolTasks` at the program root.

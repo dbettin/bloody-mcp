@@ -7,6 +7,7 @@ MCP extensions add features outside the core 2026-07-28 spec. This SDK supports 
 | Tasks (`io.modelcontextprotocol/tasks`) | server | `mcp.ext` | all 10 scenarios |
 | Skills (`io.modelcontextprotocol/skills`, SEP-2640) | server and client | `mcp.ext` | all 3 server and 4 client scenarios |
 | Events (`io.modelcontextprotocol/events`, SEP-3415) | server and client | `mcp.ext` | all 5 server and 4 client scenarios of the draft suite |
+| Apps (`io.modelcontextprotocol/ui`, SEP-1865) | server | `mcp.ext` | none in the suite; tested against the spec's examples |
 | Client credentials (SEP-1046) | client | `mcp.http` | `auth/client-credentials-basic`, `auth/client-credentials-jwt` |
 | Workload identity federation (SEP-1933) | client | `mcp.http` | `auth/wif-jwt-bearer` |
 | Enterprise-managed authorization (SEP-990) | client | `mcp.http` | `auth/enterprise-managed-authorization` |
@@ -152,6 +153,41 @@ loop {
 ```
 
 `EventStreamer.stream` reads one `events/stream` until it ends or goes quiet for three heartbeat intervals; call it again to reconnect from the cursor. `WebhookSubscription.subscribe` returns how long to wait before refreshing. A webhook endpoint checks each POST with `WebhookReceiver.receive`, which verifies the signature and timestamp, flags repeated `webhook-id`s, and gives the answer to a verification challenge.
+
+## Apps
+
+An app is a tool that also has an HTML view. The host fetches the view as a `ui://` resource and shows it in a sandboxed iframe next to the tool's result; the page talks to the host over `postMessage`, so this SDK only serves it. Describe the view with `mcp.ext.AppView`, list and serve it as a resource, and point the tool at it:
+
+```rust
+priv fn dashboard() -> mcp.ext.AppView {
+    mcp.ext.AppView {
+        uri: "ui://weather/dashboard",
+        name: "Weather dashboard",
+        html: DASHBOARD_HTML,
+        connect_to: ["https://api.weather.example"],
+        border: .Some(true),
+    }
+}
+
+fn list_tools(_cursor: Option<str>) -> mcp.ListToolsResult fails { jsonrpc.RpcError } {
+    let forecast = mcp.Tool.of<ForecastArgs>("forecast", "Gets the forecast for a city")
+    let refresh = mcp.Tool.of<ForecastArgs>("refresh", "Reloads the dashboard's data")
+    mcp.ListToolsResult { tools: [mcp.ext.with_view(forecast, dashboard().uri), mcp.ext.for_view_only(refresh, dashboard().uri)] }
+}
+
+fn list_resources(_cursor: Option<str>) -> mcp.ListResourcesResult fails { jsonrpc.RpcError } {
+    mcp.ListResourcesResult { resources: [dashboard().resource()] }
+}
+
+fn read_resource(params: mcp.ReadResourceParams, mut _ctx: mcp.Context) -> mcp.ReadResourceResult fails { jsonrpc.RpcError } {
+    if params.uri != dashboard().uri { fail mcp.resource_not_found(params.uri) }
+    mcp.ReadResourceResult { contents: [dashboard().contents()] }
+}
+```
+
+The page gets no network access and no outside scripts by default. `connect_to`, `load_from`, `frame` and `base_uris` list the origins it may reach, and `permissions` asks for the camera, microphone, location or clipboard, which the host may refuse. `for_view_only` hides a tool from the model so only the page can call it.
+
+A host that can't show views ignores them, so a tool with a view still returns content the model can use. In `call_tool`, `mcp.ext.shows_apps(ctx)` says whether the client declared support, for a tool that wants to skip work only the view needs.
 
 ## Authorization without a user
 
