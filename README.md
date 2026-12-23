@@ -112,7 +112,7 @@ priv layer Weather: mcp.Handler {
 
 pub fn main() -> u8 needs { std.sys.Stdio } {
     let served: Option<()> = try {
-        provide { Weather } { mcp.serve_stdio()? }
+        provide { std.tasks.PoolTasks, Weather } { mcp.serve_stdio()? }
     }
     if served.is_none() { 1 } else { 0 }
 }
@@ -168,9 +168,9 @@ CI also runs 48 interop tests against the official TypeScript SDK 2.6.0, in both
 
 ## Limitations
 
-- Progress is sent when a tool returns, just ahead of its result, not while it runs.
 - Change notifications come only from a request's `mcp.Context`, not from outside a request.
-- No cancellation of in-flight requests and no resumable SSE streams.
+- Over HTTP, only `tools/call` streams progress while it runs and can be cancelled; other requests answer when they finish.
+- No resumable SSE streams.
 - HTTPS and the JWT signatures use Blood's TLS and crypto packages, which are pre-alpha and unaudited. See [SECURITY.md](SECURITY.md).
 
 ## Development

@@ -14,7 +14,7 @@ priv layer Notes: mcp.Handler {
 }
 ```
 
-Run it with `provide { Notes } { mcp.serve_stdio()? }`, or `mcp.http.serve(port)` for HTTP. A layer can declare `needs`, such as `std.sys.Fs` or your own database service, and tests can swap those out with `provide`.
+Run it with `provide { std.tasks.PoolTasks, Notes } { mcp.serve_stdio()? }`, or `mcp.http.serve(port)` for HTTP. Both run requests at once on `std.tasks`, so answers can come back in a different order than the requests. A layer can declare `needs`, such as `std.sys.Fs` or your own database service, and tests can swap those out with `provide`.
 
 ## Tools
 
@@ -141,13 +141,26 @@ fn complete(params: mcp.CompleteParams) -> mcp.CompleteResult fails { jsonrpc.Rp
 
 | Method | What it does |
 |---|---|
-| `ctx.progress(done, total, message)` | Sends `notifications/progress` if the client asked for progress. |
+| `ctx.progress(done, total, message)` | Sends `notifications/progress` if the client asked for progress, right away. |
+| `ctx.cancelled()` | Whether the client cancelled the request. No result is sent for a cancelled request. |
 | `ctx.log(level, logger, data)` | Sends `notifications/message` if the client asked for logs at that level. Logging is deprecated in 2026-07-28. |
 | `ctx.tools_changed()`, `ctx.prompts_changed()`, `ctx.resources_changed()`, `ctx.resource_updated(uri)` | Notifies clients listening on `subscriptions/listen`. |
 | `ctx.client_has(capability)`, `ctx.require(capability)` | Checks the client's declared capabilities; `require` fails with `-32021`. |
 | `ctx.auth_info()` | The verified bearer token, on an HTTP endpoint with authorization. |
 
-Over HTTP, a tool that reported progress is answered with an SSE stream (the progress, then the result) when the client accepts `text/event-stream`.
+A long tool should check `ctx.cancelled()` between steps and return early:
+
+```rust
+for i in 1..steps + 1 {
+    if ctx.cancelled() { return mcp.CallToolResult.error("cancelled") }
+    ctx.progress(i.to_f64(), .Some(steps.to_f64()), .None)
+    work_on(i)
+}
+```
+
+Over stdio the client cancels with `notifications/cancelled`. Over HTTP it closes the response stream: a tool call that reports progress is answered with an SSE stream that carries the progress as it happens, then the result, and closing that stream cancels the call. A tool that finishes without reporting progress is answered with plain JSON.
+
+Code that makes its own `mcp.Context`, such as a test calling `mcp.handle_with`, closes it with `ctx.close()` when done.
 
 ## Asking the client for input
 

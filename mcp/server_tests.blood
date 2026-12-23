@@ -212,19 +212,18 @@ test "peek_request reads the fields Streamable HTTP mirrors into headers" {
 }
 
 test "serve_stdio answers each line and skips notifications and blank lines" {
-    provide { TestServer, std.sys.Stdio.Capture } {
+    provide { TestServer, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
         let input: str = req("1", "tools/call", r#""name":"add","arguments":{"a":1,"b":2}"#)
         input.push("\r\n\n")
-        input.push(r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}"#)
+        input.push(r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":99}}"#)
         input.push("\n")
         input.push(req("2", "tools/call", r#""name":"add","arguments":{"a":2,"b":2}"#))
         std.sys.Stdio.Capture.feed_text(input)
         serve_stdio()?
-        let want: str = ok("1", r#""content":[{"type":"text","text":"3"}]"#)
-        want.push("\n")
-        want.push(ok("2", r#""content":[{"type":"text","text":"4"}]"#))
-        want.push("\n")
-        assert std.sys.Stdio.Capture.stdout_text()? == want
+        let lines: Vec<str> = []
+        for l in std.sys.Stdio.Capture.stdout_text()?.split("\n") { lines.push(l.clone()) }
+        lines.sort()
+        assert lines == ["", ok("1", r#""content":[{"type":"text","text":"3"}]"#), ok("2", r#""content":[{"type":"text","text":"4"}]"#)]
     }
 }
 
@@ -251,7 +250,7 @@ priv layer Streaming: Handler {
 }
 
 test "serve_stdio ends the connection on a line over MAX_LINE_BYTES" {
-    provide { TestServer, std.sys.Stdio.Capture } {
+    provide { TestServer, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
         let long: std.bytes.Bytes = std.bytes.Bytes.new()
         long.push_byte(' ')
         while long.len() <= MAX_LINE_BYTES { long.push_bytes(long.clone().view_of()) }
@@ -296,6 +295,7 @@ test "a tool's progress is sent only when the request asked for it" {
             r#"{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"p9","progress":2.0}}"#,
         ]
         assert ctx.changes().len() == 2
+        ctx.close()
     }
 }
 
@@ -318,4 +318,40 @@ test "requestState opens only with the key and binding that sealed it" {
 
 priv fn rejects(k: StateKey, state: str, binding: str) -> bool needs { std.sys.Clock } {
     (try k.open(state, binding)).is_err()
+}
+
+/// A tool that waits until its request is cancelled, for up to five seconds.
+priv layer Patient: Handler needs { std.sys.Clock } {
+    fn info() -> ServerInfo {
+        ServerInfo { implementation: Implementation { name: "patient", version: "1.0.0" }, capabilities: ServerCapabilities { tools: .Some(ListChanged {}) } }
+    }
+
+    fn call_tool(params: CallToolParams, mut ctx: Context) -> CallToolResult fails { jsonrpc.RpcError } {
+        if params.name == "quick" { return CallToolResult.text("quick") }
+        for i in 0u64..500 {
+            if ctx.cancelled() { return CallToolResult.text("stopped") }
+            ctx.progress(i.to_f64(), .None, .None)
+            std.time.sleep(std.time.millis(10))
+        }
+        CallToolResult.text("waited")
+    }
+}
+
+test "serve_stdio stops a cancelled request and sends no result for it" {
+    provide { Patient, std.sys.Clock.Live, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+        let input: str = r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"wait","_meta":{"progressToken":"p7","io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
+        input.push("\n")
+        input.push(req("8", "tools/call", r#""name":"quick""#))
+        input.push("\n")
+        input.push(r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7}}"#)
+        input.push("\n")
+        std.sys.Stdio.Capture.feed_text(input)
+        let started: i64 = std.time.wall_ns()
+        serve_stdio()?
+        assert std.time.wall_ns() - started < 4_000_000_000
+        let text: str = std.sys.Stdio.Capture.stdout_text()?
+        assert text.contains(r#""content":[{"type":"text","text":"quick"}]},"id":8}"#)
+        assert !text.contains("\"id\":7")
+        assert !text.contains("waited")
+    }
 }

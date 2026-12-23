@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Progress is sent while a tool runs, over stdio and over HTTP, and clients can cancel requests: `notifications/cancelled` over stdio, closing the response stream over HTTP. Tools check `ctx.cancelled()`.
+- `serve_stdio` runs up to 16 requests at once, so answers can come back out of order.
+- Breaking: `mcp.serve_stdio`, `mcp.http.serve` and `mcp.http.serve_authorized` need `std.tasks.Tasks`; provide `std.tasks.PoolTasks` at the program root.
+- Breaking: `mcp.Context` is linear. Code that makes one with `mcp.Context.new()` closes it with `ctx.close()`. Handlers, which receive `mut ctx`, are unaffected.
 - Tool schemas from Blood types: `@derive(std.Json, mcp.Args)`, `mcp.Tool.of<T>` and `params.input<T>()`. Bad arguments come back as a tool error naming the field.
 - `ctx.require_scopes` for per-tool scopes; over HTTP a missing scope gets a `403` step-up challenge.
 - `mcp.http.Tokens.Jwt` verifies JWT access tokens against an authorization server's JWK Set.

@@ -32,7 +32,7 @@ pub struct Options {
 
 /// The `http.Exchange` that serves [[mcp.Handler]] at `options.path`. Listen streams go through
 /// `http.SseHub`.
-pub layer Endpoint(options: Options): http.Exchange needs { mcp.Handler, http.SseHub, Tokens, Listeners, Hooks, std.sys.Clock } {
+pub layer Endpoint(options: Options): http.Exchange needs { mcp.Handler, http.SseHub, Tokens, Listeners, Hooks, Runner, std.sys.Clock } {
     /// The stream each connection is answered with, by connection.
     let streams: std.sync.Mutex<Vec<(u64, u64)>> = std.sync.Mutex.new([])
 
@@ -42,69 +42,26 @@ pub layer Endpoint(options: Options): http.Exchange needs { mcp.Handler, http.Ss
     }
 
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
-        if http.unmatched_response(req) is .Some(res) { return http.Outcome.Reply(res) }
         let ctx: mcp.Context = mcp.Context.new()
-        if options.auth is .Some(a) {
-            if req.route_id() == 1 {
-                let doc: Reply = Reply { status: 200, body: resource_metadata(a), headers: [("Access-Control-Allow-Origin", "*")] }
-                return http.Outcome.Reply(doc.response())
-            }
-            match authorize(req.header("Authorization"), a) {
-                .Ok(info) => ctx = ctx.with_auth(info),
-                .Err(reply) => return http.Outcome.Reply(reply.response()),
-            }
-        }
-        let headers: Headers = Headers {
-            host: req.header("Host"),
-            origin: req.header("Origin"),
-            protocol_version: req.header("MCP-Protocol-Version"),
-            method: req.header("Mcp-Method"),
-            name: req.header("Mcp-Name"),
-            accept: req.header("Accept"),
-            params: param_headers_of(req, body_tool(req.body_bytes())),
-        }
-        let body: [u8] = req.body_bytes()
-        if mcp.peek_request(body) is .Some(head) && head.method == "subscriptions/listen" && head.id is .Some(id) {
-            if refusal(body, headers, options) is .Some(reply) { return http.Outcome.Reply(reply.response()) }
-            let opened: Result<mcp.Subscription, jsonrpc.RpcError> = try mcp.listen(body)
-            match opened {
-                .Ok(sub) => {
-                    let conn: http.ConnId = meta.conn_id
-                    let _ = http.SseHub.push_to(conn, http.SseFrame.data(sub.acknowledgement()))
-                    Listeners.add(conn, sub)
-                    let head: http.ResponseHead = (try http.ResponseHead.sse().with_header("X-Accel-Buffering", "no")).ok() ?? http.ResponseHead.sse()
-                    return http.Outcome.Sse { head, config: http.SseConfig { heartbeat_ms: 15_000 } }
-                },
-                .Err(e) => return http.Outcome.Reply(error_reply(id, e).response()),
-            }
-        }
-        if mcp.peek_request(body) is .Some(head) && head.id is .Some(id) && head.method != "tools/call" && head.name is .Some(name) && Hooks.param_schema(head.method, name) is .Some(schema) {
-            let declared: Vec<ParamHeader> = match param_headers(schema) { .Ok(ps) => ps, .Err(_) => [] }
-            let sent: Vec<(str, str)> = []
-            for p in declared {
-                if req.header(p.header) is .Some(v) { sent.push((p.header.clone(), v)) }
-            }
-            if refusal(body, headers, options) is .Some(reply) { return http.Outcome.Reply(reply.response()) }
-            if params_mismatch(body, declared, Headers { params: sent }) is .Some(message) {
-                return http.Outcome.Reply(error_reply(id, jsonrpc.RpcError.new(mcp.ERR_HEADER_MISMATCH, message)).response())
-            }
-        }
-        let reply: Reply = answer_with(body, headers, options, mut ctx)
-        if options.auth is .Some(a) && !ctx.missing_scopes().is_empty() {
-            return http.Outcome.Reply(scope_challenge(a, ctx.auth_info(), ctx.missing_scopes()).response())
-        }
-        let changes: Vec<mcp.Change> = ctx.changes()
-        if !changes.is_empty() { Listeners.publish(changes) }
-        if reply.status == 200 && ctx.streamed() is .Some(stream) {
+        let r: Responded = respond(meta, mut req, options, mut ctx)
+        ctx.close()
+        if r.stream is .Some(stream) {
             let conn: u64 = meta.conn_id.raw()
             std.sync.Mutex.with<Vec<(u64, u64)>, ()>(streams, |mut all: Vec<(u64, u64)>| { all.push((conn, stream)) })
-            let head: http.ResponseHead = (try http.ResponseHead.sse().with_header("X-Accel-Buffering", "no")).ok() ?? http.ResponseHead.sse()
-            return http.Outcome.Pull { head, flight: http.FlightId.new(stream) }
         }
-        http.Outcome.Reply(reply.response())
+        r.outcome
     }
 
     fn pull(_meta: http.RequestMeta, flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep {
+        if flight.raw() & LIVE_FLIGHT != 0 {
+            let p: Polled = Runner.poll(flight.raw())
+            for m in p.messages { http.sse_event(mut out, "message", "", m) }
+            let .Some(done) = p.finished else { return http.PullStep.Wait }
+            if !done.changes.is_empty() { Listeners.publish(done.changes) }
+            for n in done.held { http.sse_event(mut out, "message", "", n) }
+            if !done.body.is_empty() { http.sse_event(mut out, "message", "", done.body) }
+            return http.PullStep.Done
+        }
         let pulled: Pulled = Hooks.pull(flight.raw())
         for m in pulled.messages { http.sse_event(mut out, "message", "", m) }
         if pulled.done { http.PullStep.Done } else { http.PullStep.Wait }
@@ -112,6 +69,7 @@ pub layer Endpoint(options: Options): http.Exchange needs { mcp.Handler, http.Ss
 
     fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) {
         Listeners.remove(meta.conn_id)
+        Runner.disconnect(meta.conn_id.raw())
         let conn: u64 = meta.conn_id.raw()
         let ended: Vec<u64> = std.sync.Mutex.with<Vec<(u64, u64)>, Vec<u64>>(streams, |mut all: Vec<(u64, u64)>| -> Vec<u64> {
             let out: Vec<u64> = []
@@ -125,16 +83,110 @@ pub layer Endpoint(options: Options): http.Exchange needs { mcp.Handler, http.Ss
     }
 }
 
+priv fn respond(meta: http.RequestMeta, mut req: http.Request, options: Options, mut ctx: mcp.Context) -> Responded needs { mcp.Handler, http.SseHub, Tokens, Listeners, Hooks, Runner, std.sys.Clock } {
+    if http.unmatched_response(req) is .Some(res) { return replied(http.Outcome.Reply(res)) }
+    if options.auth is .Some(a) {
+        if req.route_id() == 1 {
+            let doc: Reply = Reply { status: 200, body: resource_metadata(a), headers: [("Access-Control-Allow-Origin", "*")] }
+            return replied(http.Outcome.Reply(doc.response()))
+        }
+        match authorize(req.header("Authorization"), a) {
+            .Ok(info) => ctx = ctx.with_auth(info),
+            .Err(reply) => return replied(http.Outcome.Reply(reply.response())),
+        }
+    }
+    let headers: Headers = Headers {
+        host: req.header("Host"),
+        origin: req.header("Origin"),
+        protocol_version: req.header("MCP-Protocol-Version"),
+        method: req.header("Mcp-Method"),
+        name: req.header("Mcp-Name"),
+        accept: req.header("Accept"),
+        params: param_headers_of(req, body_tool(req.body_bytes())),
+    }
+    let body: [u8] = req.body_bytes()
+    if mcp.peek_request(body) is .Some(head) && head.method == "subscriptions/listen" && head.id is .Some(id) {
+        if refusal(body, headers, options) is .Some(reply) { return replied(http.Outcome.Reply(reply.response())) }
+        let opened: Result<mcp.Subscription, jsonrpc.RpcError> = try mcp.listen(body)
+        match opened {
+            .Ok(sub) => {
+                let conn: http.ConnId = meta.conn_id
+                let _ = http.SseHub.push_to(conn, http.SseFrame.data(sub.acknowledgement()))
+                Listeners.add(conn, sub)
+                let head: http.ResponseHead = (try http.ResponseHead.sse().with_header("X-Accel-Buffering", "no")).ok() ?? http.ResponseHead.sse()
+                return replied(http.Outcome.Sse { head, config: http.SseConfig { heartbeat_ms: 15_000 } })
+            },
+            .Err(e) => return replied(http.Outcome.Reply(error_reply(id, e).response())),
+        }
+    }
+    if mcp.peek_request(body) is .Some(head) && head.id is .Some(id) && head.method != "tools/call" && head.name is .Some(name) && Hooks.param_schema(head.method, name) is .Some(schema) {
+        let declared: Vec<ParamHeader> = match param_headers(schema) { .Ok(ps) => ps, .Err(_) => [] }
+        let sent: Vec<(str, str)> = []
+        for p in declared {
+            if req.header(p.header) is .Some(v) { sent.push((p.header.clone(), v)) }
+        }
+        if refusal(body, headers, options) is .Some(reply) { return replied(http.Outcome.Reply(reply.response())) }
+        if params_mismatch(body, declared, Headers { params: sent }) is .Some(message) {
+            return replied(http.Outcome.Reply(error_reply(id, jsonrpc.RpcError.new(mcp.ERR_HEADER_MISMATCH, message)).response()))
+        }
+    }
+    if refusal(body, headers, options) is .Some(reply) { return replied(http.Outcome.Reply(reply.response())) }
+    let done: Finished = if mcp.peek_request(body) is .Some(head) && head.method == "tools/call" && head.id.is_some() && accepts_sse(headers) {
+        // In the background, so progress streams while the tool runs and closing the stream
+        // cancels it. Until the first message the answer can still be plain JSON.
+        let flight: u64 = Runner.start(meta.conn_id.raw(), std.text.from_utf8_slice(body) ?? "", ctx.auth_info())
+        loop {
+            match Runner.progressed(flight) {
+                .Waiting => std.time.sleep(std.time.millis(1)),
+                .Streaming => {
+                    let head: http.ResponseHead = (try http.ResponseHead.sse().with_header("X-Accel-Buffering", "no")).ok() ?? http.ResponseHead.sse()
+                    return replied(http.Outcome.Pull { head, flight: http.FlightId.new(flight) })
+                },
+                .Finished => break,
+            }
+        }
+        Runner.poll(flight).finished ?? Finished { status: 500, body: "" }
+    } else {
+        run_request(body, mut ctx)
+    }
+    if options.auth is .Some(a) && !done.missing_scopes.is_empty() {
+        return replied(http.Outcome.Reply(scope_challenge(a, done.auth, done.missing_scopes).response()))
+    }
+    if !done.changes.is_empty() { Listeners.publish(done.changes) }
+    let reply: Reply = reply_of(done, headers)
+    if reply.status == 200 && done.streamed is .Some(stream) {
+        let head: http.ResponseHead = (try http.ResponseHead.sse().with_header("X-Accel-Buffering", "no")).ok() ?? http.ResponseHead.sse()
+        return Responded { outcome: http.Outcome.Pull { head, flight: http.FlightId.new(stream) }, stream: .Some(stream) }
+    }
+    replied(http.Outcome.Reply(reply.response()))
+}
+
+priv struct Responded {
+    outcome: http.Outcome
+    /// The stream the reply reads from, for the endpoint to end when the connection closes.
+    stream: Option<u64> = .None
+}
+
+priv fn replied(move outcome: http.Outcome) -> Responded { Responded { outcome } }
+
 /// Serves [[mcp.Handler]] over Streamable HTTP on loopback `port` until the process stops.
 /// For bearer-token authorization, use [[serve_authorized]].
-pub fn serve(port: u16, options: Options = Options {}) needs { mcp.Handler, Hooks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { std.sys.IoError, http.RouteConflict } {
+pub fn serve(port: u16, options: Options = Options {}) needs { mcp.Handler, Hooks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
     provide { Tokens.None } { serve_authorized(port, options)? }
 }
 
 /// Like [[serve]], checking bearer tokens with [[Tokens]] when `options.auth` is set.
-pub fn serve_authorized(port: u16, options: Options) needs { mcp.Handler, Hooks, Tokens, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { std.sys.IoError, http.RouteConflict } {
-    provide { http.SseHub.Memory(http.SseHubConfig {}), Fanout.None, Listeners.Local, http.WorkerLane.None, http.PipeLane.None, http.Ticker.None, Endpoint(options) } {
-        http.serve_exchange(port, http.ServeOptions { tick_ms: Hooks.tick_ms() })?
+pub fn serve_authorized(port: u16, options: Options) needs { mcp.Handler, Hooks, Tokens, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
+    provide { Runner.Pool, http.SseHub.Memory(http.SseHubConfig {}), Fanout.None, Listeners.Local, http.WorkerLane.None, http.PipeLane.None, http.Ticker.None, Endpoint(options) } {
+        scope {
+            let workers = fork { run_calls(HTTP_WORKERS) }
+            defer {
+                Runner.close()
+                workers.join_ok()
+            }
+            let tick: u64 = Hooks.tick_ms() ?? RELAY_MS
+            http.serve_exchange(port, http.ServeOptions { tick_ms: .Some(if tick < RELAY_MS { tick } else { RELAY_MS }) })?
+        }
     }
 }
 
@@ -150,18 +202,7 @@ pub fn serve_parallel_authorized(port: u16, threads: u64, options: Options) need
         scope {
             let shards: Vec<std.tasks.Task<(), std.sys.IoError>> = Vec.new_linear<std.tasks.Task<(), std.sys.IoError>>()
             for _ in 0..(if threads == 0 { 1 } else { threads }) {
-                shards.push_linear(fork {
-                    let listener: std.os.Fd = http.listen_reuseport(port)?
-                    defer { std.sys.Net.close_quiet(move listener) }
-                    provide { http.SseHub.Memory(http.SseHubConfig {}), Listeners.Local, Relay, http.WorkerLane.None, http.PipeLane.None, Endpoint(options) } {
-                        try {
-                            http.serve_exchange_on(listener, http.ServeOptions { tick_ms: .Some(RELAY_MS) })?
-                        } catch {
-                            std.sys.IoError { kind, path } => fail std.sys.io(kind, path),
-                            _ => fail std.sys.io(std.sys.IoKind.Other { code: 0 }, "the MCP endpoint's routes conflict"),
-                        }
-                    }
-                })
+                shards.push_linear(fork { serve_shard(port, options)? })
             }
             let failed: Option<std.sys.IoError> = .None
             for t in move shards {
@@ -171,6 +212,28 @@ pub fn serve_parallel_authorized(port: u16, threads: u64, options: Options) need
                 }
             }
             if failed is .Some(e) { fail e.clone() }
+        }
+    }
+}
+
+/// One thread of [[serve_parallel_authorized]]. Each thread numbers its own connections, so
+/// each runs its own tool calls.
+priv fn serve_shard(port: u16, options: Options) needs { mcp.Handler, Hooks, Tokens, Fanout, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError } {
+    let listener: std.os.Fd = http.listen_reuseport(port)?
+    defer { std.sys.Net.close_quiet(move listener) }
+    provide { Runner.Pool, http.SseHub.Memory(http.SseHubConfig {}), Listeners.Local, Relay, http.WorkerLane.None, http.PipeLane.None, Endpoint(options) } {
+        scope {
+            let workers = fork { run_calls(HTTP_WORKERS) }
+            defer {
+                Runner.close()
+                workers.join_ok()
+            }
+            try {
+                http.serve_exchange_on(listener, http.ServeOptions { tick_ms: .Some(RELAY_MS) })?
+            } catch {
+                std.sys.IoError { kind, path } => fail std.sys.io(kind, path),
+                _ => fail std.sys.io(std.sys.IoKind.Other { code: 0 }, "the MCP endpoint's routes conflict"),
+            }
         }
     }
 }
@@ -210,7 +273,9 @@ pub fn Reply.response(r: Reply) -> http.Response {
 /// Answers one `POST` to the MCP endpoint whose body is `body`.
 pub fn answer(body: [u8], headers: Headers, options: Options) -> Reply needs { mcp.Handler } {
     let ctx: mcp.Context = mcp.Context.new()
-    answer_with(body, headers, options, mut ctx)
+    let reply: Reply = answer_with(body, headers, options, mut ctx)
+    ctx.close()
+    reply
 }
 
 /// Like [[answer]], collecting the tool's reports in `ctx`. When it reported progress and the
@@ -218,20 +283,17 @@ pub fn answer(body: [u8], headers: Headers, options: Options) -> Reply needs { m
 /// result.
 pub fn answer_with(body: [u8], headers: Headers, options: Options, mut ctx: mcp.Context) -> Reply needs { mcp.Handler } {
     if refusal(body, headers, options) is .Some(reply) { return reply }
-    let out: std.bytes.Bytes = std.bytes.Bytes.new()
-    let handled: mcp.Handled = mcp.handle_with(body, mut out, mut ctx)
-    let status: u16 = match handled {
-        .Notification => return Reply { status: 202 },
-        .Result => 200,
-        .Rejected(code) => status_of(code),
-        .Error(code) => if code == mcp.ERR_MISSING_REQUIRED_CLIENT_CAPABILITY { 400 } else { 200 },
-    }
-    let answer: str = out.to_str() ?? ""
-    let progress: Vec<str> = ctx.notifications()
-    if progress.is_empty() || !accepts_sse(headers) { return Reply { status, body: answer } }
+    reply_of(run_request(body, mut ctx), headers)
+}
+
+/// The reply to send for `done`: an SSE stream of its held progress and then its answer, when
+/// it has progress and the client accepts SSE.
+priv fn reply_of(done: Finished, headers: Headers) -> Reply {
+    if done.status == 0 { return Reply { status: 202 } }
+    if done.held.is_empty() || !accepts_sse(headers) { return Reply { status: done.status, body: done.body.clone() } }
     let events: std.bytes.Bytes = std.bytes.Bytes.new()
-    for n in progress { http.sse_event(mut events, "message", "", n) }
-    http.sse_event(mut events, "message", "", answer)
+    for n in done.held { http.sse_event(mut events, "message", "", n) }
+    http.sse_event(mut events, "message", "", done.body)
     Reply { status: 200, body: events.to_str() ?? "", content_type: "text/event-stream", headers: [("Cache-Control", "no-cache"), ("X-Accel-Buffering", "no")] }
 }
 

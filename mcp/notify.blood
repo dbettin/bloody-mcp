@@ -7,11 +7,12 @@ pub const META_SUBSCRIPTION_ID: str = "io.modelcontextprotocol/subscriptionId"
 /// `_meta` key naming the least severe log level a request wants to hear.
 pub const META_LOG_LEVEL: str = "io.modelcontextprotocol/logLevel"
 
-/// What a tool call can send back while it runs, like `ctx` in the TypeScript SDK and
-/// `RequestContext` in rmcp. [[handle_with]] fills it in for each request; the transport sends
-/// its notifications ahead of the result, and its changes to every listen stream that asked for
-/// them.
-pub struct Context {
+/// What a tool call can send back while it runs. [[handle_with]] fills it in for each request.
+/// A transport that attached an outbox with [[Context.live]] gets progress and log messages as
+/// they happen; otherwise they wait in [[Context.notifications]] and go out ahead of the result.
+/// Its changes go to every listen stream that asked for them. Whoever makes a `Context` closes
+/// it with [[Context.close]].
+pub linear struct Context {
     /// The request's `_meta.progressToken` as JSON text; empty when the client didn't ask.
     priv progress_token: str = ""
     /// The client's declared capabilities as JSON text.
@@ -34,6 +35,10 @@ pub struct Context {
     priv request_id: str = "null"
     /// Scopes a handler required that the request's token lacks.
     priv missing_scopes: Vec<str> = []
+    /// Where progress and log messages go as they happen, when the transport attached one.
+    priv outbox: Option<std.sync.Sink<str>> = .None
+    /// Set when the client cancels the request.
+    priv stop: Option<std.tasks.CancelSource> = .None
 }
 
 /// A verified access token, for a request that came with one.
@@ -72,9 +77,58 @@ pub fn Context.new() -> Context {
     Context {}
 }
 
+/// `c` sending its progress and log messages to `outbox` as they happen, and cancelled through
+/// `stop`.
+pub fn Context.live(move c: Context, move outbox: std.sync.Sink<str>, move stop: std.tasks.CancelSource) -> Context {
+    let c2: Context = move c
+    let old_outbox: Option<std.sync.Sink<str>> = std.mem.replace(mut c2.outbox, .Some(move outbox))
+    let old_stop: Option<std.tasks.CancelSource> = std.mem.replace(mut c2.stop, .Some(move stop))
+    release_outbox(move old_outbox)
+    release_stop(move old_stop)
+    c2
+}
+
+/// Whether the client cancelled the request. A long tool checks it and stops early; the
+/// transport sends no result for a cancelled request.
+pub fn Context.cancelled(c: Context) -> bool {
+    c.stop is .Some(s) && s.is_cancelled()
+}
+
+/// Releases what the transport attached to `c`.
+pub fn Context.close(move c: Context) {
+    let Context { outbox, stop, .. } = move c
+    release_outbox(move outbox)
+    release_stop(move stop)
+}
+
+priv fn release_outbox(move o: Option<std.sync.Sink<str>>) {
+    match move o {
+        .Some(s) => s.release(),
+        .None => {},
+    }
+}
+
+priv fn release_stop(move o: Option<std.tasks.CancelSource>) {
+    match move o {
+        .Some(s) => s.close(),
+        .None => {},
+    }
+}
+
+/// Sends `message` now when there is an outbox, and keeps it for [[Context.notifications]]
+/// otherwise.
+priv fn Context.send(mut c: Context, message: str) {
+    if c.outbox is .Some(o) {
+        if o.send(message.clone()) is .Ok(_) { return }
+    }
+    c.sent.push(message.clone())
+}
+
 /// A context for a request that came with the verified token `auth`.
 pub fn Context.with_auth(move c: Context, auth: AuthInfo) -> Context {
-    Context { auth: .Some(auth.clone()), ..c }
+    let c2: Context = move c
+    c2.auth = .Some(auth.clone())
+    c2
 }
 
 /// The request's verified access token, when the transport checked one.
@@ -87,7 +141,7 @@ pub fn Context.auth_info(c: Context) -> Option<AuthInfo> {
 pub fn Context.progress(mut c: Context, progress: f64, total: Option<f64>, message: Option<str>) {
     if c.progress_token.is_empty() { return }
     let params: str = std.json.encode(Progress { progress_token: c.progress_token.clone(), progress, total, message: message.clone() })
-    c.sent.push(notification_json("notifications/progress", params))
+    c.send(notification_json("notifications/progress", params))
 }
 
 /// Whether the client declared `capability` (such as `"sampling"`) in its request.
@@ -132,7 +186,7 @@ pub fn Context.log(mut c: Context, level: LogLevel, logger: Option<str>, data: s
     if level.rank() < wanted.rank() { return }
     let name: str = std.json.encode(level)
     let source: str = if logger is .Some(l) { ",\"logger\":${std.json.encode(l)}" } else { "" }
-    c.sent.push(notification_json("notifications/message", "{\"level\":$name$source,\"data\":$data}"))
+    c.send(notification_json("notifications/message", "{\"level\":$name$source,\"data\":$data}"))
 }
 
 /// The client's answer to the input request `key`, as JSON text, when this is a retry that

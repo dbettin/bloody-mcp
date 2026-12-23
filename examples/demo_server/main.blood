@@ -26,6 +26,9 @@ priv struct AddArgs {
 priv struct CountdownArgs {
     @mcp.Args(minimum: 1, maximum: 50)
     n: u64
+    /// Milliseconds to wait between steps.
+    @mcp.Args(maximum: 1000)
+    delay_ms: u64 = 0
 }
 
 @derive(std.Json, mcp.Args, Copy)
@@ -35,7 +38,7 @@ priv struct Sum {
 
 priv const EMPTY_SCHEMA: str = r#"{"type":"object"}"#
 
-priv layer Demo: mcp.Handler {
+priv layer Demo: mcp.Handler needs { std.sys.Clock } {
     /// Whether the `farewell` tool is on.
     let farewell: std.sync.Mutex<bool> = std.sync.Mutex.new(false)
 
@@ -84,7 +87,9 @@ priv layer Demo: mcp.Handler {
             "countdown" => {
                 let args: CountdownArgs = params.input<CountdownArgs>()?
                 for i in 1..args.n + 1 {
+                    if ctx.cancelled() { return mcp.CallToolResult.error("cancelled") }
                     ctx.progress(i.to_f64(), .Some(args.n.to_f64()), .Some("step $i/${args.n}"))
+                    if args.delay_ms > 0 { std.time.sleep(std.time.millis(args.delay_ms.to_i64())) }
                 }
                 mcp.CallToolResult.text("counted down from ${args.n}")
             },
@@ -173,7 +178,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Pol
                     }
                 }
             } else {
-                mcp.serve_stdio()?
+                provide { std.tasks.PoolTasks } { mcp.serve_stdio()? }
             }
         }
         .Ok(())

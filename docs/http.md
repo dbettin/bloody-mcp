@@ -5,7 +5,7 @@
 ## Serving
 
 ```rust
-provide { Notes } { mcp.http.serve(8000)? }
+provide { std.tasks.PoolTasks, Notes } { mcp.http.serve(8000)? }
 ```
 
 The function that calls `serve` lists `mcp.http.Hooks` in its `needs`; the program root fills it with `Hooks.None` unless an extension, such as events, provides its own.
@@ -18,7 +18,7 @@ The function that calls `serve` lists `mcp.http.Hooks` in its `needs`; the progr
 | `allowed_origins` | none | Browser origins allowed besides loopback ones. Any other `Origin` gets `403`, which blocks DNS rebinding. |
 | `auth` | none | Require bearer tokens (below). |
 
-`serve` runs on one thread. To use every core, call `serve_parallel` with a thread count inside `std.tasks.PoolTasks`:
+`serve` accepts connections on one thread and runs tool calls on up to `mcp.http.HTTP_WORKERS` (16) worker tasks, so the caller provides `std.tasks.PoolTasks`. To use every core, call `serve_parallel` with a thread count:
 
 ```rust
 provide { std.tasks.PoolTasks, Notes } { mcp.http.serve_parallel(8000, std.tasks.Tasks.width())? }
@@ -54,7 +54,7 @@ Header values must be printable ASCII; anything else arrives base64-encoded as `
 
 ## Responses
 
-A request is answered with one JSON object. When the tool reported progress or logs and the client accepts `text/event-stream`, the answer is an SSE stream: the notifications, then the result. `subscriptions/listen` opens an SSE stream that stays open until the client closes it.
+A request is answered with one JSON object. A `tools/call` from a client that accepts `text/event-stream` runs on a worker: if the tool reports progress or logs before it finishes, the answer becomes an SSE stream that carries them as they happen and ends with the result. Closing that stream cancels the call, and `ctx.cancelled()` turns true. Other requests run on the connection's thread, and any progress they report comes as an SSE stream once they finish. `subscriptions/listen` opens an SSE stream that stays open until the client closes it.
 
 ## Authorization
 
@@ -67,7 +67,7 @@ let auth = mcp.http.Auth {
     scopes_supported: ["notes:read", "notes:write"],
     required_scopes: ["notes:read"],
 }
-provide { Notes, CheckTokens } {
+provide { std.tasks.PoolTasks, Notes, CheckTokens } {
     mcp.http.serve_authorized(8000, mcp.http.Options { auth: .Some(auth) })?
 }
 ```
@@ -107,7 +107,7 @@ let trust = mcp.http.Trust {
     audience: "https://notes.example.com/mcp",
     keys: mcp.http.KeySet.fetch("https://auth.example.com/.well-known/jwks.json")?,
 }
-provide { Notes, mcp.http.Tokens.Jwt(trust) } {
+provide { std.tasks.PoolTasks, Notes, mcp.http.Tokens.Jwt(trust) } {
     mcp.http.serve_authorized(8000, mcp.http.Options { auth: .Some(auth) })?
 }
 ```

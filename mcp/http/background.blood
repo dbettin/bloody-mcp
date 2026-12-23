@@ -1,0 +1,248 @@
+/// Tool calls the endpoint runs on worker tasks, so their progress streams to the client while
+/// they run and a client that closes the stream cancels them.
+namespace mcp.http
+
+/// How many tool calls a server runs in the background at once, on each of its threads. Later
+/// ones wait for a worker.
+pub const HTTP_WORKERS: u64 = 16
+
+/// Flight IDs of background tool calls have this bit set; extension streams don't.
+priv const LIVE_FLIGHT: u64 = 1u64 << 63
+
+/// What a request produced once its handler returned.
+@derive(Eq, Show)
+priv struct Finished {
+    /// `0` for a notification, which has no answer.
+    status: u16
+    body: str
+    missing_scopes: Vec<str> = []
+    auth: Option<mcp.AuthInfo> = .None
+    changes: Vec<mcp.Change> = []
+    streamed: Option<u64> = .None
+    /// Progress the handler reported that couldn't be sent as it happened.
+    held: Vec<str> = []
+}
+
+/// A tool call waiting for a worker.
+priv linear struct Call {
+    flight: u64
+    body: str
+    auth: Option<mcp.AuthInfo>
+    outbox: std.sync.Sink<str>
+    stop: std.tasks.CancelSource
+}
+
+/// A tool call a worker has or had, and what it sent so far.
+priv linear struct Flight {
+    id: u64
+    conn: u64
+    messages: std.sync.Channel<str>
+    stop: std.tasks.CancelSource
+    finished: Option<Finished> = .None
+    /// The client went away.
+    gone: bool = false
+}
+
+priv linear struct Flights {
+    all: Vec<Flight>
+    next: u64 = 0
+}
+
+/// The messages a background call has ready, and its answer once it has one.
+priv struct Polled {
+    messages: Vec<str> = []
+    finished: Option<Finished> = .None
+}
+
+/// How far a background call has got.
+@derive(Copy)
+priv enum Progressed {
+    Waiting
+    Streaming
+    Finished
+}
+
+priv shareable service Runner {
+    /// Queues the tool call `body` from connection `conn`. Returns its flight ID.
+    fn start(conn: u64, body: str, auth: Option<mcp.AuthInfo>) -> u64
+    /// The next queued call, or `.None` once the endpoint has stopped.
+    fn take() -> Option<Call>
+    fn finish(flight: u64, done: Finished)
+    fn progressed(flight: u64) -> Progressed
+    /// Takes the call's ready messages, and its answer once it has one, after which the flight
+    /// is gone.
+    fn poll(flight: u64) -> Polled
+    /// Cancels the calls of a connection that closed.
+    fn disconnect(conn: u64)
+    fn close()
+}
+
+pub layer Runner.Pool: Runner {
+    let calls: std.sync.Channel<Call> = std.sync.Channel.unbounded<Call>()
+    defer drop_calls(move calls)
+    let flights: std.sync.Mutex<Flights> = std.sync.Mutex.new(Flights { all: Vec.new_linear<Flight>() })
+    defer drop_flights(move flights)
+
+    fn start(conn: u64, body: str, auth: Option<mcp.AuthInfo>) -> u64 {
+        let call: Call = std.sync.Mutex.with<Flights, Call>(flights, |mut f: Flights| -> Call {
+            f.next += 1
+            let id: u64 = LIVE_FLIGHT | f.next
+            let messages: std.sync.Channel<str> = std.sync.Channel.unbounded<str>()
+            let stop: std.tasks.CancelSource = std.tasks.CancelSource.new()
+            let call: Call = Call { flight: id, body: body.clone(), auth: auth.clone(), outbox: messages.sink(), stop: stop.share() }
+            f.all.push_linear(Flight { id, conn, messages, stop })
+            call
+        })
+        let id: u64 = call.flight
+        match move calls.send(move call) {
+            .Ok(_) => {},
+            .Err(.Full { item }) => drop_call(move item),
+            .Err(.Closed { item }) => drop_call(move item),
+        }
+        id
+    }
+
+    fn take() -> Option<Call> {
+        try { .Some(calls.recv()?) } catch { std.sync.ChannelClosed { .. } => .None }
+    }
+
+    fn finish(flight: u64, done: Finished) {
+        std.sync.Mutex.with<Flights, ()>(flights, |mut f: Flights| {
+            let .Some(i) = flight_index(f.all, flight) else { return }
+            if f.all.view_linear()[i].gone {
+                remove_flight(mut f.all, i)
+            } else {
+                f.all[i].finished = .Some(done.clone())
+            }
+        })
+    }
+
+    fn progressed(flight: u64) -> Progressed {
+        std.sync.Mutex.with<Flights, Progressed>(flights, |mut f: Flights| -> Progressed {
+            let .Some(i) = flight_index(f.all, flight) else { return .Finished }
+            let fl: [Flight] = f.all.view_linear()
+            if fl[i].messages.len() > 0 { .Streaming } else if fl[i].finished.is_some() { .Finished } else { .Waiting }
+        })
+    }
+
+    fn poll(flight: u64) -> Polled {
+        std.sync.Mutex.with<Flights, Polled>(flights, |mut f: Flights| -> Polled {
+            let .Some(i) = flight_index(f.all, flight) else { return Polled { finished: .Some(Finished { status: 0, body: "" }) } }
+            let p: Polled = Polled {}
+            let done: Option<Finished> = f.all.view_linear()[i].finished.clone()
+            loop {
+                let .Ok(m) = f.all.view_linear()[i].messages.try_recv() else { break }
+                p.messages.push(m)
+            }
+            if done.is_some() {
+                p.finished = done
+                remove_flight(mut f.all, i)
+            }
+            p
+        })
+    }
+
+    fn disconnect(conn: u64) {
+        std.sync.Mutex.with<Flights, ()>(flights, |mut f: Flights| {
+            let i: u64 = 0
+            while i < f.all.len_linear() {
+                let fl: [Flight] = f.all.view_linear()
+                if fl[i].conn != conn {
+                    i += 1
+                    continue
+                }
+                fl[i].stop.cancel()
+                if fl[i].finished.is_some() {
+                    remove_flight(mut f.all, i)
+                } else {
+                    f.all[i].gone = true
+                    i += 1
+                }
+            }
+        })
+    }
+
+    fn close() {
+        calls.close()
+    }
+}
+
+priv fn flight_index(all: Vec<Flight>, id: u64) -> Option<u64> {
+    let fl: [Flight] = all.view_linear()
+    for i in 0..fl.len() {
+        if fl[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn remove_flight(mut all: Vec<Flight>, i: u64) {
+    let f: Flight = try { all.swap_remove(i)? } catch { std.NotFound { .. } => return }
+    let Flight { id: _, conn: _, messages, stop, finished: _, gone: _ } = move f
+    messages.release()
+    stop.close()
+}
+
+priv fn drop_call(move c: Call) {
+    let Call { flight: _, body: _, auth: _, outbox, stop } = move c
+    outbox.release()
+    stop.close()
+}
+
+priv fn drop_calls(move calls: std.sync.Channel<Call>) {
+    std.sync.Channel.close_drain<Call>(move calls, |move c: Call| { drop_call(move c) })
+}
+
+priv fn drop_flights(move flights: std.sync.Mutex<Flights>) {
+    let Flights { all, next: _ } = std.sync.Mutex.into_inner(move flights)
+    all.drain_with(|move f: Flight| {
+        let Flight { id: _, conn: _, messages, stop, finished: _, gone: _ } = move f
+        messages.release()
+        stop.close()
+    })
+}
+
+/// Runs queued tool calls on `workers` tasks until the endpoint stops.
+priv fn run_calls(workers: u64) needs { mcp.Handler, Runner, std.tasks.Tasks } {
+    scope {
+        let running: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0u64..workers {
+            let t = fork { work_calls() }
+            running.push_linear(move t)
+        }
+        for t in move running { t.join_ok() }
+    }
+}
+
+priv fn work_calls() needs { mcp.Handler, Runner } {
+    loop {
+        let .Some(call) = Runner.take() else { return }
+        let Call { flight, body, auth, outbox, stop } = move call
+        let ctx: mcp.Context = mcp.Context.new()
+        if auth is .Some(a) { ctx = ctx.with_auth(a) }
+        ctx = ctx.live(move outbox, move stop)
+        let done: Finished = run_request(std.bytes.of_str(body), mut ctx)
+        ctx.close()
+        Runner.finish(flight, done)
+    }
+}
+
+/// Runs one request through the handler.
+priv fn run_request(body: [u8], mut ctx: mcp.Context) -> Finished needs { mcp.Handler } {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let handled: mcp.Handled = mcp.handle_with(body, mut out, mut ctx)
+    let status: u16 = match handled {
+        .Notification => 0,
+        .Result => 200,
+        .Rejected(code) => status_of(code),
+        .Error(code) => if code == mcp.ERR_MISSING_REQUIRED_CLIENT_CAPABILITY { 400 } else { 200 },
+    }
+    Finished {
+        status,
+        body: if status == 0 { "" } else { out.to_str() ?? "" },
+        missing_scopes: ctx.missing_scopes(),
+        auth: ctx.auth_info(),
+        changes: ctx.changes(),
+        streamed: ctx.streamed(),
+        held: ctx.notifications(),
+    }
+}
