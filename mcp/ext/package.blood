@@ -4,7 +4,7 @@ Package {
     name: "mcp.ext"
     version: "0.3.0"
     deps: [
-        Dep { name: "mcp", caps: [.Process, .Random, .Stdio] }
+        Dep { name: "mcp", caps: [.Clock, .Process, .Random, .Scheduler, .Stdio] }
         Dep { name: "mcp.http", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
         Dep { name: "jsonrpc", source: .Blood }
         Dep { name: "yaml", source: .Blood }

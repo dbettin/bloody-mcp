@@ -7,6 +7,8 @@
 - Breaking: `mcp.serve_stdio`, `mcp.http.serve` and `mcp.http.serve_authorized` need `std.tasks.Tasks`; provide `std.tasks.PoolTasks` at the program root.
 - Breaking: `mcp.Context` is linear. Code that makes one with `mcp.Context.new()` closes it with `ctx.close()`. Handlers, which receive `mut ctx`, are unaffected.
 - Tool schemas from Blood types: `@derive(std.Json, mcp.Args)`, `mcp.Tool.of<T>` and `params.input<T>()`. Bad arguments come back as a tool error naming the field.
+- `mcp.http.Options.address` sets the address to listen on, such as `0.0.0.0` for a hosted server.
+- Fixed: `mcp` needs the `.Clock` and `.Scheduler` capabilities. The install line and `mcp.http` and `mcp.ext` now grant them, so `blood check` passes in projects that add the SDK from Git.
 - `ctx.require_scopes` for per-tool scopes; over HTTP a missing scope gets a `403` step-up challenge.
 - `mcp.http.Tokens.Jwt` verifies JWT access tokens against an authorization server's JWK Set.
 - `mcp.http.Options.allowed_hosts`: requests whose `Host` isn't loopback or listed are refused.

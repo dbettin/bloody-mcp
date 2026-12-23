@@ -17,6 +17,9 @@ namespace mcp.http
 pub struct Options {
     /// The path of the MCP endpoint.
     pub path: str = "/mcp"
+    /// The IPv4 address to listen on. `0.0.0.0` listens on every interface; list the names
+    /// clients reach the server by in `allowed_hosts`, or the Host check refuses them.
+    pub address: str = "127.0.0.1"
     /// Origins (such as `https://app.example.com`) allowed besides loopback ones. A request
     /// with an `Origin` header naming any other origin is refused with `403`, which blocks DNS
     /// rebinding attacks on a local server.
@@ -185,7 +188,9 @@ pub fn serve_authorized(port: u16, options: Options) needs { mcp.Handler, Hooks,
                 workers.join_ok()
             }
             let tick: u64 = Hooks.tick_ms() ?? RELAY_MS
-            http.serve_exchange(port, http.ServeOptions { tick_ms: .Some(if tick < RELAY_MS { tick } else { RELAY_MS }) })?
+            let listener: std.os.Fd = http.listen_on(ipv4(options.address)?, port)?
+            defer { std.sys.Net.close_quiet(move listener) }
+            http.serve_exchange_on(listener, http.ServeOptions { tick_ms: .Some(if tick < RELAY_MS { tick } else { RELAY_MS }) })?
         }
     }
 }
@@ -219,7 +224,7 @@ pub fn serve_parallel_authorized(port: u16, threads: u64, options: Options) need
 /// One thread of [[serve_parallel_authorized]]. Each thread numbers its own connections, so
 /// each runs its own tool calls.
 priv fn serve_shard(port: u16, options: Options) needs { mcp.Handler, Hooks, Tokens, Fanout, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError } {
-    let listener: std.os.Fd = http.listen_reuseport(port)?
+    let listener: std.os.Fd = http.listen_reuseport_on(ipv4(options.address)?, port)?
     defer { std.sys.Net.close_quiet(move listener) }
     provide { Runner.Pool, http.SseHub.Memory(http.SseHubConfig {}), Listeners.Local, Relay, http.WorkerLane.None, http.PipeLane.None, Endpoint(options) } {
         scope {
@@ -236,6 +241,20 @@ priv fn serve_shard(port: u16, options: Options) needs { mcp.Handler, Hooks, Tok
             }
         }
     }
+}
+
+/// The dotted IPv4 address `text` as `http.listen_on` takes it.
+priv fn ipv4(text: str) -> u32 fails { std.sys.IoError } {
+    let out: u32 = 0
+    let parts: u64 = 0
+    for p in text.split(".") {
+        let n: u64 = (try std.num.parse_u64(p)).ok() ?? fail std.sys.io(std.sys.IoKind.Invalid, "address $text")
+        if n > 255 || p.is_empty() || p.len() > 3 { fail std.sys.io(std.sys.IoKind.Invalid, "address $text") }
+        out = (out << 8) | n.to_u32()
+        parts += 1
+    }
+    if parts != 4 { fail std.sys.io(std.sys.IoKind.Invalid, "address $text") }
+    out
 }
 
 /// How often, in milliseconds, each thread of [[serve_parallel]] sends other threads' change

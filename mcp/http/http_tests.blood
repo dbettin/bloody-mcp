@@ -254,3 +254,12 @@ test "a tool's missing scopes are asked for on top of the token's" {
     assert r.status == 403
     assert r.headers[0].1 == "Bearer error=\"insufficient_scope\", error_description=\"Insufficient scope\", scope=\"read files write admin\", resource_metadata=\"https://api.example.com/.well-known/oauth-protected-resource/mcp\""
 }
+
+test "listen addresses are dotted IPv4" {
+    assert ipv4("127.0.0.1")? == http.LOOPBACK
+    assert ipv4("0.0.0.0")? == http.ANY_ADDR
+    assert ipv4("10.1.2.255")? == 167838463
+    for bad in ["", "localhost", "1.2.3", "1.2.3.4.5", "256.0.0.1", "1..2.3", "1.2.3.-4", "1.2.3.0004", "::1"] {
+        assert (try ipv4(bad)).is_err()
+    }
+}

@@ -52,7 +52,8 @@ Only 2026-07-28 is supported. There is no `initialize` handshake: every request 
 Blood has no package registry; packages install from Git.
 
 ```sh
-blood pkg add github:dbettin/blood-mcp-sdk@v0.3.0 --path=mcp --name=mcp --caps=.Process --caps=.Random --caps=.Stdio
+blood pkg add github:dbettin/blood-mcp-sdk@v0.3.0 --path=mcp --name=mcp \
+  --caps=.Clock --caps=.Process --caps=.Random --caps=.Scheduler --caps=.Stdio
 blood pkg add jsonrpc
 ```
 

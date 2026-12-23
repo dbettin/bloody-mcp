@@ -14,9 +14,19 @@ The function that calls `serve` lists `mcp.http.Hooks` in its `needs`; the progr
 
 | Field | Default | Meaning |
 |---|---|---|
+| `address` | `127.0.0.1` | The IPv4 address to listen on. Use `0.0.0.0` for every interface. |
 | `path` | `/mcp` | The endpoint path. |
+| `allowed_hosts` | none | Host names allowed in the `Host` header besides loopback ones. Any other gets `403`. A server reached by name, such as `mcp.example.com`, lists it here. |
 | `allowed_origins` | none | Browser origins allowed besides loopback ones. Any other `Origin` gets `403`, which blocks DNS rebinding. |
 | `auth` | none | Require bearer tokens (below). |
+
+A server for other machines sets both `address` and `allowed_hosts`:
+
+```rust
+mcp.http.serve(8000, mcp.http.Options { address: "0.0.0.0", allowed_hosts: ["mcp.example.com"] })?
+```
+
+The HTTP client is stricter about where it connects: it allows plain `http://` and private addresses only for a loopback URL ([Clients](clients.md#over-http)).
 
 `serve` accepts connections on one thread and runs tool calls on up to `mcp.http.HTTP_WORKERS` (16) worker tasks, so the caller provides `std.tasks.PoolTasks`. To use every core, call `serve_parallel` with a thread count:
 
