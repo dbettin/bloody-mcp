@@ -23,7 +23,7 @@ for line in text.splitlines():
     line = line.strip()
     if not line.startswith("blood pkg add"):
         continue
-    line = re.sub(r"github:dbettin/blood-mcp-sdk@\S+", f"{shlex.quote(url)} --rev={rev}", line)
+    line = re.sub(r"github:dbettin/blood-mcp-sdk(@\S+| --branch=\S+)", f"{shlex.quote(url)} --rev={rev}", line)
     print(line)
 EOF
 echo "README install commands:"

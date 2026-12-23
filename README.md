@@ -52,7 +52,7 @@ Only 2026-07-28 is supported. There is no `initialize` handshake: every request 
 Blood has no package registry; packages install from Git.
 
 ```sh
-blood pkg add github:dbettin/blood-mcp-sdk@v0.3.0 --path=mcp --name=mcp \
+blood pkg add github:dbettin/blood-mcp-sdk --branch=main --path=pkg/mcp --name=mcp \
   --caps=.Clock --caps=.Process --caps=.Random --caps=.Scheduler --caps=.Stdio
 blood pkg add jsonrpc
 ```
@@ -62,14 +62,14 @@ Handlers name `jsonrpc.RpcError`, which is why `jsonrpc` is there too.
 For HTTP, add `mcp.http`. The first time, `blood pkg add` stops and prints the `grants` that Blood's `http` package needs. Paste them into `package.blood` and run the same command again:
 
 ```sh
-blood pkg add github:dbettin/blood-mcp-sdk@v0.3.0 --path=mcp/http --name=mcp.http \
+blood pkg add github:dbettin/blood-mcp-sdk --branch=main --path=pkg/mcp/http --name=mcp.http \
   --caps=.Clock --caps=.Fs --caps=.Net --caps=.Process --caps=.Random --caps=.Scheduler --caps=.Stdio
 ```
 
 For the extensions, add `mcp.ext` the same way:
 
 ```sh
-blood pkg add github:dbettin/blood-mcp-sdk@v0.3.0 --path=mcp/ext --name=mcp.ext \
+blood pkg add github:dbettin/blood-mcp-sdk --branch=main --path=pkg/mcp/ext --name=mcp.ext \
   --caps=.Clock --caps=.Fs --caps=.Net --caps=.Process --caps=.Random --caps=.Scheduler --caps=.Stdio
 ```
 

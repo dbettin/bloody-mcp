@@ -14,7 +14,7 @@ test "add sums its arguments" {
 }
 ```
 
-For HTTP, `mcp.http.answer(body, headers, options)` returns the status, content type and body the endpoint would send. For a client, implement `mcp.Transport` (`send` and `receive`) over a list of canned replies; `mcp/client_tests.blood` does this.
+For HTTP, `mcp.http.answer(body, headers, options)` returns the status, content type and body the endpoint would send. For a client, implement `mcp.Transport` (`send` and `receive`) over a list of canned replies; `pkg/mcp/client_tests.blood` does this.
 
 `mcp.audit_tools(tools)` lists what breaks the spec's rules for a tool list: bad or repeated names, and schemas or `meta` that aren't JSON objects. `mcp.http.audit_tools` also checks `x-mcp-header` annotations. Put one in a test over your handler's tools:
 
