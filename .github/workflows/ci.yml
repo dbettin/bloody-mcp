@@ -83,6 +83,9 @@ jobs:
             npx -y "$kit" client --command "$PWD/bin/conformance-client" --scenario "$s" -o "conformance-results/ext-client"
           done
 
+      - name: TypeScript SDK interop
+        run: bash interop/run.sh
+
       - name: Upload conformance results
         if: always()
         uses: actions/upload-artifact@v7

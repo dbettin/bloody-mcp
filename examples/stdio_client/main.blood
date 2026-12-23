@@ -2,11 +2,13 @@
 ///
 ///     blood run stdio_client.main -- /tmp/stdio-server [TOOL] [ARGUMENTS_JSON]
 ///
-/// With only the server path it prints the server's tools. With a tool name it also calls the
-/// tool with the JSON arguments (default `{}`) and prints the result.
+/// With only the server path it prints the server's tools, resources and prompts. With a tool
+/// name it also calls the tool with the JSON arguments (default `{}`) and prints the result. Set
+/// `MCP_ELICIT` to the JSON result to give elicitation requests, such as
+/// `{"action":"accept","content":{...}}`.
 namespace stdio_client
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Process, mcp.ClientHandler } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Process } {
     let args: Vec<str> = std.os.args()
     let .Some(server) = args.get_cloned(0) else {
         std.sys.Stdio.eprintln("usage: stdio_client SERVER [TOOL] [ARGUMENTS_JSON]")
@@ -16,8 +18,12 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Process, mcp.Cli
     let arguments: str = args.get_cloned(2) ?? "{}"
     let cmd: std.sys.Command = std.sys.command(server)
     let info: mcp.Implementation = mcp.Implementation { name: "blood-stdio-client", version: "0.1.0" }
+    let elicit: Option<str> = std.sys.Env.var("MCP_ELICIT")
+    let capabilities: str = if elicit.is_some() { r#"{"elicitation":{}}"# } else { "{}" }
     let report: Result<str, str> = try {
-        .Ok(mcp.with_stdio_client(cmd, info) { c => run(mut c, tool, arguments)? }?)
+        provide { Elicit(move elicit) } {
+            .Ok(mcp.with_stdio_client(cmd, info) { c => run(mut c, capabilities, tool, arguments)? }?)
+        }
     } catch {
         jsonrpc.Error { message, code, .. } => .Err("$message (code $code)"),
         std.sys.IoError { kind, path } => .Err(std.text.show(std.sys.IoError { kind, path })),
@@ -34,13 +40,29 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Process, mcp.Cli
     }
 }
 
-/// Lists the server's tools, then calls `tool` with `arguments` when it is named.
-priv fn run(mut c: mcp.Client<mcp.ChildProcess>, tool: str, arguments: str) -> str needs { mcp.ClientHandler } fails { jsonrpc.Error, std.sys.IoError } {
+/// Answers elicitation requests with `reply`, when there is one.
+priv layer Elicit(move reply: Option<str>): mcp.ClientHandler {
+    fn answer(request: mcp.InputRequest) -> str fails { jsonrpc.RpcError } {
+        if request.method == "elicitation/create" && reply is .Some(text) { return text.clone() }
+        fail jsonrpc.RpcError.method_not_found_name(request.method)
+    }
+}
+
+/// Lists the server's tools, resources and prompts, then calls `tool` with `arguments` when it
+/// is named.
+priv fn run(mut c: mcp.Client<mcp.ChildProcess>, capabilities: str, tool: str, arguments: str) -> str needs { mcp.ClientHandler } fails { jsonrpc.Error, std.sys.IoError } {
+    c = c.with_capabilities(capabilities)
     let found: mcp.DiscoverResult = c.discover()?
     let server: mcp.Implementation = c.server_info() ?? mcp.Implementation { name: "?", version: "?" }
     let out: str = "server: ${server.name} ${server.version} (protocol ${std.text.join(found.supported_versions, ", ")})\n"
     for t in c.list_tools()?.tools {
         out.push("tool: ${t.name}: ${t.description ?? ""}\n")
+    }
+    if found.capabilities.resources.is_some() {
+        for r in c.list_resources()?.resources { out.push("resource: ${r.uri}\n") }
+    }
+    if found.capabilities.prompts.is_some() {
+        for p in c.list_prompts()?.prompts { out.push("prompt: ${p.name}\n") }
     }
     if tool.is_empty() { return out }
     let result: mcp.CallToolResult = c.call_tool(tool, arguments)?

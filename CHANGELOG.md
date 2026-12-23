@@ -6,7 +6,7 @@
 - `mcp.http.Tokens.Jwt` verifies JWT access tokens against an authorization server's JWK Set.
 - `mcp.http.Options.allowed_hosts`: requests whose `Host` isn't loopback or listed are refused.
 - `mcp.AuthInfo.subject`: tasks and event subscriptions stay with their owner across token refreshes.
-- CI runs the extension scenarios.
+- CI runs the extension scenarios and interop tests against the TypeScript SDK 2.6.0.
 
 ## 0.3.0
 

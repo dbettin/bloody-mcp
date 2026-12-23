@@ -1,13 +1,14 @@
 /// An MCP client for a Streamable HTTP server.
 ///
-///     blood run http_client.main -- URL                    # list the server's tools
+///     blood run http_client.main -- URL                    # list tools, resources and prompts
 ///     blood run http_client.main -- URL TOOL [ARGS_JSON]   # call a tool, printing its progress
 ///     blood run http_client.main -- URL --listen [COUNT]   # print list-change notifications
 ///
-/// Set `MCP_TOKEN` to send `Authorization: Bearer $MCP_TOKEN`.
+/// Set `MCP_TOKEN` to send `Authorization: Bearer $MCP_TOKEN`, and `MCP_ELICIT` to the JSON result
+/// to give elicitation requests, such as `{"action":"accept","content":{...}}`.
 namespace http_client
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Dns, std.sys.Random, mcp.ClientHandler } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Dns, std.sys.Random } {
     let args: Vec<str> = std.os.args()
     let .Some(url) = args.get_cloned(0) else {
         std.sys.Stdio.eprintln("usage: http_client URL [TOOL [ARGS_JSON] | --listen [COUNT]]")
@@ -17,8 +18,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Pol
     let extra: str = args.get_cloned(2) ?? ""
     let c: mcp.http.Client = mcp.http.Client.new(url, mcp.Implementation { name: "blood-http-client", version: "0.1.0" })
     if std.sys.Env.var("MCP_TOKEN") is .Some(token) { c = c.with_header("Authorization", "Bearer $token") }
+    let elicit: Option<str> = std.sys.Env.var("MCP_ELICIT")
+    if elicit.is_some() { c = c.with_capabilities(r#"{"elicitation":{}}"#) }
     let ran: Result<(), str> = try {
-        provide { mcp.http.Plain } {
+        provide { mcp.http.Plain, Elicit(move elicit) } {
             if what == "--listen" {
                 let count: u64 = if extra.is_empty() { 1 } else { std.num.parse_u64(extra)? }
                 listen(mut c, count)?
@@ -44,13 +47,28 @@ priv fn say(line: str) needs { std.sys.Stdio } {
     std.sys.Stdio.write_out("$line\n") ?? ()
 }
 
-/// Lists the tools, then calls `tool` with `arguments` when it is named, printing any progress.
+/// Answers elicitation requests with `reply`, when there is one.
+priv layer Elicit(move reply: Option<str>): mcp.ClientHandler {
+    fn answer(request: mcp.InputRequest) -> str fails { jsonrpc.RpcError } {
+        if request.method == "elicitation/create" && reply is .Some(text) { return text.clone() }
+        fail jsonrpc.RpcError.method_not_found_name(request.method)
+    }
+}
+
+/// Lists the tools, resources and prompts, then calls `tool` with `arguments` when it is named,
+/// printing any progress.
 priv fn list_and_call(mut c: mcp.http.Client, tool: str, arguments: str) needs { std.sys.Stdio, http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
     let found: mcp.DiscoverResult = c.discover()?
     let server: mcp.Implementation = c.server_info() ?? mcp.Implementation { name: "?", version: "?" }
     say("server: ${server.name} ${server.version} (protocol ${std.text.join(found.supported_versions, ", ")})")
     for t in c.list_tools()?.tools {
         say("tool: ${t.name}")
+    }
+    if found.capabilities.resources.is_some() {
+        for r in c.list_resources()?.resources { say("resource: ${r.uri}") }
+    }
+    if found.capabilities.prompts.is_some() {
+        for p in c.list_prompts()?.prompts { say("prompt: ${p.name}") }
     }
     if tool.is_empty() { return }
     let result: mcp.CallToolResult = c.call_tool_with(tool, arguments) { n =>
@@ -60,8 +78,9 @@ priv fn list_and_call(mut c: mcp.http.Client, tool: str, arguments: str) needs {
             say("notification: ${n.method}")
         }
     }?
+    let failed: bool = result.is_error ?? false
     for block in result.content {
-        if block is .Text { text, .. } { say("result: $text") }
+        if block is .Text { text, .. } { say(if failed { "error: $text" } else { "result: $text" }) }
     }
 }
 
