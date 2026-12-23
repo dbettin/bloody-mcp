@@ -311,7 +311,8 @@ priv fn check_input_responses(params: str) fails { jsonrpc.RpcError } {
     let ok: bool = try {
         let p: std.json.Cursor = std.json.Cursor.new(params)
         let found: Option<std.json.Cursor> = p.get_field("inputResponses")?
-        if found is .Some(f) {
+        if found is .Some(object) {
+            let f: std.json.Cursor = object
             if f.kind()? != std.json.Kind.Object { false } else {
                 let all: bool = true
                 loop {

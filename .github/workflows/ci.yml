@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  BLOOD_VERSION: 0.0.20
+  BLOOD_VERSION: 0.0.21
   CONFORMANCE_VERSION: 0.2.0
   SPEC_VERSION: 2026-07-28
   # The events extension's scenarios are still in review: modelcontextprotocol/conformance#541.

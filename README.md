@@ -8,7 +8,7 @@
 <p align="center">
   <a href="https://github.com/dbettin/blood-mcp-sdk/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/dbettin/blood-mcp-sdk/actions/workflows/ci.yml/badge.svg"></a>
   <a href="https://modelcontextprotocol.io/specification/2026-07-28"><img alt="MCP 2026-07-28" src="https://img.shields.io/badge/MCP-2026--07--28-b91c1c"></a>
-  <a href="https://github.com/anomalyco/blood"><img alt="Blood 0.0.20" src="https://img.shields.io/badge/Blood-0.0.20-7f1d1d"></a>
+  <a href="https://github.com/anomalyco/blood"><img alt="Blood 0.0.21" src="https://img.shields.io/badge/Blood-0.0.21-7f1d1d"></a>
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-444"></a>
 </p>
 
@@ -210,7 +210,7 @@ CI also runs 48 interop tests against the official TypeScript SDK 2.6.0, in both
 
 ## Development
 
-Install Blood 0.0.20 (it needs Clang 16+), then:
+Install Blood 0.0.21 (it needs Clang 16+), then:
 
 ```sh
 blood test

@@ -135,7 +135,8 @@ pub fn InputRequired.parse(raw: str) -> InputRequired fails { jsonrpc.Error } {
     try {
         let root: std.json.Cursor = std.json.Cursor.new(raw)
         let requests: Vec<(str, InputRequest)> = []
-        if root.opt_field("inputRequests")? is .Some(map) {
+        if root.opt_field("inputRequests")? is .Some(found) {
+            let map: std.json.Cursor = found
             loop {
                 let .Some(f) = map.next_field()? else { break }
                 let method: str = f.value.field("method")?.as_str()?
