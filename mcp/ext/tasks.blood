@@ -421,7 +421,7 @@ priv fn object_field(json: str, key: str) -> Option<str> {
 
 /// Who may see a task: the client of a verified token, or anyone when there is none.
 priv fn principal(ctx: mcp.Context) -> str {
-    if ctx.auth_info() is .Some(a) { "${a.client_id}\n${a.token}" } else { "" }
+    if ctx.auth_info() is .Some(a) { a.owner() } else { "" }
 }
 
 // ---------------------------------------------------------------------------------------------

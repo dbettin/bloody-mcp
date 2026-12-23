@@ -39,11 +39,19 @@ pub struct Context {
 pub struct AuthInfo {
     pub token: str
     pub client_id: str = ""
+    /// Who the token was issued to, such as its `sub` claim.
+    pub subject: str = ""
     pub scopes: Vec<str> = []
     /// When the token expires, in seconds since 1970.
     pub expires_at: i64
     /// The resource the token was issued for, such as `https://api.example.com/mcp`.
     pub resource: Option<str> = .None
+}
+
+/// Who owns what a request creates, such as a task: the client and subject when the token
+/// names a subject, and otherwise the token itself, so another token can't reach it.
+pub fn AuthInfo.owner(a: AuthInfo) -> str {
+    if a.subject.is_empty() { "token\n${a.token}" } else { "subject\n${a.client_id}\n${a.subject}" }
 }
 
 /// A server-wide change that `subscriptions/listen` streams hear about.

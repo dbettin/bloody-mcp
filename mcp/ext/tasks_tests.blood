@@ -13,3 +13,15 @@ test "a task is invisible to every principal but its owner" {
         assert TaskStore.cancel(id, "alice\ntoken-a")
     }
 }
+
+test "a task stays with its owner when the token is refreshed, and not with other subjects" {
+    let first: mcp.AuthInfo = mcp.AuthInfo { token: "t1", client_id: "app", subject: "alice", expires_at: 0 }
+    let refreshed: mcp.AuthInfo = mcp.AuthInfo { token: "t2", client_id: "app", subject: "alice", expires_at: 0 }
+    let bob: mcp.AuthInfo = mcp.AuthInfo { token: "t3", client_id: "app", subject: "bob", expires_at: 0 }
+    let anonymous: mcp.AuthInfo = mcp.AuthInfo { token: "t1", client_id: "app", expires_at: 0 }
+    let other: mcp.AuthInfo = mcp.AuthInfo { token: "t9", client_id: "app", expires_at: 0 }
+    assert first.owner() == refreshed.owner()
+    assert first.owner() != bob.owner()
+    assert anonymous.owner() != other.owner()
+    assert anonymous.owner() != first.owner()
+}

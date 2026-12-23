@@ -1021,7 +1021,10 @@ pub fn emit_event(name: str, event: Event) needs { EventStore, std.sys.Clock, st
 }
 
 priv fn principal_of(ctx: mcp.Context) -> str needs { EventStore } {
-    if ctx.auth_info() is .Some(a) && !a.client_id.is_empty() { return a.client_id.clone() }
+    if ctx.auth_info() is .Some(a) {
+        if !a.subject.is_empty() { return a.owner() }
+        if !a.client_id.is_empty() { return a.client_id.clone() }
+    }
     EventStore.options().default_principal ?? ""
 }
 

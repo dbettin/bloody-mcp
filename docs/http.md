@@ -88,6 +88,7 @@ priv layer CheckTokens: mcp.http.Tokens {
         mcp.AuthInfo {
             token: token.clone(),
             client_id: "my-app",
+            subject: "user-42",
             scopes: ["notes:read"],
             expires_at: 1_900_000_000,
             resource: .Some("https://notes.example.com/mcp"),
@@ -97,5 +98,7 @@ priv layer CheckTokens: mcp.http.Tokens {
 ```
 
 The default layer, `mcp.http.Tokens.None`, refuses every token. A handler reads the verified token with `ctx.auth_info()`.
+
+Set `subject` to the user the token stands for, such as the JWT's `sub` claim. Tasks and event subscriptions belong to the client and subject, so they survive a token refresh. Without a subject they belong to the exact token, and a refreshed token can't see them.
 
 The SDK doesn't include an authorization server. For the client side, see [Clients](clients.md#authorization).
