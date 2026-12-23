@@ -263,3 +263,14 @@ test "listen addresses are dotted IPv4" {
         assert (try ipv4(bad)).is_err()
     }
 }
+
+test "the HTTP audit adds x-mcp-header problems to the core ones" {
+    let tools: Vec<mcp.Tool> = [
+        mcp.Tool.new("ok", "", r#"{"type":"object","properties":{"r":{"type":"string","x-mcp-header":"Region"}}}"#),
+        mcp.Tool.new("bad name", "", r#"{"type":"object","properties":{"r":{"type":"number","x-mcp-header":"Score"}}}"#),
+    ]
+    assert audit_tools(tools) == [
+        "tool `bad name`: a name must be 1 to 128 of A-Z a-z 0-9 _ - .",
+        "tool `bad name`: x-mcp-header `Score` is on a property of type `number`; only string, integer and boolean are allowed",
+    ]
+}

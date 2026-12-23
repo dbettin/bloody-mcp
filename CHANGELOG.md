@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `mcp.audit_tools` and `mcp.http.audit_tools` list problems in a tool list, for use in tests.
 - MCP Apps in `mcp.ext`: `AppView` serves an HTML view as a `ui://` resource, `with_view` and `for_view_only` point tools at it, and `shows_apps(ctx)` says whether the client can show it.
 - `mcp.Tool`, `mcp.Resource` and `mcp.ResourceContents` have a `meta` field for `_meta`.
 - Progress is sent while a tool runs, over stdio and over HTTP, and clients can cancel requests: `notifications/cancelled` over stdio, closing the response stream over HTTP. Tools check `ctx.cancelled()`.

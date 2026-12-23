@@ -1,0 +1,51 @@
+/// Checks a server's tool list against the spec's rules for names and schemas.
+namespace mcp
+
+/// What is wrong with `tools`, one line per problem, empty when nothing is: names that are not
+/// 1 to 128 of `A-Z a-z 0-9 _ - .` or that repeat, an `input_schema` that is not a JSON object
+/// with `"type": "object"`, and an `output_schema` or `meta` that is set but not a JSON object.
+/// Run it in a test over the handler's tools. `mcp.http.audit_tools` also checks `x-mcp-header`.
+pub fn audit_tools(tools: Vec<Tool>) -> Vec<str> {
+    let problems: Vec<str> = []
+    let seen: Vec<str> = []
+    for t in tools {
+        let name: str = t.name
+        if !is_tool_name(name) {
+            problems.push("tool `$name`: a name must be 1 to 128 of A-Z a-z 0-9 _ - .")
+        }
+        if seen.contains(name) {
+            problems.push("tool `$name`: the name is used twice")
+        } else {
+            seen.push(name.clone())
+        }
+        if !(is_object(t.input_schema) && object_type(t.input_schema)) {
+            problems.push("tool `$name`: input_schema must be a JSON object with \"type\": \"object\"")
+        }
+        if !t.output_schema.is_empty() && !is_object(t.output_schema) {
+            problems.push("tool `$name`: output_schema must be a JSON object")
+        }
+        if !t.meta.is_empty() && !is_object(t.meta) {
+            problems.push("tool `$name`: meta must be a JSON object")
+        }
+    }
+    problems
+}
+
+priv fn is_tool_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 128 { return false }
+    for b in std.bytes.of_str(name) {
+        let ok: bool = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-' || b == '.'
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn is_object(json: str) -> bool {
+    let v: std.json.Value = (try std.json.Value.parse(json)).ok() ?? return false
+    v is .Object { .. }
+}
+
+priv fn object_type(schema: str) -> bool {
+    let v: std.json.Value = (try std.json.Value.parse(schema)).ok() ?? return false
+    (v.get_view("type") ?? std.json.Value.Null).as_str() == .Some("object")
+}

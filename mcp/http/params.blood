@@ -143,3 +143,14 @@ priv fn is_decimal(s: str) -> bool {
     }
     digits > 0
 }
+
+/// [[mcp.audit_tools]] plus the `x-mcp-header` rules: each annotation must be a valid header
+/// name, used once per tool, on a string, integer or boolean property reached through
+/// `properties` alone.
+pub fn audit_tools(tools: Vec<mcp.Tool>) -> Vec<str> {
+    let problems: Vec<str> = mcp.audit_tools(tools)
+    for t in tools {
+        if param_headers(t.input_schema) is .Err(why) { problems.push("tool `${t.name}`: $why") }
+    }
+    problems
+}
