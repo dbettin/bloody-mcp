@@ -179,6 +179,7 @@ priv fn Client.send<R: std.Json>(
             c.reauthorize(s.status(), s.header("WWW-Authenticate"))?
             continue
         }
+        if !s.is_ok() && !carries_messages(s) { fail http_status_error(method, s.status()) }
         let reader: Reader = Reader.new(s.header("Content-Type") ?? "")
         let needed: Option<mcp.InputRequired> = .None
         let resend: bool = false
@@ -239,6 +240,7 @@ priv fn Client.listen_once(
         return c.listen_once(filter, true, false, on_notification)?
     }
     if s.status() == 401 || s.status() == 403 { fail auth_error("subscriptions/listen", s.status(), s.header("WWW-Authenticate")) }
+    if !s.is_ok() && !carries_messages(s) { fail http_status_error("subscriptions/listen", s.status()) }
     let reader: Reader = Reader.new(s.header("Content-Type") ?? "")
     loop {
         let chunk: Option<Vec<u8>> = s.next_chunk()?
@@ -311,6 +313,7 @@ priv fn Client.stream_once(
         return c.stream_once(method, params, first_wait_ms, true, false, on_notification)?
     }
     if s.status() == 401 || s.status() == 403 { fail auth_error(method, s.status(), s.header("WWW-Authenticate")) }
+    if !s.is_ok() && !carries_messages(s) { fail http_status_error(method, s.status()) }
     let reader: Reader = Reader.new(s.header("Content-Type") ?? "")
     let source: std.tasks.CancelSource = std.tasks.CancelSource.new()
     defer std.tasks.CancelSource.close(move source)
@@ -403,6 +406,12 @@ priv fn auth_error(method: str, status: u16, challenge: Option<str>) -> jsonrpc.
     let why: str = if status == 401 { "needs a valid access token" } else { "needs a token with more scopes" }
     let detail: str = if challenge is .Some(c) { " (WWW-Authenticate: $c)" } else { "" }
     jsonrpc.Error { kind: .InvalidResponse, message: "the server answered `$method` with HTTP status $status: it $why$detail" }
+}
+
+/// Whether a response's body is JSON-RPC: JSON or an SSE stream, not an error page from a proxy.
+priv fn carries_messages(s: http.HttpStream) -> bool {
+    let kind: str = std.text.ascii_lower_str(s.header("Content-Type") ?? "")
+    kind.starts_with("application/json") || kind.starts_with("text/event-stream")
 }
 
 priv fn http_status_error(method: str, status: u16) -> jsonrpc.Error {

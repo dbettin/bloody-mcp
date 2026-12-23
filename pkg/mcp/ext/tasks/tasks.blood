@@ -97,8 +97,8 @@ priv struct Tables {
     closed: bool = false
 }
 
-/// How many tasks [[Store.Memory]] keeps for one owner, finished ones included, before it
-/// refuses new ones.
+/// How many tasks [[Store.Memory]] keeps for one owner. Past it, a new task replaces the owner's
+/// oldest finished one, and is refused while all of them are still running.
 pub const MAX_PER_OWNER: u64 = 1000
 
 /// Tasks in memory. A task is dropped `ttl_ms` after it was created; `.None` keeps it until the
@@ -114,10 +114,16 @@ pub layer Store.Memory(ttl_ms: Option<u64>, poll_interval_ms: u64): Store needs 
         let kept: bool = std.sync.Shared.with_mutex<Tables, bool>(tables, |mut t: Tables| -> bool {
             purge(mut t, now)
             let owned: u64 = 0
-            for other in t.records {
-                if other.principal == principal { owned += 1 }
+            let oldest_done: Option<u64> = .None
+            for i in 0..t.records.len() {
+                if t.records[i].principal != principal { continue }
+                owned += 1
+                if oldest_done.is_none() && t.records[i].status.is_final() { oldest_done = .Some(i) }
             }
-            if owned >= MAX_PER_OWNER { return false }
+            if owned >= MAX_PER_OWNER {
+                let .Some(i) = oldest_done else { return false }
+                let _ = try t.records.remove(i)
+            }
             t.records.push(r.clone())
             t.jobs.push(Job { task_id: id.clone(), kind: kind.clone(), input: input.clone() })
             true
@@ -384,7 +390,7 @@ pub fn wanted(ctx: mcp.Context) -> bool {
 /// extension. Return its result from `call_tool`; the task handle replaces it.
 pub fn start(mut ctx: mcp.Context, kind: str, input: str) -> mcp.CallToolResult needs { Store } fails { jsonrpc.RpcError } {
     if !wanted(ctx) { fail mcp.missing_extension(EXTENSION) }
-    let task: str = Store.create(kind, input, principal(ctx), ctx.client_capabilities()) ?? fail jsonrpc.RpcError.internal_error("Too many tasks: wait for some to finish or expire")
+    let task: str = Store.create(kind, input, principal(ctx), ctx.client_capabilities()) ?? fail jsonrpc.RpcError.internal_error("Too many tasks still running: wait for some to finish")
     ctx.reply_with("{\"resultType\":\"task\",${task[1..]}")
     mcp.CallToolResult {}
 }

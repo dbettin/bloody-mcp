@@ -31,6 +31,8 @@ pub linear struct Context {
     /// A whole result that replaces the handler's, such as an extension's task handle.
     priv reply: Option<str> = .None
     priv streamed: Option<u64> = .None
+    /// The transport can answer with a stream from [[Context.stream]].
+    priv streams: bool = false
     /// The request's JSON-RPC ID as JSON text.
     priv request_id: str = "null"
     /// Scopes a handler required that the request's token lacks.
@@ -322,6 +324,16 @@ pub fn Context.stream(mut c: Context, id: u64) {
 /// The request's JSON-RPC ID as JSON text, such as `1` or `"abc"`.
 pub fn Context.request_id(c: Context) -> str {
     c.request_id.clone()
+}
+
+/// Says the transport reads streams from [[Context.stream]]; Streamable HTTP does, stdio doesn't.
+pub fn Context.allow_streams(mut c: Context) {
+    c.streams = true
+}
+
+/// Whether the handler may answer with [[Context.stream]].
+pub fn Context.can_stream(c: Context) -> bool {
+    c.streams
 }
 
 /// The stream the handler answered with, if it did.

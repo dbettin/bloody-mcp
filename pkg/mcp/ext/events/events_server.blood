@@ -1033,6 +1033,7 @@ pub fn request_as(method: str, params: str, mut ctx: mcp.Context, principal: str
         "events/list" => .Some(list_types(params, principal)?),
         "events/poll" => .Some(poll_events(params, principal)?),
         "events/stream" => {
+            if !ctx.can_stream() { fail error(ERR_UNSUPPORTED, "events/stream needs Streamable HTTP; use events/poll", "{\"mode\":\"push\"}") }
             let id: u64 = open_push(params, principal, ctx.request_id())?
             ctx.stream(id)
             .Some("{}")

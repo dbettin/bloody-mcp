@@ -475,6 +475,7 @@ priv fn work_calls(worker: u64) needs { mcp.Handler, Runner } {
 
 /// Runs one request through the handler.
 priv fn run_request(body: [u8], mut ctx: mcp.Context) -> Finished needs { mcp.Handler } {
+    ctx.allow_streams()
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
     let handled: mcp.Handled = mcp.handle_with(body, mut out, mut ctx)
     let status: u16 = match handled {

@@ -66,7 +66,7 @@ provide { std.tasks.PoolTasks, mcp.ext.tasks.Store.Memory(.Some(600_000), 100), 
 }
 ```
 
-`Store.Memory(ttl_ms, poll_interval_ms)` keeps tasks in memory for `ttl_ms` after they're created, and at most 1,000 per owner. A task belongs to the principal that created it; others get `Task not found`. `sleep` returns `false` once the task is cancelled, so work stops early. `input` asks the client for input and waits for `tasks/update`.
+`Store.Memory(ttl_ms, poll_interval_ms)` keeps tasks in memory for `ttl_ms` after they're created, and at most 1,000 per owner; past that, a new task replaces the owner's oldest finished one. A task belongs to the principal that created it; others get `Task not found`. `sleep` returns `false` once the task is cancelled, so work stops early. `input` asks the client for input and waits for `tasks/update`.
 
 ## Skills
 
