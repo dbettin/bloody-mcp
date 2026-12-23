@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Breaking: `OAuth.client_credentials`, `client_credentials_jwt`, `jwt_bearer` and `enterprise` need `.with_issuer(issuer)`, and refuse to send credentials without it. Before, they sent them to whatever authorization server the MCP server named. `.with_any_issuer()` keeps the old behaviour for tests.
+- Fixed: integer `Mcp-Param-*` values past 2^53 matched different body values.
 - Over HTTP, every request runs on a worker task, so a slow handler no longer holds up the server thread. Any request that reports progress or log messages streams them while it runs, and closing the connection cancels it. Before, a `tools/call` that asked for SSE held the server thread until its first progress message.
 - Fixed: a request that sends a checked header (`MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name` or a declared `Mcp-Param-*`) more than once is refused with `400`; only the first copy used to be checked.
 - `mcp.http.Lane` and `mcp.http.run_requests` for mounting the endpoint in your own `http` server.

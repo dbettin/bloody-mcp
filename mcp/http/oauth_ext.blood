@@ -72,10 +72,17 @@ pub fn OAuth.enterprise(client_id: str, client_secret: str, idp: IdpExchange) ->
     }
 }
 
-/// Sends the client's credentials only to the authorization server `issuer`. Without it, the
-/// grants above use whichever server the MCP server names.
+/// Sends the client's credentials only to the authorization server `issuer`. The grants above
+/// need it: without it they refuse to send credentials anywhere.
 pub fn OAuth.with_issuer(move o: OAuth, issuer: str) -> OAuth {
     OAuth { preset_issuer: .Some(issuer.clone()), ..o }
+}
+
+/// Lets the grants above send their credentials to whichever authorization server the MCP
+/// server names. Any server the client connects to could then collect them, so use it only
+/// with servers you trust, such as in tests.
+pub fn OAuth.with_any_issuer(move o: OAuth) -> OAuth {
+    OAuth { any_issuer: true, ..o }
 }
 
 /// Binds tokens to `key` with DPoP (RFC 9449, SEP-1932) wherever the authorization server

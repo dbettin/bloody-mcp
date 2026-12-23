@@ -175,3 +175,19 @@ test "a JSON body comes out whole wherever it is cut" {
         assert read_body("application/json", body, [i])? == [body.clone()]
     }
 }
+
+test "integer header values compare exactly, past 2^53 too" {
+    assert param_matches("42", "42.0", "integer")
+    assert param_matches("42.000", "42", "integer")
+    assert param_matches("007", "7", "integer")
+    assert param_matches("-0", "0", "integer")
+    assert param_matches("0.0", "0", "integer")
+    assert param_matches("42", "4.2e1", "integer")
+    assert !param_matches("9007199254740993", "9007199254740992", "integer")
+    assert param_matches("9007199254740993", "9007199254740993.0", "integer")
+    assert !param_matches("9007199254740993", "9.007199254740993e15", "integer")
+    assert !param_matches("43", "42", "integer")
+    assert !param_matches("42.5", "42", "integer")
+    assert !param_matches("100", "10", "integer")
+    assert !param_matches("42.0", "42", "string")
+}

@@ -142,3 +142,41 @@ test "a token for a resource goes only to that origin and paths under it" {
     assert !resource_allowed("https://mcp.example.com/mcp", "http://mcp.example.com/mcp")
     assert !resource_allowed("https://mcp.example.com/mcp", "")
 }
+
+priv fn as_doc() -> ServerDoc {
+    ServerDoc {
+        issuer: "https://auth.example.com",
+        authorization_endpoint: "https://auth.example.com/authorize",
+        token_endpoint: "https://auth.example.com/token",
+        code_challenge_methods_supported: ["S256"],
+    }
+}
+
+priv fn server_refused(o: OAuth, issuer: str, doc: ServerDoc) -> bool {
+    (try check_server(o, issuer, doc)).is_err()
+}
+
+test "the client refuses authorization servers it shouldn't trust" {
+    let sign_in: OAuth = OAuth.new("http://localhost:3000/callback", "test")
+    let issuer: str = "https://auth.example.com"
+    assert !server_refused(sign_in, issuer, as_doc())
+    assert server_refused(sign_in, "https://other.example.com", as_doc())
+    assert server_refused(sign_in, issuer, ServerDoc { code_challenge_methods_supported: ["plain"], ..as_doc() })
+    assert server_refused(sign_in, issuer, ServerDoc { token_endpoint: "http://auth.example.com/token", ..as_doc() })
+    assert server_refused(sign_in, issuer, ServerDoc { registration_endpoint: .Some("http://auth.example.com/register"), ..as_doc() })
+    assert !server_refused(sign_in, issuer, ServerDoc { token_endpoint: "http://127.0.0.1:9000/token", ..as_doc() })
+    let bound: OAuth = sign_in.with_credentials(issuer, "app", .Some("secret"))
+    assert !server_refused(bound, issuer, as_doc())
+    let elsewhere: ServerDoc = ServerDoc { issuer: "https://evil.example.com", ..as_doc() }
+    assert server_refused(bound, "https://evil.example.com", elsewhere)
+}
+
+test "a grant without a user needs an issuer before it sends credentials" {
+    let issuer: str = "https://auth.example.com"
+    let doc: ServerDoc = ServerDoc { code_challenge_methods_supported: [], ..as_doc() }
+    assert server_refused(OAuth.client_credentials("app", "secret"), issuer, doc)
+    assert server_refused(OAuth.jwt_bearer("app", "jwt"), issuer, doc)
+    assert !server_refused(OAuth.client_credentials("app", "secret").with_issuer(issuer), issuer, doc)
+    assert server_refused(OAuth.client_credentials("app", "secret").with_issuer("https://other.example.com"), issuer, doc)
+    assert !server_refused(OAuth.client_credentials("app", "secret").with_any_issuer(), issuer, doc)
+}

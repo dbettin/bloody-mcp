@@ -195,24 +195,24 @@ These `mcp.http.OAuth` constructors replace the authorization code flow. Pass th
 
 ```rust
 // SEP-1046: the client authenticates as itself.
-let o = mcp.http.OAuth.client_credentials("my-client", secret)
+let o = mcp.http.OAuth.client_credentials("my-client", secret).with_issuer("https://auth.example.com")
 
 // The same, with a signed client assertion (private_key_jwt, ES256).
 let key = mcp.http.SigningKey.from_pem(pem)?
-let o = mcp.http.OAuth.client_credentials_jwt("my-client", key)
+let o = mcp.http.OAuth.client_credentials_jwt("my-client", key).with_issuer("https://auth.example.com")
 
 // SEP-1933: a workload trades its platform's JWT for a token.
-let o = mcp.http.OAuth.jwt_bearer("my-workload", platform_jwt)
+let o = mcp.http.OAuth.jwt_bearer("my-workload", platform_jwt).with_issuer("https://auth.example.com")
 
 // SEP-990: trade the user's ID token for an ID-JAG at their identity provider, then for a token.
 let o = mcp.http.OAuth.enterprise("my-client", secret, mcp.http.IdpExchange {
     token_endpoint: "https://idp.example.com/token",
     client_id: "my-idp-client",
     id_token: id_token,
-})
+}).with_issuer("https://auth.example.com")
 ```
 
-By default these send credentials to whichever authorization server the MCP server names. Call `.with_issuer("https://auth.example.com")` to send them only to that server.
+`with_issuer` names the authorization server the credentials are for. Without it these clients refuse to sign in, because a server could otherwise name its own authorization server and collect them. `.with_any_issuer()` lifts that check, for tests against servers you trust.
 
 ## DPoP
 

@@ -113,14 +113,34 @@ priv fn member(json: str, key: str) -> Option<str> {
 }
 
 /// Whether the decoded header text `header` carries the body value `body` of an argument of
-/// schema type `kind`. Integers compare by value when the header is plain decimal; everything
-/// else compares as text.
+/// schema type `kind`. Integers compare by value when the header is plain decimal, so `42.0`
+/// matches `42`; everything else compares as text.
 pub fn param_matches(header: str, body: str, kind: str) -> bool {
     if header == body { return true }
     if kind != "integer" || !is_decimal(header) { return false }
+    if is_decimal(body) { return normal_decimal(header) == normal_decimal(body) }
+    // A body number with an exponent, such as `4.2e1`, compares as a float, which is exact
+    // only up to 2^53.
     let h: Option<f64> = (try std.num.parse_f64(header)).ok()
     let b: Option<f64> = (try std.num.parse_f64(body)).ok()
-    h is .Some(x) && b is .Some(y) && x == y
+    h is .Some(x) && b is .Some(y) && x == y && x <= MAX_SAFE_INTEGER && x >= -MAX_SAFE_INTEGER
+}
+
+priv const MAX_SAFE_INTEGER: f64 = 9007199254740991.0
+
+/// `-?digits(.digits)?` without leading zeros, trailing fraction zeros, or the sign of zero.
+priv fn normal_decimal(s: str) -> str {
+    let bytes: [u8] = std.bytes.of_str(s)
+    let negative: bool = s.starts_with("-")
+    let i: u64 = if negative { 1 } else { 0 }
+    while i + 1 < bytes.len() && bytes[i] == '0' && bytes[i + 1] != '.' { i += 1 }
+    let end: u64 = bytes.len()
+    if s.contains(".") {
+        while end > i && bytes[end - 1] == '0' { end -= 1 }
+        if end > i && bytes[end - 1] == '.' { end -= 1 }
+    }
+    let digits: str = std.text.from_utf8_lossy(bytes[i..end])
+    if negative && digits != "0" { "-$digits" } else { digits }
 }
 
 /// Whether `s` is `-?digits(.digits)?`.

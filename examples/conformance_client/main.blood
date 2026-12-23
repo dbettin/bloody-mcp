@@ -39,17 +39,17 @@ priv fn oauth_for(scenario: str, context: str) -> mcp.http.OAuth needs { std.sys
     let id: str = field(context, "client_id")?
     let secret: str = field(context, "client_secret")?
     match scenario {
-        "auth/client-credentials-basic" => return mcp.http.OAuth.client_credentials(id, secret),
+        "auth/client-credentials-basic" => return mcp.http.OAuth.client_credentials(id, secret).with_any_issuer(),
         "auth/client-credentials-jwt" => {
             match mcp.http.SigningKey.from_pem(field(context, "private_key_pem")?) {
-                .Ok(key) => return mcp.http.OAuth.client_credentials_jwt(id, key),
+                .Ok(key) => return mcp.http.OAuth.client_credentials_jwt(id, key).with_any_issuer(),
                 .Err(why) => fail jsonrpc.Error { kind: .InvalidParams, message: why },
             }
         },
-        "auth/wif-jwt-bearer" => return mcp.http.OAuth.jwt_bearer(id, field(context, "valid_jwt")?),
+        "auth/wif-jwt-bearer" => return mcp.http.OAuth.jwt_bearer(id, field(context, "valid_jwt")?).with_any_issuer(),
         "auth/enterprise-managed-authorization" => {
             let idp: mcp.http.IdpExchange = mcp.http.IdpExchange { token_endpoint: field(context, "idp_token_endpoint")?, client_id: field(context, "idp_client_id")?, id_token: field(context, "idp_id_token")? }
-            return mcp.http.OAuth.enterprise(id, secret, idp)
+            return mcp.http.OAuth.enterprise(id, secret, idp).with_any_issuer()
         },
         _ => (),
     }
