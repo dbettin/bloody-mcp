@@ -31,6 +31,11 @@ pub struct Options {
     /// Requires a bearer token on every request, checked by [[Tokens]], and serves the
     /// protected resource metadata.
     pub auth: Option<Auth> = .None
+    /// How many requests each server thread runs at once on worker tasks, up to
+    /// [[HTTP_WORKERS]]. `0` runs every handler on the server thread: faster, but a slow handler
+    /// holds up the other requests, progress arrives only with the answer, and hanging up
+    /// doesn't cancel.
+    pub workers: u64 = HTTP_WORKERS
 }
 
 /// The `http.Exchange` that serves [[mcp.Handler]] at `options.path`. Provide [[Lane]] and
@@ -38,7 +43,7 @@ pub struct Options {
 /// through `http.SseHub`.
 pub layer Endpoint(options: Options): http.Exchange needs { mcp.Handler, http.SseHub, Tokens, Listeners, Hooks, Runner, std.sys.Clock } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
-        b.add_with_plan(http.Method.Post, options.path, 0, http.BodyPlan.Worker {})?
+        if options.workers == 0 { b.add(http.Method.Post, options.path, 0)? } else { b.add_with_plan(http.Method.Post, options.path, 0, http.BodyPlan.Worker {})? }
         if options.auth is .Some(a) { b.add(http.Method.Get, metadata_path(a), 1)? }
     }
 
@@ -196,7 +201,7 @@ pub fn serve_authorized(port: u16, options: Options) needs { mcp.Handler, Hooks,
 priv fn serve_one(port: u16, options: Options) needs { mcp.Handler, Hooks, Tokens, Fanout, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
     provide { Runner.Pool, http.SseHub.Memory(http.SseHubConfig {}), Listeners.Local, Relay, Lane(options), http.PipeLane.None, Endpoint(options) } {
         scope {
-            let workers = fork { run_requests(HTTP_WORKERS) }
+            let workers = fork { run_requests(if options.workers > HTTP_WORKERS { HTTP_WORKERS } else { options.workers }) }
             defer {
                 Runner.close()
                 workers.join_ok()
@@ -262,7 +267,7 @@ priv fn serve_shard(port: u16, options: Options) needs { mcp.Handler, Hooks, Tok
     defer { std.sys.Net.close_quiet(move listener) }
     provide { Runner.Pool, http.SseHub.Memory(http.SseHubConfig {}), Listeners.Local, Relay, Lane(options), http.PipeLane.None, Endpoint(options) } {
         scope {
-            let workers = fork { run_requests(HTTP_WORKERS) }
+            let workers = fork { run_requests(if options.workers > HTTP_WORKERS { HTTP_WORKERS } else { options.workers }) }
             defer {
                 Runner.close()
                 workers.join_ok()

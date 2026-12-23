@@ -64,4 +64,15 @@ status=$(post tools/call echo "{\"name\":\"echo\",\"arguments\":{\"text\":\"hi\"
 updates=$(post subscriptions/listen "" "{\"notifications\":{\"resourceSubscriptions\":[\"demo://clock\"]},\"_meta\":{$meta}}" --max-time 2.5 | grep -c 'notifications/resources/updated' || true)
 [ "$updates" -ge 2 ] || fail "a listen stream heard $updates clock updates in 2.5 s"
 
-echo "http: slow calls don't block, progress streams, hang-ups cancel, repeated headers are refused, watched changes arrive"
+# With workers: 0 handlers run on the server thread; answers, progress and listen still work.
+kill $pid; wait $pid 2>/dev/null || true
+DEMO_THREADS=1 DEMO_WORKERS=0 "$bin" --http $port >/dev/null 2>&1 &
+pid=$!
+until curl -s -o /dev/null http://127.0.0.1:$port/mcp; do sleep 0.1; done
+post tools/call add "{\"name\":\"add\",\"arguments\":{\"a\":2,\"b\":3},\"_meta\":{$meta}}" | grep -q '"sum\\":5' || fail "add failed with workers: 0"
+events=$(post tools/call countdown "{\"name\":\"countdown\",\"arguments\":{\"n\":2,\"delay_ms\":10},\"_meta\":{\"progressToken\":1,$meta}}" | grep -c '^data:' || true)
+[ "$events" -eq 3 ] || fail "workers: 0 sent $events events, not 2 progress and the result"
+status=$(post tools/call echo "{\"name\":\"echo\",\"arguments\":{\"text\":\"hi\"},\"_meta\":{$meta}}" -H 'Mcp-Name: add' -o /dev/null -w '%{http_code}')
+[ "$status" = 400 ] || fail "workers: 0 let a repeated Mcp-Name header through ($status)"
+
+echo "http: slow calls don't block, progress streams, hang-ups cancel, repeated headers are refused, watched changes arrive, and workers: 0 serves too"

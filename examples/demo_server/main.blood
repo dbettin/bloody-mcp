@@ -179,6 +179,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Pol
                 std.sys.Stdio.eprintln("demo_server: serving MCP at http://127.0.0.1:$port/mcp")
                 {
                     let threads: u64 = if std.sys.Env.var("DEMO_THREADS") is .Some(n) { std.num.parse_u64(n)? } else { std.tasks.Tasks.width() }
+                    let workers: u64 = if std.sys.Env.var("DEMO_WORKERS") is .Some(n) { std.num.parse_u64(n)? } else { mcp.http.HTTP_WORKERS }
                     if std.sys.Env.var("DEMO_TOKEN") is .Some(token) {
                         let resource: str = "http://127.0.0.1:$port/mcp"
                         let auth: mcp.http.Auth = mcp.http.Auth { resource: resource.clone(), authorization_servers: ["https://auth.example.com"] }
@@ -186,9 +187,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Pol
                         for s in (std.sys.Env.var("DEMO_SCOPES") ?? "").split(" ") {
                             if !s.is_empty() { scopes.push(s.clone()) }
                         }
-                        provide { OneToken(move token, move scopes, move resource) } { mcp.http.serve_parallel_authorized(port, threads, mcp.http.Options { auth: .Some(auth) })? }
+                        provide { OneToken(move token, move scopes, move resource) } { mcp.http.serve_parallel_authorized(port, threads, mcp.http.Options { auth: .Some(auth), workers })? }
                     } else {
-                        mcp.http.serve_parallel(port, threads)?
+                        mcp.http.serve_parallel(port, threads, mcp.http.Options { workers })?
                     }
                 }
             } else {
