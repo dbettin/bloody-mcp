@@ -48,8 +48,9 @@ pub shareable service TaskWork {
 
 /// Keeps tasks, and the jobs not yet picked up, for the server's lifetime.
 pub shareable service TaskStore {
-    /// Creates a working task and queues its job. Returns the task's JSON.
-    fn create(kind: str, input: str, principal: str, capabilities: str) -> str
+    /// Creates a working task and queues its job. Returns the task's JSON, or `.None` when
+    /// `principal` already has as many live tasks as the store keeps for one owner.
+    fn create(kind: str, input: str, principal: str, capabilities: str) -> Option<str>
     /// The task's JSON as `tasks/get` returns it, if it exists for `principal`.
     fn get(task_id: str, principal: str) -> Option<str>
     /// Records answers to the task's open input requests. `false` when there is no such task.
@@ -96,22 +97,32 @@ priv struct Tables {
     closed: bool = false
 }
 
+/// How many tasks [[TaskStore.Memory]] keeps for one owner, finished ones included, before it
+/// refuses new ones.
+pub const MAX_TASKS_PER_OWNER: u64 = 1000
+
 /// Tasks in memory. A task is dropped `ttl_ms` after it was created; `.None` keeps it until the
 /// process ends. Clients are told to poll every `poll_interval_ms`.
 pub layer TaskStore.Memory(ttl_ms: Option<u64>, poll_interval_ms: u64): TaskStore needs { std.sys.Clock, std.sys.Random } {
     let tables: std.sync.Shared<std.sync.Mutex<Tables>> = std.sync.Shared.new_mutex<Tables>(Tables {})
 
-    fn create(kind: str, input: str, principal: str, capabilities: str) -> str {
+    fn create(kind: str, input: str, principal: str, capabilities: str) -> Option<str> {
         let now: i64 = std.time.wall_ns()
         let id: str = new_task_id()
         let r: Record = Record { id: id.clone(), principal: principal.clone(), capabilities: capabilities.clone(), created_ns: now, updated_ns: now, ttl_ms, poll_ms: poll_interval_ms }
         let json: str = task_json(r)
-        std.sync.Shared.with_mutex<Tables, ()>(tables, |mut t: Tables| {
+        let kept: bool = std.sync.Shared.with_mutex<Tables, bool>(tables, |mut t: Tables| -> bool {
             purge(mut t, now)
+            let owned: u64 = 0
+            for other in t.records {
+                if other.principal == principal { owned += 1 }
+            }
+            if owned >= MAX_TASKS_PER_OWNER { return false }
             t.records.push(r.clone())
             t.jobs.push(Job { task_id: id.clone(), kind: kind.clone(), input: input.clone() })
+            true
         })
-        json
+        if kept { .Some(json) } else { .None }
     }
 
     fn get(task_id: str, principal: str) -> Option<str> {
@@ -373,7 +384,7 @@ pub fn wants_tasks(ctx: mcp.Context) -> bool {
 /// extension. Return its result from `call_tool`; the task handle replaces it.
 pub fn start_task(mut ctx: mcp.Context, kind: str, input: str) -> mcp.CallToolResult needs { TaskStore } fails { jsonrpc.RpcError } {
     if !wants_tasks(ctx) { fail mcp.missing_extension(TASKS) }
-    let task: str = TaskStore.create(kind, input, principal(ctx), ctx.client_capabilities())
+    let task: str = TaskStore.create(kind, input, principal(ctx), ctx.client_capabilities()) ?? fail jsonrpc.RpcError.internal_error("Too many tasks: wait for some to finish or expire")
     ctx.reply_with("{\"resultType\":\"task\",${task[1..]}")
     mcp.CallToolResult {}
 }

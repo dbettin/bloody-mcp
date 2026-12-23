@@ -157,6 +157,9 @@ pub enum StreamMessage {
 /// How long a push stream may stay silent without any heartbeat grant or observed interval.
 pub const DEFAULT_HEARTBEAT_MS: u64 = 30_000
 
+/// Longer heartbeat grants than a day are ignored.
+priv const MAX_HEARTBEAT_MS: u64 = 86_400_000
+
 /// Opens `events/stream` from the cursor and passes its messages to `on_message` until the
 /// server ends the stream, `on_message` returns `false`, or the stream goes quiet for three
 /// heartbeat intervals: the server's grant, or, without one, the observed spacing of its
@@ -176,7 +179,7 @@ pub fn EventStreamer.stream(mut p: EventStreamer, mut c: mcp.http.Client, on_mes
         match n.method {
             "notifications/events/active" => {
                 p.cursor = string_member(body, "cursor")
-                if member_raw(body, "heartbeatMs") is .Some(ms) && (try std.text.parse_u64(ms)).ok() is .Some(g) && g > 0 {
+                if member_raw(body, "heartbeatMs") is .Some(ms) && (try std.text.parse_u64(ms)).ok() is .Some(g) && g > 0 && g <= MAX_HEARTBEAT_MS {
                     interval = g
                     granted = true
                 }

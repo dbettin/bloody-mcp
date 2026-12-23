@@ -16,6 +16,8 @@ env:
   BLOOD_VERSION: 0.0.20
   CONFORMANCE_VERSION: 0.2.0
   SPEC_VERSION: 2026-07-28
+  # The events extension's scenarios are still in review: modelcontextprotocol/conformance#541.
+  EVENTS_SUITE_REF: 32c4917680ddc60c2b3b240d4f4a2f9c65cc7d98
 
 jobs:
   test:
@@ -81,6 +83,19 @@ jobs:
           done
           for s in $(npx -y "$kit" list | sed -n '/Client scenarios/,$p' | awk '/\[extension\]/ {print $2}'); do
             npx -y "$kit" client --command "$PWD/bin/conformance-client" --scenario "$s" -o "conformance-results/ext-client"
+          done
+
+      - name: Events conformance (draft suite)
+        run: |
+          git clone -q https://github.com/modelcontextprotocol/conformance.git events-suite
+          git -C events-suite fetch -q origin pull/541/head
+          git -C events-suite checkout -q "$EVENTS_SUITE_REF"
+          (cd events-suite && npm ci --silent && npm run build --silent)
+          for s in events-discovery events-poll events-push events-webhook events-webhook-delivery; do
+            node events-suite/dist/index.js server --url http://localhost:8765/mcp --scenario "$s" -o "conformance-results/events-server"
+          done
+          for s in $(node events-suite/dist/index.js list | sed -n '/Client scenarios/,$p' | awk '/events-client/ {print $2}'); do
+            node events-suite/dist/index.js client --command "$PWD/bin/conformance-client" --scenario "$s" -o "conformance-results/events-client"
           done
 
       - name: TypeScript SDK interop

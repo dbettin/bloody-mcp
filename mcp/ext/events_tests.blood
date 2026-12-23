@@ -66,3 +66,33 @@ test "a buffer cursor past evicted events, or from another epoch, reads as trunc
         EventStore.close()
     }
 }
+
+priv fn ev(method: str, params: str) -> str needs { EventStore, EventSource, std.sys.Clock, std.sys.Random } {
+    let ctx: mcp.Context = mcp.Context.new()
+    let out: str = try { events_request(method, params, mut ctx)? ?? "none" } catch { jsonrpc.RpcError { code, message, .. } => "err $code $message" }
+    ctx.close()
+    out
+}
+
+test "the largest maxAgeMs a client can send reads the whole buffer" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, EventStore.Memory(EventsOptions { buffer_events: 10 }), EventSource.None } {
+        let _ = EventStore.register(EventType { name: "t", emit_only: true })
+        let _ = ev("events/poll", r#"{"name":"t"}"#)
+        let got: str = ev("events/poll", r#"{"name":"t","cursor":"x","maxAgeMs":18446744073709551615}"#)
+        assert !got.starts_with("err") && got.contains("\"events\":[]")
+    }
+}
+
+test "expired poll leases are unsubscribed without an event worker" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, EventStore.Memory(EventsOptions { poll_lease_ms: 1_000, max_subscriptions: 8 }), EventSource.None } {
+        let _ = EventStore.register(EventType { name: "t", input_schema: r#"{"type":"object"}"# })
+        for round in 0u64..5 {
+            for i in 0u64..8 {
+                assert !ev("events/poll", "{\"name\":\"t\",\"arguments\":{\"k\":${round * 8 + i}}}").starts_with("err")
+            }
+            std.sys.Clock.Test.advance(std.time.Duration { ns: 2_000_000_000 })
+        }
+        let _ = ev("events/list", "{}")
+        assert EventStore.ended().is_empty()
+    }
+}

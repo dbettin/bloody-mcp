@@ -70,7 +70,7 @@ provide { std.tasks.PoolTasks, mcp.ext.TaskStore.Memory(.Some(600_000), 100), Wo
 }
 ```
 
-`TaskStore.Memory(ttl_ms, poll_interval_ms)` keeps tasks in memory for `ttl_ms` after they finish. A task belongs to the principal that created it; others get `Task not found`. `task_sleep` returns `false` once the task is cancelled, so work stops early. `task_input` asks the client for input and waits for `tasks/update`.
+`TaskStore.Memory(ttl_ms, poll_interval_ms)` keeps tasks in memory for `ttl_ms` after they're created, and at most 1,000 per owner. A task belongs to the principal that created it; others get `Task not found`. `task_sleep` returns `false` once the task is cancelled, so work stops early. `task_input` asks the client for input and waits for `tasks/update`.
 
 ## Skills
 

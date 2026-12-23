@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Fixed: a `maxAgeMs` too large to convert to nanoseconds crashed an events server, and a heartbeat grant too large crashed an events client.
+- Fixed: expired poll leases are unsubscribed even without the webhook worker, and late webhook verification results no longer pile up.
+- Breaking: `TaskStore.create` returns `Option<str>`. `TaskStore.Memory` keeps at most 1,000 tasks per owner and refuses new ones past that.
+- CI runs the events extension's draft conformance scenarios.
 - Breaking: the SDK builds with Blood 0.0.20. Projects pinned to 0.0.19 move with `blood toolchain use 0.0.20` and `blood pkg update`.
 - `mcp.audit_tools` and `mcp.http.audit_tools` list problems in a tool list, for use in tests.
 - MCP Apps in `mcp.ext`: `AppView` serves an HTML view as a `ui://` resource, `with_view` and `for_view_only` point tools at it, and `shows_apps(ctx)` says whether the client can show it.

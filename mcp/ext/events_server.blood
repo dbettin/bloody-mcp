@@ -242,8 +242,8 @@ priv struct EventsState {
     verified: Vec<str> = []
     trusted: Vec<str> = []
     ended: Vec<Subscriber> = []
-    /// Finished verifications: the POST's `webhook-id` and its outcome.
-    verdicts: Vec<(str, str)> = []
+    /// Finished verifications: the POST's `webhook-id`, its outcome and when it arrived.
+    verdicts: Vec<(str, str, i64)> = []
     closed: bool = false
 }
 
@@ -655,7 +655,9 @@ pub layer EventStore.Memory(options: EventsOptions): EventStore needs { std.sys.
                 let ok: bool = status >= 200 && status < 300
                 if !d.challenge.is_empty() {
                     let outcome: str = if !category.is_empty() { category.clone() } else if ok && echoes(reply, d.challenge) { "" } else { "challenge_failed" }
-                    s.verdicts.push((webhook_id.clone(), outcome))
+                    let late: i64 = now - (VERIFY_WAIT_MS * 1_000_000).to_i64()
+                    s.verdicts.retain(|v: (str, str, i64)| -> bool { v.2 >= late })
+                    s.verdicts.push((webhook_id.clone(), outcome, now))
                     let _ = remove_at(mut s.deliveries, i)
                     return
                 }
@@ -969,6 +971,7 @@ pub fn events_request(method: str, params: str, mut ctx: mcp.Context) -> Option<
 
 /// Like [[events_request]] for a request made by `principal` (empty for none).
 pub fn events_request_as(method: str, params: str, mut ctx: mcp.Context, principal: str) -> Option<str> needs { EventStore, EventSource, std.sys.Clock, std.sys.Random } fails { jsonrpc.RpcError } {
+    for sub in EventStore.ended() { EventSource.on_unsubscribe(sub) }
     match method {
         "events/list" => .Some(list_types(params, principal)?),
         "events/poll" => .Some(poll_events(params, principal)?),
@@ -1116,7 +1119,7 @@ priv fn poll_events(params: str, principal: str) -> str needs { EventStore, Even
     let (t, args) = validate("poll", params, principal)?
     check_arguments(t, args)?
     let cursor: Option<str> = optional_string(params, "cursor")?
-    let max_age: Option<u64> = optional_count(params, "maxAgeMs")?
+    let max_age: Option<u64> = max_age_of(params)?
     let wanted: u64 = optional_count(params, "maxEvents")? ?? 100
     let max_events: u64 = if wanted > MAX_POLL_EVENTS { MAX_POLL_EVENTS } else { wanted }
     let options: EventsOptions = EventStore.options()
@@ -1252,7 +1255,7 @@ priv fn open_push(params: str, principal: str, request_id: str) -> u64 needs { E
     let (t, args) = validate("push", params, principal)?
     check_arguments(t, args)?
     let cursor: Option<str> = optional_string(params, "cursor")?
-    let max_age: Option<u64> = optional_count(params, "maxAgeMs")?
+    let max_age: Option<u64> = max_age_of(params)?
     let suggested: Option<u64> = optional_count(params, "heartbeatMs")?
     let options: EventsOptions = EventStore.options()
     if EventStore.count() >= options.max_subscriptions { fail exhausted(options.max_subscriptions) }
@@ -1568,7 +1571,7 @@ priv fn subscribe(params: str, principal: str) -> str needs { EventStore, EventS
     }
     check_arguments(t, args)?
     let cursor: Option<str> = optional_string(params, "cursor")?
-    let max_age: Option<u64> = optional_count(params, "maxAgeMs")?
+    let max_age: Option<u64> = max_age_of(params)?
     let ttl_raw: Option<str> = member_raw(params, "ttlMs")
     let suggested: Option<u64> = if ttl_raw is .Some(raw) && raw != "null" { .Some(optional_count(params, "ttlMs")? ?? 0) } else { .None }
     let options: EventsOptions = EventStore.options()
@@ -1706,6 +1709,14 @@ priv fn optional_string(params: str, key: str) -> Option<str> fails { jsonrpc.Rp
 }
 
 /// Member `key` of `params` as a whole number of at least 0; `.None` when absent or `null`.
+/// The request's `maxAgeMs`, at most ten years, so that it converts to nanoseconds safely.
+priv fn max_age_of(params: str) -> Option<u64> fails { jsonrpc.RpcError } {
+    let .Some(ms) = optional_count(params, "maxAgeMs")? else { return .None }
+    .Some(if ms > MAX_AGE_MS { MAX_AGE_MS } else { ms })
+}
+
+priv const MAX_AGE_MS: u64 = 315_360_000_000
+
 priv fn optional_count(params: str, key: str) -> Option<u64> fails { jsonrpc.RpcError } {
     let .Some(raw) = member_raw(params, key) else { return .None }
     if raw == "null" { return .None }
