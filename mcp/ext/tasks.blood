@@ -1,0 +1,517 @@
+/// The tasks extension (SEP-2663): a tool call answers with a task handle at once, and the
+/// client polls `tasks/get` until the work finishes, answering any input it asks for through
+/// `tasks/update`.
+namespace mcp.ext
+
+/// The tasks extension's identifier.
+pub const TASKS: str = "io.modelcontextprotocol/tasks"
+
+/// Where a task stands. `Completed`, `Failed` and `Cancelled` are final.
+@derive(Copy, Eq, Show)
+pub enum TaskStatus {
+    Working
+    InputRequired
+    Completed
+    Failed
+    Cancelled
+}
+
+pub fn TaskStatus.wire(s: TaskStatus) -> str {
+    match s {
+        .Working => "working",
+        .InputRequired => "input_required",
+        .Completed => "completed",
+        .Failed => "failed",
+        .Cancelled => "cancelled",
+    }
+}
+
+pub fn TaskStatus.is_final(s: TaskStatus) -> bool {
+    s == .Completed || s == .Failed || s == .Cancelled
+}
+
+/// Work for a [[TaskWork]] layer: the task, the kind of work and its input, as the tool
+/// handler gave them to [[start_task]].
+@derive(Eq, Show)
+pub struct Job {
+    pub task_id: str
+    pub kind: str
+    /// JSON text, such as the tool's arguments.
+    pub input: str
+}
+
+/// Runs a task's work on a worker thread, reporting through [[task_status]], [[task_input]],
+/// [[task_complete]] and [[task_fail]]. A layer for it may only use `shareable` services.
+pub shareable service TaskWork {
+    fn run(job: Job)
+}
+
+/// Keeps tasks, and the jobs not yet picked up, for the server's lifetime.
+pub shareable service TaskStore {
+    /// Creates a working task and queues its job. Returns the task's JSON.
+    fn create(kind: str, input: str, principal: str, capabilities: str) -> str
+    /// The task's JSON as `tasks/get` returns it, if it exists for `principal`.
+    fn get(task_id: str, principal: str) -> Option<str>
+    /// Records answers to the task's open input requests. `false` when there is no such task.
+    fn update(task_id: str, principal: str, responses: str) -> bool
+    /// Cancels the task unless it already finished. `false` when there is no such task.
+    fn cancel(task_id: str, principal: str) -> bool
+    /// The next queued job, if any.
+    fn take_job() -> Option<Job>
+    /// Whether the store was closed, so workers should stop.
+    fn closed() -> bool
+    fn close()
+    /// For workers: changes a live task.
+    fn set_status(task_id: str, message: str)
+    fn ask(task_id: str, requests: str) -> Result<(), str>
+    fn answers(task_id: str) -> Option<str>
+    fn finish(task_id: str, status: TaskStatus, outcome: str)
+    fn is_live(task_id: str) -> bool
+}
+
+priv struct Record {
+    id: str
+    principal: str
+    capabilities: str
+    status: TaskStatus = .Working
+    message: Option<str> = .None
+    created_ns: i64
+    updated_ns: i64
+    ttl_ms: Option<u64>
+    poll_ms: u64
+    /// The open input requests as a JSON object, or empty.
+    requests: str = ""
+    /// The answers to `requests` so far, by key.
+    responses: Vec<(str, str)> = []
+    /// Answers ready for the worker once every open request has one.
+    ready: Option<str> = .None
+    used_keys: Vec<str> = []
+    /// The result on `Completed`, the error on `Failed`, as JSON.
+    outcome: str = ""
+}
+
+priv struct Tables {
+    records: Vec<Record> = []
+    jobs: Vec<Job> = []
+    closed: bool = false
+}
+
+/// Tasks in memory. A task is dropped `ttl_ms` after it was created; `.None` keeps it until the
+/// process ends. Clients are told to poll every `poll_interval_ms`.
+pub layer TaskStore.Memory(ttl_ms: Option<u64>, poll_interval_ms: u64): TaskStore needs { std.sys.Clock, std.sys.Random } {
+    let tables: std.sync.Shared<std.sync.Mutex<Tables>> = std.sync.Shared.new_mutex<Tables>(Tables {})
+
+    fn create(kind: str, input: str, principal: str, capabilities: str) -> str {
+        let now: i64 = std.time.wall_ns()
+        let id: str = new_task_id()
+        let r: Record = Record { id: id.clone(), principal: principal.clone(), capabilities: capabilities.clone(), created_ns: now, updated_ns: now, ttl_ms, poll_ms: poll_interval_ms }
+        let json: str = task_json(r)
+        std.sync.Shared.with_mutex<Tables, ()>(tables, |mut t: Tables| {
+            purge(mut t, now)
+            t.records.push(r.clone())
+            t.jobs.push(Job { task_id: id.clone(), kind: kind.clone(), input: input.clone() })
+        })
+        json
+    }
+
+    fn get(task_id: str, principal: str) -> Option<str> {
+        let now: i64 = std.time.wall_ns()
+        std.sync.Shared.with_mutex<Tables, Option<str>>(tables, |mut t: Tables| -> Option<str> {
+            purge(mut t, now)
+            for r in t.records {
+                if r.id == task_id && r.principal == principal { return .Some(task_json(r)) }
+            }
+            .None
+        })
+    }
+
+    fn update(task_id: str, principal: str, responses: str) -> bool {
+        let now: i64 = std.time.wall_ns()
+        std.sync.Shared.with_mutex<Tables, bool>(tables, |mut t: Tables| -> bool {
+            purge(mut t, now)
+            for r in mut t.records {
+                if r.id != task_id || r.principal != principal { continue }
+                if r.status != .InputRequired { return true }
+                for (key, answer) in object_members(responses) {
+                    if has_key(object_members(r.requests), key) && !has_key(r.responses, key) {
+                        r.responses.push((key.clone(), answer.clone()))
+                    }
+                }
+                r.updated_ns = now
+                let complete: bool = true
+                for m in object_members(r.requests) {
+                    if !has_key(r.responses, m.0) { complete = false }
+                }
+                if complete {
+                    r.ready = .Some(object_of(r.responses))
+                    r.requests = ""
+                    r.responses = []
+                    r.status = .Working
+                }
+                return true
+            }
+            false
+        })
+    }
+
+    fn cancel(task_id: str, principal: str) -> bool {
+        let now: i64 = std.time.wall_ns()
+        std.sync.Shared.with_mutex<Tables, bool>(tables, |mut t: Tables| -> bool {
+            purge(mut t, now)
+            for r in mut t.records {
+                if r.id != task_id || r.principal != principal { continue }
+                if !r.status.is_final() {
+                    r.status = .Cancelled
+                    r.requests = ""
+                    r.responses = []
+                    r.updated_ns = now
+                }
+                return true
+            }
+            false
+        })
+    }
+
+    fn take_job() -> Option<Job> {
+        std.sync.Shared.with_mutex<Tables, Option<Job>>(tables, |mut t: Tables| -> Option<Job> {
+            if t.jobs.is_empty() { .None } else { (try t.jobs.remove(0)).ok() }
+        })
+    }
+
+    fn closed() -> bool {
+        std.sync.Shared.with_mutex<Tables, bool>(tables, |mut t: Tables| -> bool { t.closed })
+    }
+
+    fn close() {
+        std.sync.Shared.with_mutex<Tables, ()>(tables, |mut t: Tables| { t.closed = true })
+    }
+
+    fn set_status(task_id: str, message: str) {
+        let now: i64 = std.time.wall_ns()
+        std.sync.Shared.with_mutex<Tables, ()>(tables, |mut t: Tables| {
+            for r in mut t.records {
+                if r.id == task_id && !r.status.is_final() {
+                    r.message = .Some(message.clone())
+                    r.updated_ns = now
+                }
+            }
+        })
+    }
+
+    fn ask(task_id: str, requests: str) -> Result<(), str> {
+        let now: i64 = std.time.wall_ns()
+        std.sync.Shared.with_mutex<Tables, Result<(), str>>(tables, |mut t: Tables| -> Result<(), str> {
+            for r in mut t.records {
+                if r.id != task_id { continue }
+                if r.status.is_final() { return .Err("the task is no longer running") }
+                if r.status == .InputRequired { return .Err("the task is already waiting for input") }
+                for (key, request) in object_members(requests) {
+                    if r.used_keys.contains(key) { return .Err("input key `$key` was already used by this task") }
+                    let wanted: str = capability_for(request)
+                    if !wanted.is_empty() && !has_member(r.capabilities, wanted) {
+                        return .Err("the client didn't declare `$wanted`, which input `$key` needs")
+                    }
+                }
+                for (key, _) in object_members(requests) { r.used_keys.push(key.clone()) }
+                r.requests = requests.clone()
+                r.responses = []
+                r.ready = .None
+                r.status = .InputRequired
+                r.updated_ns = now
+                return .Ok(())
+            }
+            .Err("no such task")
+        })
+    }
+
+    fn answers(task_id: str) -> Option<str> {
+        std.sync.Shared.with_mutex<Tables, Option<str>>(tables, |mut t: Tables| -> Option<str> {
+            for r in mut t.records {
+                if r.id == task_id && r.ready is .Some(a) {
+                    let out: str = a.clone()
+                    r.ready = .None
+                    return .Some(out)
+                }
+            }
+            .None
+        })
+    }
+
+    fn finish(task_id: str, status: TaskStatus, outcome: str) {
+        let now: i64 = std.time.wall_ns()
+        std.sync.Shared.with_mutex<Tables, ()>(tables, |mut t: Tables| {
+            for r in mut t.records {
+                if r.id == task_id && !r.status.is_final() {
+                    r.status = status
+                    r.outcome = outcome.clone()
+                    r.requests = ""
+                    r.responses = []
+                    if status == .Failed { r.message = error_message(outcome) }
+                    r.updated_ns = now
+                }
+            }
+        })
+    }
+
+    fn is_live(task_id: str) -> bool {
+        std.sync.Shared.with_mutex<Tables, bool>(tables, |mut t: Tables| -> bool {
+            for r in t.records {
+                if r.id == task_id { return !r.status.is_final() }
+            }
+            false
+        })
+    }
+}
+
+/// Drops tasks whose TTL ran out.
+priv fn purge(mut t: Tables, now: i64) {
+    t.records.retain(|r: Record| -> bool {
+        r.ttl_ms is .None || r.ttl_ms is .Some(ms) && now < r.created_ns + (ms * 1_000_000).to_i64()
+    })
+}
+
+priv fn new_task_id() -> str needs { std.sys.Random } {
+    let bytes: Vec<u8> = (try std.sys.Random.bytes(16)).ok() ?? [0u8; 16].to_vec()
+    std.enc.base64_str(bytes, .UrlNoPad)
+}
+
+/// The task as `tasks/get` returns it, without `resultType`.
+priv fn task_json(r: Record) -> str {
+    let out: str = "{\"taskId\":${std.json.encode(r.id)},\"status\":\"${r.status.wire()}\""
+    if r.message is .Some(m) { out.push(",\"statusMessage\":${std.json.encode(m)}") }
+    out.push(",\"createdAt\":\"${std.time.format_rfc3339(std.time.Timestamp { ns: r.created_ns })}\"")
+    out.push(",\"lastUpdatedAt\":\"${std.time.format_rfc3339(std.time.Timestamp { ns: r.updated_ns })}\"")
+    out.push(",\"ttlMs\":")
+    out.push(if r.ttl_ms is .Some(ms) { "$ms" } else { "null" })
+    out.push(",\"pollIntervalMs\":${r.poll_ms}")
+    match r.status {
+        .InputRequired => {
+            let open: Vec<(str, str)> = []
+            for m in object_members(r.requests) {
+                if !has_key(r.responses, m.0) { open.push(m.clone()) }
+            }
+            out.push(",\"inputRequests\":${object_of(open)}")
+        },
+        .Completed => out.push(",\"result\":${r.outcome}"),
+        .Failed => out.push(",\"error\":${r.outcome}"),
+        _ => (),
+    }
+    out.push("}")
+    out
+}
+
+/// The members of a JSON object as `(key, raw value)` pairs; none for anything else.
+priv fn object_members(json: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    if json.is_empty() { return out }
+    try {
+        let c: std.json.Cursor = std.json.Cursor.new(json)
+        if c.kind()? != std.json.Kind.Object { return out }
+        loop {
+            let .Some(f) = c.next_field()? else { break }
+            out.push((std.text.from_utf8_lossy(f.key_raw), std.text.from_utf8_lossy(f.value.raw()?)))
+        }
+    } catch {
+        std.json.Bad { .. } => return [],
+    }
+    out
+}
+
+priv fn object_of(members: Vec<(str, str)>) -> str {
+    let out: str = "{"
+    for m in members {
+        if out.len() > 1 { out.push(",") }
+        out.push(std.json.encode(m.0))
+        out.push(":")
+        out.push(m.1)
+    }
+    out.push("}")
+    out
+}
+
+priv fn has_member(json: str, key: str) -> bool {
+    has_key(object_members(json), key)
+}
+
+priv fn has_key(pairs: Vec<(str, str)>, key: str) -> bool {
+    for p in pairs {
+        if p.0 == key { return true }
+    }
+    false
+}
+
+/// The client capability an input request needs, from its method.
+priv fn capability_for(request: str) -> str {
+    let method: Option<str> = try { std.json.Cursor.new(request).opt_str("method")? } catch { std.json.Bad { .. } => .None }
+    match method ?? "" {
+        "elicitation/create" => "elicitation",
+        "sampling/createMessage" => "sampling",
+        "roots/list" => "roots",
+        _ => "",
+    }
+}
+
+priv fn error_message(error: str) -> Option<str> {
+    try { std.json.Cursor.new(error).opt_str("message")? } catch { std.json.Bad { .. } => .None }
+}
+
+priv fn is_object(json: str) -> bool {
+    try { std.json.Cursor.new(json).kind()? == std.json.Kind.Object } catch { std.json.Bad { .. } => false }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The tool handler's side
+// ---------------------------------------------------------------------------------------------
+
+/// Whether the request lets the server answer with a task.
+pub fn wants_tasks(ctx: mcp.Context) -> bool {
+    ctx.declares_extension(TASKS)
+}
+
+/// Answers the request with a new task that runs `kind` with `input` (JSON text) on a worker.
+/// Fails with Missing required client capability when the client didn't declare the tasks
+/// extension. Return its result from `call_tool`; the task handle replaces it.
+pub fn start_task(mut ctx: mcp.Context, kind: str, input: str) -> mcp.CallToolResult needs { TaskStore } fails { jsonrpc.RpcError } {
+    if !wants_tasks(ctx) { fail mcp.missing_extension(TASKS) }
+    let task: str = TaskStore.create(kind, input, principal(ctx), ctx.client_capabilities())
+    ctx.reply_with("{\"resultType\":\"task\",${task[1..]}")
+    mcp.CallToolResult {}
+}
+
+/// Answers `tasks/get`, `tasks/update` and `tasks/cancel`; `.None` for any other method. Call it
+/// from [[mcp.Handler.extension_request]].
+pub fn tasks_request(method: str, params: str, ctx: mcp.Context) -> Option<str> needs { TaskStore } fails { jsonrpc.RpcError } {
+    if method != "tasks/get" && method != "tasks/update" && method != "tasks/cancel" { return .None }
+    if !wants_tasks(ctx) { fail mcp.missing_extension(TASKS) }
+    let task_id: str = try {
+        std.json.Cursor.new(params).field("taskId")?.as_str()?
+    } catch {
+        std.json.Bad { .. } => fail jsonrpc.RpcError.invalid_params("Invalid params: taskId must be a string"),
+    }
+    let who: str = principal(ctx)
+    let not_found: jsonrpc.RpcError = jsonrpc.RpcError.invalid_params("Task not found")
+    match method {
+        "tasks/get" => {
+            let task: str = TaskStore.get(task_id, who) ?? fail not_found
+            .Some(task)
+        },
+        "tasks/update" => {
+            let responses: str = object_field(params, "inputResponses") ?? fail jsonrpc.RpcError.invalid_params("Invalid params: tasks/update requires inputResponses")
+            for (key, answer) in object_members(responses) {
+                if !is_object(answer) {
+                    fail jsonrpc.RpcError.invalid_params("Invalid params: inputResponses[\"$key\"] must be a result object")
+                }
+            }
+            if !TaskStore.update(task_id, who, responses) { fail not_found }
+            .Some("{}")
+        },
+        _ => {
+            if !TaskStore.cancel(task_id, who) { fail not_found }
+            .Some("{}")
+        },
+    }
+}
+
+priv fn object_field(json: str, key: str) -> Option<str> {
+    for m in object_members(json) {
+        if m.0 == key { return .Some(m.1.clone()) }
+    }
+    .None
+}
+
+/// Who may see a task: the client of a verified token, or anyone when there is none.
+priv fn principal(ctx: mcp.Context) -> str {
+    if ctx.auth_info() is .Some(a) { "${a.client_id}\n${a.token}" } else { "" }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The worker's side
+// ---------------------------------------------------------------------------------------------
+
+/// Runs queued jobs through [[TaskWork]] on `workers` threads until the store closes. Fork it
+/// next to the server, and close the store when the server stops:
+///
+///     scope {
+///         let workers = fork { mcp.ext.run_task_workers(8) }
+///         defer { mcp.ext.TaskStore.close(); workers.join_ok() }
+///         mcp.http.serve(port)?
+///     }
+pub fn run_task_workers(workers: u64) needs { TaskStore, TaskWork, std.tasks.Tasks, std.sys.Clock } {
+    scope {
+        let running: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0u64..workers {
+            let t = fork { work_tasks() }
+            running.push_linear(move t)
+        }
+        for t in move running { t.join_ok() }
+    }
+}
+
+/// Runs queued jobs until the store closes.
+pub fn work_tasks() needs { TaskStore, TaskWork, std.sys.Clock } {
+    loop {
+        if TaskStore.take_job() is .Some(job) {
+            let id: str = job.task_id.clone()
+            TaskWork.run(job)
+            if TaskStore.is_live(id) { TaskStore.finish(id, .Failed, "{\"code\":-32603,\"message\":\"the task's work ended without a result\"}") }
+        } else if TaskStore.closed() {
+            return
+        } else {
+            std.time.sleep(std.time.millis(5))
+        }
+    }
+}
+
+/// Sets the task's status message.
+pub fn task_status(task_id: str, message: str) needs { TaskStore } {
+    TaskStore.set_status(task_id, message)
+}
+
+/// Whether the task is still running: not finished and not cancelled.
+pub fn task_live(task_id: str) -> bool needs { TaskStore } {
+    TaskStore.is_live(task_id)
+}
+
+/// Sleeps `ms` milliseconds, waking early when the task is cancelled. `false` when it was.
+pub fn task_sleep(task_id: str, ms: u64) -> bool needs { TaskStore, std.sys.Clock } {
+    let left: u64 = ms
+    while left > 0 {
+        if !TaskStore.is_live(task_id) { return false }
+        let step: u64 = if left < 20 { left } else { 20 }
+        std.time.sleep(std.time.millis(step.to_i64()))
+        left -= step
+    }
+    TaskStore.is_live(task_id)
+}
+
+/// Asks the client for input and waits for every answer, as a JSON object keyed like
+/// `requests`. `.None` when the task ended first or the request isn't allowed, which also fails
+/// the task.
+pub fn task_input(task_id: str, requests: Vec<(str, mcp.InputRequest)>) -> Option<str> needs { TaskStore, std.sys.Clock } {
+    let asked: Vec<(str, str)> = []
+    for r in requests { asked.push((r.0.clone(), std.json.encode(r.1))) }
+    if TaskStore.ask(task_id, object_of(asked)) is .Err(why) {
+        task_fail(task_id, jsonrpc.RpcError.invalid_params(why))
+        return .None
+    }
+    loop {
+        if TaskStore.answers(task_id) is .Some(a) { return .Some(a) }
+        if !TaskStore.is_live(task_id) { return .None }
+        std.time.sleep(std.time.millis(10))
+    }
+}
+
+/// Finishes the task with `result`, what the tool call would have returned.
+pub fn task_complete(task_id: str, result: mcp.CallToolResult) needs { TaskStore } {
+    let body: str = std.json.encode(result)
+    let rest: str = body[1..].clone()
+    TaskStore.finish(task_id, .Completed, if rest == "}" { "{\"resultType\":\"complete\"}" } else { "{\"resultType\":\"complete\",$rest" })
+}
+
+/// Fails the task with `error`, as if the tool call had failed with it.
+pub fn task_fail(task_id: str, error: jsonrpc.RpcError) needs { TaskStore } {
+    let out: str = "{\"code\":${error.code},\"message\":${std.json.encode(error.message)}"
+    if error.data is .Some(d) { out.push(",\"data\":$d") }
+    out.push("}")
+    TaskStore.finish(task_id, .Failed, out)
+}

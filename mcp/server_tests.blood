@@ -1,0 +1,321 @@
+namespace mcp
+
+@derive(std.Json, Copy)
+priv struct AddArgs {
+    a: i64
+    b: i64
+}
+
+/// A server with one tool, one resource and one prompt.
+priv layer TestServer: Handler {
+    fn info() -> ServerInfo {
+        ServerInfo {
+            implementation: Implementation { name: "test", version: "1.0.0" },
+            capabilities: ServerCapabilities {}.with_tools().with_resources().with_prompts(),
+            instructions: .Some("Adds numbers."),
+        }
+    }
+    fn list_tools(_cursor: Option<str>) -> ListToolsResult fails { jsonrpc.RpcError } {
+        ListToolsResult { tools: [Tool.new("add", "Adds two integers", r#"{"type":"object","properties":{"a":{"type":"integer"},"b":{"type":"integer"}},"required":["a","b"]}"#)] }
+    }
+    fn call_tool(params: CallToolParams, mut _ctx: Context) -> CallToolResult fails { jsonrpc.RpcError } {
+        if params.name != "add" { fail unknown_tool(params.name) }
+        let args: AddArgs = params.args<AddArgs>()?
+        CallToolResult.text("${args.a + args.b}")
+    }
+    fn read_resource(params: ReadResourceParams, mut _ctx: Context) -> ReadResourceResult fails { jsonrpc.RpcError } {
+        if params.uri != "memo://hello" { fail resource_not_found(params.uri) }
+        ReadResourceResult { contents: [ResourceContents.text("memo://hello", "hi")] }
+    }
+    fn get_prompt(params: GetPromptParams, mut _ctx: Context) -> GetPromptResult fails { jsonrpc.RpcError } {
+        let who: str = params.arguments.lookup("who") ?? "world"
+        GetPromptResult { messages: [PromptMessage.user("Greet $who")] }
+    }
+}
+
+/// A server that offers nothing but discovery.
+priv layer BareServer: Handler {
+    fn info() -> ServerInfo {
+        ServerInfo { implementation: Implementation { name: "bare", version: "0.0.1" } }
+    }
+}
+
+priv const META: str = r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}"#
+priv const SERVER_META: str = r#""resultType":"complete","_meta":{"io.modelcontextprotocol/serverInfo":{"name":"test","version":"1.0.0"}}"#
+
+/// A request with `id` calling `method` with `params` (object members, without braces) and the
+/// 2026-07-28 `_meta`.
+priv fn req(id: str, method: str, params: str) -> str {
+    let out: str = r#"{"jsonrpc":"2.0","id":"#
+    out.push(id)
+    out.push(r#","method":""#)
+    out.push(method)
+    out.push(r#"","params":{"#)
+    out.push(params)
+    if !params.is_empty() { out.push(",") }
+    out.push(META)
+    out.push("}}")
+    out
+}
+
+/// The success response to `id` whose result members, after the ones the server adds, are `body`.
+priv fn ok(id: str, body: str) -> str {
+    let out: str = r#"{"jsonrpc":"2.0","result":{"#
+    out.push(SERVER_META)
+    out.push(",")
+    out.push(body)
+    out.push(r#"},"id":"#)
+    out.push(id)
+    out.push("}")
+    out
+}
+
+/// The error response to `id` whose error members are `error`.
+priv fn err(id: str, error: str) -> str {
+    let out: str = r#"{"jsonrpc":"2.0","error":{"#
+    out.push(error)
+    out.push(r#"},"id":"#)
+    out.push(id)
+    out.push("}")
+    out
+}
+
+/// The response `handle` writes for `request`.
+priv fn reply(request: str) -> str needs { Handler } {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let _ = handle(request, mut out)
+    out.to_str() ?? "<invalid utf-8>"
+}
+
+test "server/discover reports the version, capabilities and identity" {
+    provide { TestServer } {
+        let got: str = reply(req("1", "server/discover", ""))
+        assert got == ok("1", r#""supportedVersions":["2026-07-28"],"capabilities":{"tools":{},"resources":{},"prompts":{}},"instructions":"Adds numbers.","ttlMs":0,"cacheScope":"private""#)
+    }
+}
+
+test "tools/list writes camelCase keys and the raw input schema" {
+    provide { TestServer } {
+        let got: str = reply(req(r#""a""#, "tools/list", ""))
+        assert got == ok(r#""a""#, r#""tools":[{"name":"add","description":"Adds two integers","inputSchema":{"type":"object","properties":{"a":{"type":"integer"},"b":{"type":"integer"}},"required":["a","b"]}}],"ttlMs":0,"cacheScope":"private""#)
+    }
+}
+
+test "tools/call decodes typed arguments and returns text content" {
+    provide { TestServer } {
+        let got: str = reply(req("2", "tools/call", r#""name":"add","arguments":{"a":40,"b":2}"#))
+        assert got == ok("2", r#""content":[{"type":"text","text":"42"}]"#)
+    }
+}
+
+test "tools/call with arguments of the wrong type is Invalid params" {
+    provide { TestServer } {
+        let got: str = reply(req("3", "tools/call", r#""name":"add","arguments":{"a":"x"}"#))
+        assert got == err("3", r#""code":-32602,"message":"invalid arguments for tool `add`""#)
+    }
+}
+
+test "an unknown tool is Invalid params, not Method not found" {
+    provide { TestServer } {
+        let out: std.bytes.Bytes = std.bytes.Bytes.new()
+        let h: Handled = handle(req("4", "tools/call", r#""name":"nope""#), mut out)
+        assert h == Handled.Error(-32602)
+        assert out.to_str()? == err("4", r#""code":-32602,"message":"Unknown tool: nope""#)
+    }
+}
+
+test "resources/read and prompts/get answer through the handler" {
+    provide { TestServer } {
+        let read: str = reply(req("5", "resources/read", r#""uri":"memo://hello""#))
+        assert read == ok("5", r#""contents":[{"uri":"memo://hello","mimeType":"text/plain","text":"hi"}],"ttlMs":0,"cacheScope":"private""#)
+        let missing: str = reply(req("6", "resources/read", r#""uri":"memo://gone""#))
+        assert missing == err("6", r#""code":-32602,"message":"Resource not found: memo://gone","data":{"uri":"memo://gone"}"#)
+        let prompt: str = reply(req("7", "prompts/get", r#""name":"greet","arguments":{"who":"Ada"}"#))
+        assert prompt == ok("7", r#""messages":[{"role":"user","content":{"type":"text","text":"Greet Ada"}}]"#)
+        let many: str = r#""name":"greet","arguments":{"who":"Ada""#
+        for i in 0u64..MAX_ARGUMENTS { many.push(",\"k$i\":\"v\"") }
+        many.push("}")
+        assert reply(req("8", "prompts/get", many)).contains(r#""code":-32602,"message":"Invalid params: more than 256 arguments""#)
+    }
+}
+
+test "a request at another protocol version is refused with the supported list" {
+    provide { TestServer } {
+        let out: std.bytes.Bytes = std.bytes.Bytes.new()
+        let h: Handled = handle(r#"{"jsonrpc":"2.0","id":8,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2025-11-25"}}}"#, mut out)
+        assert h == Handled.Rejected(-32022)
+        assert out.to_str()? == err("8", r#""code":-32022,"message":"Unsupported protocol version","data":{"supported":["2026-07-28"],"requested":"2025-11-25"}"#)
+    }
+}
+
+test "a request missing a required _meta field is Invalid params" {
+    provide { TestServer } {
+        assert reply(r#"{"jsonrpc":"2.0","id":9,"method":"tools/list"}"#) == err("9", r#""code":-32602,"message":"Invalid params: the request has no _meta""#)
+        assert reply(r#"{"jsonrpc":"2.0","id":9,"method":"tools/list","params":{"_meta":{}}}"#) == err("9", r#""code":-32602,"message":"Invalid params: _meta has no io.modelcontextprotocol/protocolVersion""#)
+        assert reply(r#"{"jsonrpc":"2.0","id":9,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}"#) == err("9", r#""code":-32602,"message":"Invalid params: _meta has no io.modelcontextprotocol/clientCapabilities""#)
+    }
+}
+
+test "a modern initialize is just an unknown method" {
+    provide { TestServer } {
+        let out: std.bytes.Bytes = std.bytes.Bytes.new()
+        assert handle(req("10", "initialize", ""), mut out) == Handled.Rejected(-32601)
+    }
+}
+
+test "a legacy initialize is refused with the version it asked for" {
+    provide { TestServer } {
+        let got: str = reply(r#"{"jsonrpc":"2.0","id":11,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"old","version":"1"}}}"#)
+        assert got == err("11", r#""code":-32022,"message":"Unsupported protocol version: this server speaks only 2026-07-28, which has no initialize handshake; send requests with the version in _meta","data":{"supported":["2026-07-28"],"requested":"2025-11-25"}"#)
+    }
+}
+
+test "ping and other unknown methods at 2026-07-28 are Method not found" {
+    provide { TestServer } {
+        let out: std.bytes.Bytes = std.bytes.Bytes.new()
+        assert handle(req("12", "ping", ""), mut out) == Handled.Rejected(-32601)
+        out.clear()
+        assert handle(req("13", "logging/setLevel", ""), mut out) == Handled.Rejected(-32601)
+    }
+}
+
+test "a feature missing from the capabilities is Method not found" {
+    provide { BareServer } {
+        let out: std.bytes.Bytes = std.bytes.Bytes.new()
+        assert handle(req("13", "tools/list", ""), mut out) == Handled.Rejected(-32601)
+        out.clear()
+        assert handle(req("14", "server/discover", ""), mut out) == Handled.Result
+        assert out.to_str()? == r#"{"jsonrpc":"2.0","result":{"resultType":"complete","_meta":{"io.modelcontextprotocol/serverInfo":{"name":"bare","version":"0.0.1"}},"supportedVersions":["2026-07-28"],"capabilities":{},"ttlMs":0,"cacheScope":"private"},"id":14}"#
+    }
+}
+
+test "notifications get no reply; batches and bad JSON get errors" {
+    provide { TestServer } {
+        let out: std.bytes.Bytes = std.bytes.Bytes.new()
+        assert handle(r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}"#, mut out) == Handled.Notification
+        assert out.len() == 0
+        assert handle(r#"[{"jsonrpc":"2.0","id":1,"method":"tools/list"}]"#, mut out) == Handled.Rejected(-32600)
+        out.clear()
+        assert handle("{not json", mut out) == Handled.Rejected(-32700)
+        assert out.to_str()? == err("null", r#""code":-32700,"message":"Parse error""#)
+    }
+}
+
+test "peek_request reads the fields Streamable HTTP mirrors into headers" {
+    let call: Option<RequestHead> = peek_request(req("1", "tools/call", r#""name":"add""#))
+    assert call == .Some(RequestHead { method: "tools/call", version: .Some("2026-07-28"), name: .Some("add"), id: .Some(jsonrpc.Id.int(1)) })
+    let read: Option<RequestHead> = peek_request(r#"{"jsonrpc":"2.0","id":"r1","method":"resources/read","params":{"uri":"memo://x","name":"ignored"}}"#)
+    assert read == .Some(RequestHead { method: "resources/read", name: .Some("memo://x"), id: .Some(jsonrpc.Id.str("r1")) })
+    let note: Option<RequestHead> = peek_request(r#"{"jsonrpc":"2.0","method":"notifications/cancelled"}"#)
+    assert note == .Some(RequestHead { method: "notifications/cancelled" })
+    assert peek_request("[1]") == .None
+}
+
+test "serve_stdio answers each line and skips notifications and blank lines" {
+    provide { TestServer, std.sys.Stdio.Capture } {
+        let input: str = req("1", "tools/call", r#""name":"add","arguments":{"a":1,"b":2}"#)
+        input.push("\r\n\n")
+        input.push(r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}"#)
+        input.push("\n")
+        input.push(req("2", "tools/call", r#""name":"add","arguments":{"a":2,"b":2}"#))
+        std.sys.Stdio.Capture.feed_text(input)
+        serve_stdio()?
+        let want: str = ok("1", r#""content":[{"type":"text","text":"3"}]"#)
+        want.push("\n")
+        want.push(ok("2", r#""content":[{"type":"text","text":"4"}]"#))
+        want.push("\n")
+        assert std.sys.Stdio.Capture.stdout_text()? == want
+    }
+}
+
+/// A server whose tools change and whose resources can be watched, but whose prompts don't say
+/// when they change.
+priv layer Streaming: Handler {
+    fn info() -> ServerInfo {
+        ServerInfo {
+            implementation: Implementation { name: "streaming", version: "1.0.0" },
+            capabilities: ServerCapabilities {
+                tools: .Some(ListChanged { list_changed: .Some(true) }),
+                resources: .Some(ResourcesCapability { subscribe: .Some(true) }),
+                prompts: .Some(ListChanged {}),
+            },
+        }
+    }
+    fn call_tool(params: CallToolParams, mut ctx: Context) -> CallToolResult fails { jsonrpc.RpcError } {
+        ctx.progress(1.0, .Some(2.0), .Some("half"))
+        ctx.progress(2.0, .None, .None)
+        ctx.tools_changed()
+        ctx.resource_updated("memo://a")
+        CallToolResult.text(params.name.clone())
+    }
+}
+
+test "serve_stdio ends the connection on a line over MAX_LINE_BYTES" {
+    provide { TestServer, std.sys.Stdio.Capture } {
+        let long: std.bytes.Bytes = std.bytes.Bytes.new()
+        long.push_byte(' ')
+        while long.len() <= MAX_LINE_BYTES { long.push_bytes(long.clone().view_of()) }
+        std.sys.Stdio.Capture.feed_text(long.to_str() ?? "")
+        let ended: Option<std.sys.IoKind> = try { serve_stdio()?; .None } catch { std.sys.IoError { kind, .. } => .Some(kind) }
+        assert ended == .Some(.Invalid)
+    }
+}
+
+test "listen keeps only the notifications the capabilities offer" {
+    provide { Streaming } {
+        let sub: Subscription = listen(req(r#""s1""#, "subscriptions/listen", r#""notifications":{"toolsListChanged":true,"promptsListChanged":true,"resourcesListChanged":true,"resourceSubscriptions":["memo://a"]}"#))?
+        assert sub.acknowledgement() == r#"{"jsonrpc":"2.0","method":"notifications/subscriptions/acknowledged","params":{"_meta":{"io.modelcontextprotocol/subscriptionId":"s1"},"notifications":{"toolsListChanged":true,"resourceSubscriptions":["memo://a"]}}}"#
+        assert sub.notification(Change.ToolsListChanged) == .Some(r#"{"jsonrpc":"2.0","method":"notifications/tools/list_changed","params":{"_meta":{"io.modelcontextprotocol/subscriptionId":"s1"}}}"#)
+        assert sub.notification(Change.PromptsListChanged) == .None
+        assert sub.notification(Change.ResourceUpdated("memo://a")) == .Some(r#"{"jsonrpc":"2.0","method":"notifications/resources/updated","params":{"_meta":{"io.modelcontextprotocol/subscriptionId":"s1"},"uri":"memo://a"}}"#)
+        assert sub.notification(Change.ResourceUpdated("memo://b")) == .None
+        assert sub.cancelled_by(r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"s1"}}"#)
+        assert !sub.cancelled_by(r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}"#)
+    }
+}
+
+test "listen at another protocol version is refused" {
+    provide { Streaming } {
+        let refused: Result<Subscription, jsonrpc.RpcError> = try listen(r#"{"jsonrpc":"2.0","id":1,"method":"subscriptions/listen","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2025-11-25","io.modelcontextprotocol/clientCapabilities":{}},"notifications":{}}}"#)
+        assert refused is .Err(e) && e.code == ERR_UNSUPPORTED_PROTOCOL_VERSION
+    }
+}
+
+test "a tool's progress is sent only when the request asked for it" {
+    provide { Streaming } {
+        let out: std.bytes.Bytes = std.bytes.Bytes.new()
+        let ctx: Context = Context.new()
+        let _ = handle_with(req("9", "tools/call", r#""name":"t""#), mut out, mut ctx)
+        assert ctx.notifications().is_empty()
+        assert ctx.changes() == [Change.ToolsListChanged, Change.ResourceUpdated("memo://a")]
+        let asked: str = r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"t","_meta":{"progressToken":"p9","io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
+        out.clear()
+        let _ = handle_with(asked, mut out, mut ctx)
+        assert ctx.notifications() == [
+            r#"{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"p9","progress":1.0,"total":2.0,"message":"half"}}"#,
+            r#"{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"p9","progress":2.0}}"#,
+        ]
+        assert ctx.changes().len() == 2
+    }
+}
+
+test "requestState opens only with the key and binding that sealed it" {
+    provide { std.sys.Clock.Test } {
+        let .Some(key) = StateKey.new(b"0123456789abcdef0123456789abcdef") else { assert false; return }
+        let .Some(other) = StateKey.new(b"fedcba9876543210fedcba9876543210") else { assert false; return }
+        let state: str = key.seal("round1", "tools/call:refund:alice")
+        assert key.open(state, "tools/call:refund:alice")? == "round1"
+        assert rejects(key, state, "tools/call:refund:bob")
+        assert rejects(other, state, "tools/call:refund:alice")
+        let parts: Vec<str> = state.split(".")
+        assert rejects(key, "${parts[0]}.9999999999.${parts[2]}", "tools/call:refund:alice")
+        assert rejects(key, "${parts[0]}.${parts[2]}", "tools/call:refund:alice")
+        assert StateKey.new(b"too short").is_none()
+        std.sys.Clock.Test.advance(std.time.Duration { ns: (STATE_TTL_SECONDS + 1) * 1_000_000_000 })
+        assert rejects(key, state, "tools/call:refund:alice")
+    }
+}
+
+priv fn rejects(k: StateKey, state: str, binding: str) -> bool needs { std.sys.Clock } {
+    (try k.open(state, binding)).is_err()
+}

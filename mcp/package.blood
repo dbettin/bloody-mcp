@@ -1,0 +1,5 @@
+Package {
+    name: "mcp"
+    version: "0.3.0"
+    deps: [Dep { name: "jsonrpc", source: .Blood }]
+}

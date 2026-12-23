@@ -1,0 +1,478 @@
+/// The server the official MCP conformance suite tests against, at 2026-07-28.
+///
+///     blood build conformance_server.main -o /tmp/conformance-server
+///     /tmp/conformance-server --http 3000
+///     npx @modelcontextprotocol/conformance server --url http://localhost:3000/mcp
+namespace conformance_server
+
+priv const PNG: str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=="
+priv const WAV: str = "UklGRiYAAABXQVZFZm10IBAAAAABAAEAQB8AAAB9AAACABAAZGF0YQIAAAA="
+priv const NO_ARGS: str = r#"{"type":"object","properties":{}}"#
+priv const NAME_SCHEMA: str = r#"{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}"#
+priv const OK_SCHEMA: str = r#"{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"]}"#
+priv const JSON_SCHEMA_2020_12: str = r##"{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","$defs":{"address":{"$anchor":"addressDef","type":"object","properties":{"street":{"type":"string"},"city":{"type":"string"}}}},"properties":{"name":{"type":"string"},"address":{"$ref":"#/$defs/address"},"contactMethod":{"type":"string","enum":["phone","email"]},"phone":{"type":"string"},"email":{"type":"string"}},"allOf":[{"anyOf":[{"required":["phone"]},{"required":["email"]}]}],"if":{"properties":{"contactMethod":{"const":"phone"}},"required":["contactMethod"]},"then":{"required":["phone"]},"else":{"required":["email"]},"additionalProperties":false}"##
+priv const HEADER_SCHEMA: str = r#"{"type":"object","properties":{"region":{"type":"string","x-mcp-header":"Region"}}}"#
+priv const TTL: u64 = 300_000
+priv const SLOW_SCHEMA: str = r#"{"type":"object","properties":{"seconds":{"type":"number","minimum":0},"label":{"type":"string"}},"required":["seconds"]}"#
+priv const FILE_SCHEMA: str = r#"{"type":"object","properties":{"filename":{"type":"string"}},"required":["filename"]}"#
+priv const CONFIRM_SCHEMA: str = r#"{"type":"object","properties":{"confirm":{"type":"boolean"}},"required":["confirm"]}"#
+
+/// An answer to `elicitation/create`.
+@derive(std.Json)
+priv struct Elicited {
+    action: str
+    @std.Json(raw: true, omit_empty: true)
+    content: str = ""
+}
+
+@derive(std.Json)
+priv struct PromptArgs {
+    arg1: str
+    arg2: str
+}
+
+/// The field `name` of what the user accepted for the input request `key`, as JSON text.
+priv fn accepted(ctx: mcp.Context, key: str, name: str) -> Option<str> {
+    let .Some(answer) = ctx.input_as<Elicited>(key) else { return .None }
+    if answer.action != "accept" || answer.content.is_empty() { return .None }
+    try {
+        let .Some(v) = std.json.Cursor.new(answer.content).opt_field(name)? else { return .None }
+        if v.kind()? == std.json.Kind.Str { .Some(v.as_str()?) } else { .Some(std.text.from_utf8_lossy(v.raw()?)) }
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+}
+
+priv fn tool(name: str, description: str, schema: str) -> mcp.Tool {
+    mcp.Tool.new(name, description, schema)
+}
+
+priv layer Conformance(key: mcp.StateKey, skills: mcp.ext.Skills): mcp.Handler needs { std.sys.Clock, std.sys.Random, mcp.ext.TaskStore, mcp.ext.EventStore, mcp.ext.EventSource, Upstream } {
+    let flags: std.sync.Mutex<u64> = std.sync.Mutex.new(0)
+    let minted: std.sync.Mutex<Minted> = std.sync.Mutex.new(Minted {})
+
+    fn info() -> mcp.ServerInfo {
+        mcp.ServerInfo {
+            implementation: mcp.Implementation { name: "blood-conformance-server", version: "0.1.0" },
+            capabilities: mcp.ServerCapabilities {
+                tools: .Some(mcp.ListChanged { list_changed: .Some(true) }),
+                prompts: .Some(mcp.ListChanged { list_changed: .Some(true) }),
+                resources: .Some(mcp.ResourcesCapability {}),
+                completions: "{}",
+                logging: "{}",
+                extensions: "{\"${mcp.ext.TASKS}\":{},\"${mcp.ext.SKILLS}\":${skills.capability()},\"${mcp.ext.EVENTS}\":${mcp.ext.events_capability()}}",
+            },
+        }
+    }
+
+    fn list_tools(_cursor: Option<str>) -> mcp.ListToolsResult fails { jsonrpc.RpcError } {
+        let tools: Vec<mcp.Tool> = [
+                tool("test_simple_text", "Returns simple text content", NO_ARGS),
+                tool("greet", "Says hello", NAME_SCHEMA),
+                tool("slow_compute", "Sleeps `seconds`, then returns; a task when the client allows one", SLOW_SCHEMA),
+                tool("failing_job", "A task that completes with a tool error", NO_ARGS),
+                tool("protocol_error_job", "A task that fails with a protocol error", NO_ARGS),
+                tool("confirm_delete", "A task that asks for confirmation", FILE_SCHEMA),
+                tool("multi_input", "A task that asks two questions at once", NO_ARGS),
+                tool("test_tool_with_task", "Asks for a name in band, then answers with a task", NO_ARGS),
+                tool("test_image_content", "Returns image content", NO_ARGS),
+                tool("test_audio_content", "Returns audio content", NO_ARGS),
+                tool("test_embedded_resource", "Returns an embedded resource", NO_ARGS),
+                tool("test_multiple_content_types", "Returns text, image and resource content", NO_ARGS),
+                tool("test_tool_with_logging", "Logs while it runs", NO_ARGS),
+                tool("test_tool_with_progress", "Reports progress", NO_ARGS),
+                tool("test_error_handling", "Returns an error result", NO_ARGS),
+                tool("json_schema_2020_12_tool", "Tool with JSON Schema 2020-12 features", JSON_SCHEMA_2020_12),
+                tool("test_header_param", "Mirrors its region argument into a header", HEADER_SCHEMA),
+                tool("test_missing_capability", "Needs the sampling capability", NO_ARGS),
+                tool("test_streaming_elicitation", "Answers on a response stream", NO_ARGS),
+                tool("test_logging_tool", "Logs only when asked", NO_ARGS),
+                tool("test_trigger_tool_change", "Announces a tool-list change", NO_ARGS),
+                tool("test_trigger_prompt_change", "Announces a prompt-list change", NO_ARGS),
+                tool("test_input_required_result_elicitation", "Asks for the user's name", NO_ARGS),
+                tool("test_input_required_result_sampling", "Asks the client's model a question", NO_ARGS),
+                tool("test_input_required_result_list_roots", "Asks for the client's roots", NO_ARGS),
+                tool("test_input_required_result_request_state", "Asks for confirmation, keeping signed state", NO_ARGS),
+                tool("test_input_required_result_multiple_inputs", "Asks for three inputs at once", NO_ARGS),
+                tool("test_input_required_result_multi_round", "Asks in two rounds", NO_ARGS),
+                tool("test_input_required_result_tampered_state", "Rejects altered state", NO_ARGS),
+                tool("test_input_required_result_capabilities", "Asks only for what the client supports", NO_ARGS),
+            ]
+        for t in event_controls() { tools.push(t.clone()) }
+        mcp.ListToolsResult {
+            tools,
+            ttl_ms: TTL,
+            cache_scope: "public",
+        }
+    }
+
+    fn call_tool(params: mcp.CallToolParams, mut ctx: mcp.Context) -> mcp.CallToolResult fails { jsonrpc.RpcError } {
+        if event_control(params.name, params.arguments, mut ctx, minted) is .Some(r) { return r }
+        match params.name {
+            "test_simple_text" => mcp.CallToolResult.text("This is a simple text response for testing."),
+            "greet" => mcp.CallToolResult.text("Hello, ${string_arg(params.arguments, "name") ?? "world"}!"),
+            "slow_compute" => {
+                if mcp.ext.wants_tasks(ctx) { return mcp.ext.start_task(mut ctx, "slow_compute", params.arguments)? }
+                let seconds: f64 = number_arg(params.arguments, "seconds")
+                std.time.sleep(std.time.millis((if seconds > 5.0 { 5.0 } else { seconds } * 1000.0).to_i64()))
+                mcp.CallToolResult.text("computed ${string_arg(params.arguments, "label") ?? "result"} after ${seconds}s")
+            },
+            "failing_job" | "protocol_error_job" | "confirm_delete" | "multi_input" => mcp.ext.start_task(mut ctx, params.name, params.arguments)?,
+            "test_tool_with_task" => {
+                let .Some(name) = accepted(ctx, "user_name", "name") else {
+                    let _ = ctx.ask("user_name", mcp.InputRequest.elicit("What is your name?", NAME_SCHEMA))
+                    return mcp.CallToolResult {}
+                }
+                mcp.ext.start_task(mut ctx, "greet_later", std.json.encode(name))?
+            },
+            "test_image_content" => mcp.CallToolResult { content: [mcp.Content.Image { data: PNG, mime_type: "image/png" }] },
+            "test_audio_content" => mcp.CallToolResult { content: [mcp.Content.Audio { data: WAV, mime_type: "audio/wav" }] },
+            "test_embedded_resource" => mcp.CallToolResult {
+                content: [mcp.Content.Resource { resource: mcp.ResourceContents.text("test://embedded-resource", "This is an embedded resource content.") }],
+            },
+            "test_multiple_content_types" => mcp.CallToolResult {
+                content: [
+                    mcp.Content.text("Multiple content types test:"),
+                    mcp.Content.Image { data: PNG, mime_type: "image/png" },
+                    mcp.Content.Resource {
+                        resource: mcp.ResourceContents { uri: "test://mixed-content-resource", mime_type: .Some("application/json"), text: .Some(r#"{"test":"data","value":123}"#) },
+                    },
+                ],
+            },
+            "test_tool_with_logging" | "test_logging_tool" => {
+                ctx.log(.Info, .Some("conformance"), "\"Tool execution started\"")
+                ctx.log(.Info, .Some("conformance"), "\"Tool processing data\"")
+                ctx.log(.Info, .Some("conformance"), "\"Tool execution completed\"")
+                mcp.CallToolResult.text("Tool with logging executed successfully")
+            },
+            "test_tool_with_progress" => {
+                for step in [0.0f64, 50.0, 100.0] {
+                    ctx.progress(step, .Some(100.0), .Some("Completed step ${std.text.show(step)} of 100"))
+                }
+                mcp.CallToolResult.text("Progress reported")
+            },
+            "test_error_handling" => mcp.CallToolResult.error("This tool intentionally returns an error for testing"),
+            "json_schema_2020_12_tool" => mcp.CallToolResult.text("ok"),
+            "test_header_param" => {
+                let place: str = mcp.http.param_value(params.arguments, ["region"]) ?? "none"
+                mcp.CallToolResult.text("region: $place")
+            },
+            "test_missing_capability" => {
+                ctx.require("sampling")?
+                mcp.CallToolResult.text("The client supports sampling.")
+            },
+            "test_streaming_elicitation" => mcp.CallToolResult.text("Streaming response delivered."),
+            "test_trigger_tool_change" => {
+                ctx.tools_changed()
+                mcp.CallToolResult.text("Tool list change announced.")
+            },
+            "test_trigger_prompt_change" => {
+                ctx.prompts_changed()
+                mcp.CallToolResult.text("Prompt list change announced.")
+            },
+            "test_input_required_result_elicitation" => {
+                if accepted(ctx, "user_name", "name") is .Some(name) { return mcp.CallToolResult.text("Hello, $name!") }
+                if !ctx.ask("user_name", mcp.InputRequest.elicit("What is your name?", NAME_SCHEMA)) { fail mcp.missing_client_capability("elicitation") }
+                mcp.CallToolResult {}
+            },
+            "test_input_required_result_sampling" => {
+                if ctx.input("sample_request").is_some() { return mcp.CallToolResult.text("The client's model answered.") }
+                if !ctx.ask("sample_request", mcp.InputRequest.sample("What is the capital of France?", 100)) { fail mcp.missing_client_capability("sampling") }
+                mcp.CallToolResult {}
+            },
+            "test_input_required_result_list_roots" => {
+                if ctx.input("roots_request").is_some() { return mcp.CallToolResult.text("Received the client's roots.") }
+                if !ctx.ask("roots_request", mcp.InputRequest.list_roots()) { fail mcp.missing_client_capability("roots") }
+                mcp.CallToolResult {}
+            },
+            "test_input_required_result_request_state" => {
+                if ctx.state() is .Some(state) && accepted(ctx, "confirm", "ok").is_some() {
+                    let payload: str = key.open(state, params.name)?
+                    if payload != "request_state" { fail jsonrpc.RpcError.invalid_params("requestState is for another request") }
+                    return mcp.CallToolResult.text("state-ok")
+                }
+                let _ = ctx.ask("confirm", mcp.InputRequest.elicit("Please confirm", OK_SCHEMA))
+                ctx.keep_state(key.seal("request_state", params.name))
+                mcp.CallToolResult {}
+            },
+            "test_input_required_result_multiple_inputs" => {
+                if ctx.state() is .Some(state) {
+                    let _ = key.open(state, params.name)?
+                    if accepted(ctx, "user_name", "name").is_some() && ctx.input("greeting").is_some() && ctx.input("client_roots").is_some() {
+                        return mcp.CallToolResult.text("Received all three inputs.")
+                    }
+                }
+                let _ = ctx.ask("user_name", mcp.InputRequest.elicit("What is your name?", NAME_SCHEMA))
+                let _ = ctx.ask("greeting", mcp.InputRequest.sample("Generate a greeting", 50))
+                let _ = ctx.ask("client_roots", mcp.InputRequest.list_roots())
+                ctx.keep_state(key.seal("multiple_inputs", params.name))
+                mcp.CallToolResult {}
+            },
+            "test_input_required_result_multi_round" => {
+                let round: str = if ctx.state() is .Some(state) { key.open(state, params.name)? } else { "" }
+                if round.starts_with("round2:") && accepted(ctx, "step2", "color") is .Some(color) {
+                    let name: view str = round[7..]
+                    return mcp.CallToolResult.text("$name likes $color.")
+                }
+                if round == "round1" && accepted(ctx, "step1", "name") is .Some(name) {
+                    let _ = ctx.ask("step2", mcp.InputRequest.elicit("Step 2: What is your favorite color?", r#"{"type":"object","properties":{"color":{"type":"string"}},"required":["color"]}"#))
+                    ctx.keep_state(key.seal("round2:$name", params.name))
+                    return mcp.CallToolResult {}
+                }
+                let _ = ctx.ask("step1", mcp.InputRequest.elicit("Step 1: What is your name?", NAME_SCHEMA))
+                ctx.keep_state(key.seal("round1", params.name))
+                mcp.CallToolResult {}
+            },
+            "test_input_required_result_tampered_state" => {
+                if ctx.state() is .Some(state) {
+                    let _ = key.open(state, params.name)?
+                    return mcp.CallToolResult.text("State verified.")
+                }
+                let _ = ctx.ask("confirm", mcp.InputRequest.elicit("Please confirm", OK_SCHEMA))
+                ctx.keep_state(key.seal("tampered_state", params.name))
+                mcp.CallToolResult {}
+            },
+            "test_input_required_result_capabilities" => {
+                if ctx.input("sample_input").is_some() || ctx.input("user_input").is_some() {
+                    return mcp.CallToolResult.text("Received input.")
+                }
+                let asked_user: bool = ctx.ask("user_input", mcp.InputRequest.elicit("What is your name?", NAME_SCHEMA))
+                let asked_model: bool = ctx.ask("sample_input", mcp.InputRequest.sample("Say hello", 20))
+                if !asked_user && !asked_model { fail mcp.missing_client_capability("sampling") }
+                mcp.CallToolResult {}
+            },
+            _ => fail mcp.unknown_tool(params.name),
+        }
+    }
+
+    fn list_resources(_cursor: Option<str>) -> mcp.ListResourcesResult fails { jsonrpc.RpcError } {
+        let resources: Vec<mcp.Resource> = [
+            mcp.Resource { uri: "test://static-text", name: "static-text", description: .Some("A static text resource"), mime_type: .Some("text/plain") },
+            mcp.Resource { uri: "test://static-binary", name: "static-binary", description: .Some("A static binary resource"), mime_type: .Some("image/png") },
+        ]
+        for r in skills.resources() { resources.push(r.clone()) }
+        mcp.ListResourcesResult {
+            resources,
+            ttl_ms: TTL,
+            cache_scope: "public",
+        }
+    }
+
+    fn list_resource_templates(_cursor: Option<str>) -> mcp.ListResourceTemplatesResult fails { jsonrpc.RpcError } {
+        mcp.ListResourceTemplatesResult {
+            resource_templates: [mcp.ResourceTemplate { uri_template: "test://template/{id}/data", name: "template", description: .Some("Data for an ID"), mime_type: .Some("application/json") }],
+            ttl_ms: TTL,
+            cache_scope: "public",
+        }
+    }
+
+    fn read_resource(params: mcp.ReadResourceParams, mut _ctx: mcp.Context) -> mcp.ReadResourceResult fails { jsonrpc.RpcError } {
+        if skills.read(params.uri) is .Some(r) { return r }
+        let contents: mcp.ResourceContents = if params.uri == "test://static-text" {
+            mcp.ResourceContents.text(params.uri.clone(), "This is the content of the static text resource.")
+        } else if params.uri == "test://static-binary" {
+            mcp.ResourceContents { uri: params.uri.clone(), mime_type: .Some("image/png"), blob: .Some(PNG) }
+        } else if params.uri.starts_with("test://template/") && params.uri.ends_with("/data") && params.uri.len() > 21 {
+            let id: view str = params.uri[16..params.uri.len() - 5]
+            mcp.ResourceContents { uri: params.uri.clone(), mime_type: .Some("application/json"), text: .Some("{\"id\":\"$id\",\"templateTest\":true,\"data\":\"Data for ID: $id\"}") }
+        } else {
+            fail mcp.resource_not_found(params.uri)
+        }
+        mcp.ReadResourceResult { contents: [contents], ttl_ms: TTL }
+    }
+
+    fn list_prompts(_cursor: Option<str>) -> mcp.ListPromptsResult fails { jsonrpc.RpcError } {
+        mcp.ListPromptsResult {
+            prompts: [
+                mcp.Prompt { name: "test_simple_prompt", description: .Some("A prompt without arguments") },
+                mcp.Prompt {
+                    name: "test_prompt_with_arguments",
+                    description: .Some("A prompt with two arguments"),
+                    arguments: [mcp.PromptArgument { name: "arg1", required: .Some(true) }, mcp.PromptArgument { name: "arg2", required: .Some(true) }],
+                },
+                mcp.Prompt {
+                    name: "test_prompt_with_embedded_resource",
+                    description: .Some("A prompt that embeds a resource"),
+                    arguments: [mcp.PromptArgument { name: "resourceUri", required: .Some(true) }],
+                },
+                mcp.Prompt { name: "test_prompt_with_image", description: .Some("A prompt with an image") },
+                mcp.Prompt { name: "test_input_required_result_prompt", description: .Some("A prompt that asks for context first") },
+            ],
+            ttl_ms: TTL,
+            cache_scope: "public",
+        }
+    }
+
+    fn get_prompt(params: mcp.GetPromptParams, mut ctx: mcp.Context) -> mcp.GetPromptResult fails { jsonrpc.RpcError } {
+        match params.name {
+            "test_simple_prompt" => mcp.GetPromptResult { messages: [mcp.PromptMessage.user("This is a simple prompt for testing.")] },
+            "test_prompt_with_arguments" => {
+                let arg1: str = params.arguments.lookup("arg1") ?? fail jsonrpc.RpcError.invalid_params("missing argument arg1")
+                let arg2: str = params.arguments.lookup("arg2") ?? fail jsonrpc.RpcError.invalid_params("missing argument arg2")
+                mcp.GetPromptResult { messages: [mcp.PromptMessage.user("Prompt with arguments: arg1='$arg1', arg2='$arg2'")] }
+            },
+            "test_prompt_with_embedded_resource" => {
+                let uri: str = params.arguments.lookup("resourceUri") ?? "test://example-resource"
+                mcp.GetPromptResult {
+                    messages: [
+                        mcp.PromptMessage { role: .User, content: mcp.Content.Resource { resource: mcp.ResourceContents.text(uri, "Embedded resource content for testing.") } },
+                        mcp.PromptMessage.user("Please process the embedded resource above."),
+                    ],
+                }
+            },
+            "test_prompt_with_image" => mcp.GetPromptResult {
+                messages: [
+                    mcp.PromptMessage { role: .User, content: mcp.Content.Image { data: PNG, mime_type: "image/png" } },
+                    mcp.PromptMessage.user("Please analyze the image above."),
+                ],
+            },
+            "test_input_required_result_prompt" => {
+                if accepted(ctx, "user_context", "context") is .Some(context) {
+                    return mcp.GetPromptResult { messages: [mcp.PromptMessage.user("Prompt with context: $context")] }
+                }
+                let _ = ctx.ask("user_context", mcp.InputRequest.elicit("What context should the prompt use?", r#"{"type":"object","properties":{"context":{"type":"string"}},"required":["context"]}"#))
+                mcp.GetPromptResult {}
+            },
+            _ => fail mcp.unknown_prompt(params.name),
+        }
+    }
+
+    fn extension_request(method: str, params: str, mut ctx: mcp.Context) -> Option<str> fails { jsonrpc.RpcError } {
+        if mcp.ext.tasks_request(method, params, ctx)? is .Some(r) { return .Some(r) }
+        if mcp.ext.events_request(method, params, mut ctx)? is .Some(r) { return .Some(r) }
+        skills.request(method, params)?
+    }
+
+    fn complete(params: mcp.CompleteParams) -> mcp.CompleteResult fails { jsonrpc.RpcError } {
+        let options: Vec<str> = if params.argument.name == "arg1" { ["testValue1", "test"] } else { [] }
+        let values: Vec<str> = []
+        for o in options {
+            if o.starts_with(params.argument.value) { values.push(o.clone()) }
+        }
+        let total: u64 = values.len()
+        mcp.CompleteResult { completion: mcp.Completion { values, total: .Some(total), has_more: .Some(false) } }
+    }
+}
+
+/// The work behind the task fixtures.
+priv layer Work: mcp.ext.TaskWork needs { mcp.ext.TaskStore, std.sys.Clock } {
+    fn run(job: mcp.ext.Job) {
+        let id: str = job.task_id.clone()
+        match job.kind {
+            "slow_compute" => {
+                let label: str = string_arg(job.input, "label") ?? "result"
+                let seconds: f64 = number_arg(job.input, "seconds")
+                mcp.ext.task_status(id, "computing $label")
+                if mcp.ext.task_sleep(id, (seconds * 1000.0).to_u64()) {
+                    mcp.ext.task_complete(id, mcp.CallToolResult.text("computed $label after ${seconds}s"))
+                }
+            },
+            "failing_job" => {
+                if mcp.ext.task_sleep(id, 1000) { mcp.ext.task_complete(id, mcp.CallToolResult.error("the job failed")) }
+            },
+            "protocol_error_job" => {
+                if mcp.ext.task_sleep(id, 200) { mcp.ext.task_fail(id, jsonrpc.RpcError.internal_error("internal failure while running the job")) }
+            },
+            "confirm_delete" => {
+                let file: str = string_arg(job.input, "filename") ?? ""
+                let .Some(answers) = mcp.ext.task_input(id, [("confirm", mcp.InputRequest.elicit("Delete $file?", CONFIRM_SCHEMA))]) else { return }
+                let yes: bool = confirmed(answers, "confirm")
+                mcp.ext.task_complete(id, mcp.CallToolResult.text(if yes { "deleted $file" } else { "kept $file" }))
+            },
+            "multi_input" => {
+                let asks: Vec<(str, mcp.InputRequest)> = [("first", mcp.InputRequest.elicit("First question?", CONFIRM_SCHEMA)), ("second", mcp.InputRequest.elicit("Second question?", CONFIRM_SCHEMA))]
+                if mcp.ext.task_input(id, asks).is_some() { mcp.ext.task_complete(id, mcp.CallToolResult.text("answered first, second")) }
+            },
+            "greet_later" => {
+                let name: str = (try std.json.decode<str>(job.input)).ok() ?? ""
+                if mcp.ext.task_sleep(id, 100) { mcp.ext.task_complete(id, mcp.CallToolResult.text("Hello, $name!")) }
+            },
+            _ => mcp.ext.task_fail(id, jsonrpc.RpcError.internal_error("unknown job ${job.kind}")),
+        }
+    }
+}
+
+priv fn string_arg(arguments: str, key: str) -> Option<str> {
+    try { std.json.Cursor.new(if arguments.is_empty() { "{}" } else { arguments }).opt_str(key)? } catch { std.json.Bad { .. } => .None }
+}
+
+priv fn number_arg(arguments: str, key: str) -> f64 {
+    try {
+        let .Some(v) = std.json.Cursor.new(if arguments.is_empty() { "{}" } else { arguments }).opt_field(key)? else { return 0.0 }
+        std.num.parse_f64(std.text.from_utf8_lossy(v.raw()?))?
+    } catch {
+        std.json.Bad { .. } => 0.0,
+        std.Malformed { .. } => 0.0,
+    }
+}
+
+/// Whether the user accepted input `key` with `confirm: true`.
+priv fn confirmed(answers: str, key: str) -> bool {
+    try {
+        let a: std.json.Cursor = std.json.Cursor.new(answers).field(key)?
+        a.opt_str("action")? == .Some("accept") && a.field("content")?.opt_bool("confirm")? == .Some(true)
+    } catch {
+        std.json.Bad { .. } => false,
+    }
+}
+
+/// The skills the suite reads, the same files the TypeScript SDK's conformance server serves.
+priv fn skill_files() -> Vec<mcp.ext.SkillFile> {
+    [
+        mcp.ext.SkillFile.text("pdf-processing/SKILL.md", "---\nname: pdf-processing\ndescription: Extract, fill, and assemble PDF documents.\nmetadata:\n  author: mcp-conformance\n---\n# PDF processing\n\nRead references/FORMS.md before filling a form.\n"),
+        mcp.ext.SkillFile.text("pdf-processing/references/FORMS.md", "# Forms\n\nFill the fields from top to bottom.\n"),
+        mcp.ext.SkillFile.text("pdf-processing/scripts/extract.py", "print(\"extract\")\n"),
+        mcp.ext.SkillFile.text("acme/billing/refunds/SKILL.md", "---\nname: refunds\ndescription: Process customer refunds.\n---\n# Refunds\n"),
+        mcp.ext.SkillFile.text("acme/billing/refunds/templates/refund-email.md", "Your refund is on its way.\n"),
+    ]
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns } {
+    let args: Vec<str> = std.os.args()
+    if args.len() != 2 || args[0] != "--http" {
+        std.sys.Stdio.eprintln("usage: conformance_server --http PORT")
+        return 2
+    }
+    let served: Result<(), str> = try {
+        let port: u16 = std.num.parse_u64(args[1])?.to_u16()
+        let key: mcp.StateKey = mcp.StateKey.random()?
+        let skills: mcp.ext.Skills = match mcp.ext.Skills.new(skill_files(), 1) {
+            .Ok(s) => s,
+            .Err(why) => {
+                std.sys.Stdio.eprintln("conformance_server: $why")
+                return 1
+            },
+        }
+        provide { std.tasks.PoolTasks, mcp.ext.TaskStore.Memory(.Some(600_000), 100), Work, mcp.ext.EventStore.Memory(events_options()), UpstreamMemory, Source, mcp.ext.EventHooks, Conformance(key, skills) } {
+            register_events()
+            std.sys.Stdio.eprintln("conformance_server: serving MCP at http://localhost:$port/mcp")
+            scope {
+                let workers = fork { mcp.ext.run_task_workers(8) }
+                let deliveries = fork {
+                    provide { mcp.http.Plain, Sender } { mcp.ext.run_event_workers() }
+                }
+                let alerts = fork { emit_alerts() }
+                defer {
+                    mcp.ext.TaskStore.close()
+                    mcp.ext.EventStore.close()
+                    workers.join_ok()
+                    deliveries.join_ok()
+                    alerts.join_ok()
+                }
+                mcp.http.serve(port)?
+            }
+        }
+        .Ok(())
+    } catch {
+        std.sys.IoError { kind, path } => .Err(std.text.show(std.sys.IoError { kind, path })),
+        std.Malformed { .. } => .Err("PORT must be a number"),
+        std.Overflow { .. } => .Err("PORT is too large"),
+        std.os.Errno { .. } => .Err("no randomness for the state key"),
+        _ => .Err("the MCP route conflicts with another route"),
+    }
+    if served is .Err(message) {
+        std.sys.Stdio.eprintln("conformance_server: $message")
+        return 1
+    }
+    0
+}

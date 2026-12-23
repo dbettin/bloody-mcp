@@ -1,0 +1,101 @@
+# HTTP and authorization
+
+`mcp.http` implements the 2026-07-28 Streamable HTTP transport. The protocol is stateless: each JSON-RPC message is its own `POST`, and there are no sessions or `Mcp-Session-Id`.
+
+## Serving
+
+```rust
+provide { Notes } { mcp.http.serve(8000)? }
+```
+
+The function that calls `serve` lists `mcp.http.Hooks` in its `needs`; the program root fills it with `Hooks.None` unless an extension, such as events, provides its own.
+
+`serve` listens on loopback and answers `POST /mcp`. Pass `mcp.http.Options` to change it:
+
+| Field | Default | Meaning |
+|---|---|---|
+| `path` | `/mcp` | The endpoint path. |
+| `allowed_origins` | none | Browser origins allowed besides loopback ones. Any other `Origin` gets `403`, which blocks DNS rebinding. |
+| `auth` | none | Require bearer tokens (below). |
+
+`serve` runs on one thread. To use every core, call `serve_parallel` with a thread count inside `std.tasks.PoolTasks`:
+
+```rust
+provide { std.tasks.PoolTasks, Notes } { mcp.http.serve_parallel(8000, std.tasks.Tasks.width())? }
+```
+
+Each thread accepts its own connections on the same port (`SO_REUSEPORT`), and all of them call the same handler, so a handler layer may keep state only in `std.sync` types such as `Mutex`. A change notification reaches listen streams on the same thread at once and those on other threads within 20 ms. `serve_parallel_authorized` is the version that checks tokens.
+
+To mount the endpoint in a larger `http` server, provide the `mcp.http.Endpoint(options)` layer as its `http.Exchange`, with `mcp.http.Fanout.None` and `mcp.http.Listeners.Local` next to it. `mcp.http.answer` answers a single request body without a server, which is how the tests drive it.
+
+## What the endpoint checks
+
+Before a request reaches your handler, the endpoint refuses it when:
+
+- `Origin` names an origin that isn't allowed (`403`);
+- `MCP-Protocol-Version`, `Mcp-Method` or `Mcp-Name` is missing or disagrees with the body (`400`, `-32020`);
+- an argument marked `x-mcp-header` in the tool's schema has a missing or different `Mcp-Param-*` header (`400`, `-32020`);
+- the body has no `_meta`, the wrong version or no client capabilities (`400`, `-32602` or `-32022`).
+
+An unknown method gets `404`. A request that needs a client capability the client didn't declare gets `400` with `-32021`.
+
+Header values must be printable ASCII; anything else arrives base64-encoded as `=?base64?…?=`. Integer arguments match their header by value (`42` and `42.0`); strings and booleans must match exactly.
+
+## Limits
+
+| Limit | Value | What happens past it |
+|---|---|---|
+| `mcp.MAX_LINE_BYTES`, one stdio line, both sides | 16 MiB | the connection ends with an `Invalid` I/O error |
+| `mcp.http.MAX_JSON_BODY`, a JSON response the HTTP client reads | 16 MiB | the request fails with `PayloadTooLarge` |
+| A response from an authorization server | 1 MiB | authorization fails |
+| `mcp.MAX_ARGUMENTS`, arguments to `prompts/get` or `completion/complete` | 256 | `-32602` Invalid params |
+| `mcp.MAX_INPUT_ROUNDS`, `input_required` rounds per request | 10 | the client gives up |
+| `mcp.STATE_TTL_SECONDS`, how long sealed `requestState` stays valid | 600 | `-32602` Invalid params |
+
+## Responses
+
+A request is answered with one JSON object. When the tool reported progress or logs and the client accepts `text/event-stream`, the answer is an SSE stream: the notifications, then the result. `subscriptions/listen` opens an SSE stream that stays open until the client closes it.
+
+## Authorization
+
+Set `auth` and call `serve_authorized` to require an OAuth access token on every request:
+
+```rust
+let auth = mcp.http.Auth {
+    resource: "https://notes.example.com/mcp",
+    authorization_servers: ["https://auth.example.com"],
+    scopes_supported: ["notes:read", "notes:write"],
+    required_scopes: ["notes:read"],
+}
+provide { Notes, CheckTokens } {
+    mcp.http.serve_authorized(8000, mcp.http.Options { auth: .Some(auth) })?
+}
+```
+
+The endpoint then:
+
+- serves the protected resource metadata (RFC 9728) at `/.well-known/oauth-protected-resource/mcp`;
+- answers a request with no token, a bad token, a token for another resource or an expired token with `401`;
+- answers a token missing a required scope with `403`;
+- puts a `WWW-Authenticate` header on both that points clients at the metadata.
+
+Tokens are checked by the `mcp.http.Tokens` service. Implement it to introspect the token at your authorization server or to verify a signed JWT:
+
+```rust
+priv layer CheckTokens: mcp.http.Tokens {
+    fn verify(token: str) -> mcp.AuthInfo fails { mcp.http.TokenError } {
+        // look the token up
+        mcp.AuthInfo {
+            token: token.clone(),
+            client_id: "my-app",
+            scopes: ["notes:read"],
+            expires_at: 1_900_000_000,
+            resource: .Some("https://notes.example.com/mcp"),
+        }
+    }
+}
+```
+
+The default layer, `mcp.http.Tokens.None`, refuses every token. A handler reads the verified token with `ctx.auth_info()`.
+
+The SDK doesn't include an authorization server. For the client side, see [Clients](clients.md#authorization).

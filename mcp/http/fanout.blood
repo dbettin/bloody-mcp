@@ -1,0 +1,150 @@
+/// How change notifications reach `subscriptions/listen` streams. Each server thread keeps its
+/// own streams; [[Fanout]] carries changes between threads.
+namespace mcp.http
+
+/// A client's open `subscriptions/listen` stream.
+priv struct Listener {
+    conn: http.ConnId
+    sub: mcp.Subscription
+}
+
+/// The `subscriptions/listen` streams of one server thread. Provide [[Listeners.Local]] next to
+/// [[Endpoint]] when you mount it yourself.
+pub service Listeners {
+    fn add(conn: http.ConnId, sub: mcp.Subscription)
+    fn remove(conn: http.ConnId)
+    /// Sends `changes` to this thread's streams now and to other threads' on their next tick.
+    fn publish(changes: Vec<mcp.Change>)
+    /// Sends what other threads published since the last call.
+    fn pump()
+}
+
+/// Streams kept in memory, sharing changes with the other threads through [[Fanout]].
+pub layer Listeners.Local: Listeners needs { http.SseHub, Fanout } {
+    let open: std.sync.Mutex<Vec<Listener>> = std.sync.Mutex.new([])
+    /// This thread's ID from `Fanout.register`, and the last change it has seen; 0 until first use.
+    let place: std.sync.Mutex<Place> = std.sync.Mutex.new(Place {})
+
+    fn add(conn: http.ConnId, sub: mcp.Subscription) {
+        std.sync.Mutex.with<Vec<Listener>, ()>(open, |mut all: Vec<Listener>| { all.push(Listener { conn, sub: sub.clone() }) })
+    }
+
+    fn remove(conn: http.ConnId) {
+        std.sync.Mutex.with<Vec<Listener>, ()>(open, |mut all: Vec<Listener>| {
+            all.retain(|l: Listener| -> bool { l.conn.raw() != conn.raw() })
+        })
+    }
+
+    fn publish(changes: Vec<mcp.Change>) {
+        deliver(open, changes)
+        Fanout.publish(joined(place).me, changes)
+    }
+
+    fn pump() {
+        let at: Place = joined(place)
+        let (changes, next): (Vec<mcp.Change>, u64) = Fanout.since(at.seen, at.me)
+        std.sync.Mutex.with<Place, ()>(place, |mut p: Place| { p.seen = next })
+        if !changes.is_empty() { deliver(open, changes) }
+    }
+}
+
+/// This thread's ID and last seen change, registering with [[Fanout]] on first use.
+priv fn joined(place: std.sync.Mutex<Place>) -> Place needs { Fanout } {
+    let p: Place = std.sync.Mutex.with<Place, Place>(place, |mut p: Place| -> Place { p })
+    if p.me != 0 { return p }
+    let fresh: Place = Place { me: Fanout.register(), seen: Fanout.head() }
+    std.sync.Mutex.with<Place, ()>(place, |mut q: Place| { q = fresh })
+    fresh
+}
+
+@derive(Copy)
+priv struct Place {
+    me: u64 = 0
+    seen: u64 = 0
+}
+
+priv fn deliver(open: std.sync.Mutex<Vec<Listener>>, changes: Vec<mcp.Change>) needs { http.SseHub } {
+    let listeners: Vec<Listener> = std.sync.Mutex.with<Vec<Listener>, Vec<Listener>>(open, |mut all: Vec<Listener>| -> Vec<Listener> { all.clone() })
+    for change in changes {
+        for l in listeners {
+            if l.sub.notification(change) is .Some(n) {
+                let _ = http.SseHub.push_to(l.conn, http.SseFrame.data(n))
+            }
+        }
+    }
+}
+
+/// Carries change notifications between server threads. [[Fanout.None]] serves one thread.
+pub shareable service Fanout {
+    /// A new thread's ID.
+    fn register() -> u64
+    /// The sequence number of the latest change.
+    fn head() -> u64
+    fn publish(from: u64, changes: Vec<mcp.Change>)
+    /// The changes after sequence number `seen` that came from threads other than `me`, and
+    /// the new latest sequence number.
+    fn since(seen: u64, me: u64) -> (Vec<mcp.Change>, u64)
+}
+
+pub layer Fanout.None: Fanout {
+    fn register() -> u64 { 1 }
+    fn head() -> u64 { 0 }
+    fn publish(_from: u64, _changes: Vec<mcp.Change>) {}
+    fn since(seen: u64, _me: u64) -> (Vec<mcp.Change>, u64) { ([], seen) }
+}
+
+/// How many changes [[Fanout.Memory]] keeps for threads that haven't caught up.
+priv const FANOUT_KEEP: u64 = 4096
+
+priv struct Log {
+    threads: u64 = 0
+    /// The sequence number of `entries[0]`.
+    first: u64 = 1
+    entries: Vec<(u64, mcp.Change)> = []
+}
+
+/// Changes kept in memory, the latest 4096 of them, for every thread of one process.
+pub layer Fanout.Memory: Fanout {
+    let log: std.sync.Shared<std.sync.Mutex<Log>> = std.sync.Shared.new_mutex<Log>(Log {})
+
+    fn register() -> u64 {
+        std.sync.Shared.with_mutex<Log, u64>(log, |mut l: Log| -> u64 {
+            l.threads += 1
+            l.threads
+        })
+    }
+
+    fn head() -> u64 {
+        std.sync.Shared.with_mutex<Log, u64>(log, |mut l: Log| -> u64 { l.first + l.entries.len() - 1 })
+    }
+
+    fn publish(from: u64, changes: Vec<mcp.Change>) {
+        std.sync.Shared.with_mutex<Log, ()>(log, |mut l: Log| {
+            for c in changes { l.entries.push((from, c.clone())) }
+            if l.entries.len() > FANOUT_KEEP {
+                let drop: u64 = l.entries.len() - FANOUT_KEEP
+                l.entries = l.entries[drop..].to_vec()
+                l.first += drop
+            }
+        })
+    }
+
+    fn since(seen: u64, me: u64) -> (Vec<mcp.Change>, u64) {
+        std.sync.Shared.with_mutex<Log, (Vec<mcp.Change>, u64)>(log, |mut l: Log| -> (Vec<mcp.Change>, u64) {
+            let out: Vec<mcp.Change> = []
+            let start: u64 = if seen + 1 > l.first { seen + 1 - l.first } else { 0 }
+            for i in start..l.entries.len() {
+                if l.entries[i].0 != me { out.push(l.entries[i].1.clone()) }
+            }
+            (out, l.first + l.entries.len() - 1)
+        })
+    }
+}
+
+/// Relays other threads' changes to this thread's streams on every reactor tick.
+priv layer Relay: http.Ticker needs { Listeners } {
+    fn on_tick(_now_ms: u64) -> http.TickAction {
+        Listeners.pump()
+        http.TickAction.Continue
+    }
+}

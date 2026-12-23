@@ -1,0 +1,294 @@
+/// The client the MCP conformance suite drives. It reads the scenario from
+/// `MCP_CONFORMANCE_SCENARIO` and the server URL from its last argument.
+///
+///     node dist/index.js client --command "conformance-client" --scenario tools_call
+namespace conformance_client
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Dns, std.sys.Random } {
+    let args: Vec<str> = std.os.args()
+    let .Some(url) = args.get_cloned(args.len() - 1) else {
+        std.sys.Stdio.eprintln("usage: MCP_CONFORMANCE_SCENARIO=NAME conformance_client URL")
+        return 2
+    }
+    let scenario: str = std.sys.Env.var("MCP_CONFORMANCE_SCENARIO") ?? ""
+    let context: str = std.sys.Env.var("MCP_CONFORMANCE_CONTEXT") ?? "{}"
+    let info: mcp.Implementation = mcp.Implementation { name: "blood-conformance-client", version: "0.1.0" }
+    let c: mcp.http.Client = mcp.http.Client.new(url, info).with_capabilities(r#"{"elicitation":{},"sampling":{},"roots":{}}"#)
+    let ran: Result<(), str> = try {
+        if scenario.starts_with("auth/") { c = c.with_oauth(oauth_for(scenario, context)?) }
+        if scenario.starts_with("events-client-") {
+            provide { mcp.http.Plain, std.tasks.PoolTasks } { run_events(url, context)? }
+            return 0
+        }
+        provide { mcp.http.Plain, Answers } { run(mut c, scenario, context)? }
+        .Ok(())
+    } catch {
+        jsonrpc.Error { message, code, .. } => .Err("$message (code $code)"),
+        std.json.Bad { .. } => .Err("MCP_CONFORMANCE_CONTEXT is not valid JSON"),
+        _ => .Err("the HTTP request failed"),
+    }
+    if ran is .Err(message) {
+        std.sys.Stdio.eprintln("conformance_client: $message")
+        return 1
+    }
+    0
+}
+
+/// The OAuth setup for an `auth/` scenario, from the credentials in its context.
+priv fn oauth_for(scenario: str, context: str) -> mcp.http.OAuth needs { std.sys.Random } fails { jsonrpc.Error, std.json.Bad } {
+    let id: str = field(context, "client_id")?
+    let secret: str = field(context, "client_secret")?
+    match scenario {
+        "auth/client-credentials-basic" => return mcp.http.OAuth.client_credentials(id, secret),
+        "auth/client-credentials-jwt" => {
+            match mcp.http.SigningKey.from_pem(field(context, "private_key_pem")?) {
+                .Ok(key) => return mcp.http.OAuth.client_credentials_jwt(id, key),
+                .Err(why) => fail jsonrpc.Error { kind: .InvalidParams, message: why },
+            }
+        },
+        "auth/wif-jwt-bearer" => return mcp.http.OAuth.jwt_bearer(id, field(context, "valid_jwt")?),
+        "auth/enterprise-managed-authorization" => {
+            let idp: mcp.http.IdpExchange = mcp.http.IdpExchange { token_endpoint: field(context, "idp_token_endpoint")?, client_id: field(context, "idp_client_id")?, id_token: field(context, "idp_id_token")? }
+            return mcp.http.OAuth.enterprise(id, secret, idp)
+        },
+        _ => (),
+    }
+    let oauth: mcp.http.OAuth = mcp.http.OAuth.new("http://localhost:3000/callback", "blood-conformance-client")
+        .with_client_metadata_url("https://conformance-test.local/client-metadata.json")
+    if scenario.starts_with("auth/dpop") { oauth = oauth.with_dpop(mcp.http.SigningKey.generate()?) }
+    if !id.is_empty() { oauth = oauth.with_credentials(field(context, "issuer")?, id, if secret.is_empty() { .None } else { .Some(secret) }) }
+    oauth
+}
+
+priv fn field(context: str, name: str) -> str fails { std.json.Bad } {
+    std.json.Cursor.new(context).opt_str(name)? ?? ""
+}
+
+/// Accepts every elicitation, answers sampling with fixed text, reports one root, and follows
+/// the test authorization server's redirect, which approves without a user.
+priv layer Answers: mcp.ClientHandler needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } {
+    fn authorize(url: str) -> str fails { jsonrpc.RpcError } {
+        try {
+            mcp.http.authorization_redirect(url)?
+        } catch {
+            jsonrpc.Error { message, .. } => fail jsonrpc.RpcError.internal_error(message),
+            _ => fail jsonrpc.RpcError.internal_error("the authorization request failed"),
+        }
+    }
+
+    fn answer(request: mcp.InputRequest) -> str fails { jsonrpc.RpcError } {
+        match request.method {
+            "elicitation/create" => r#"{"action":"accept","content":{"confirmed":true}}"#,
+            "sampling/createMessage" => r#"{"role":"assistant","content":{"type":"text","text":"ok"},"model":"conformance"}"#,
+            "roots/list" => r#"{"roots":[{"uri":"file:///tmp","name":"tmp"}]}"#,
+            _ => fail jsonrpc.RpcError.method_not_found_name(request.method),
+        }
+    }
+}
+
+/// The callback URL webhook subscriptions name; the events-client-webhook scenario never POSTs.
+priv const EVENTS_WEBHOOK_URL: str = "https://conformance-test.local/mcp-events"
+
+/// A client declaring the events extension.
+priv fn events_client(url: str) -> mcp.http.Client {
+    let info: mcp.Implementation = mcp.Implementation { name: "blood-conformance-client", version: "0.1.0" }
+    mcp.http.Client.new(url, info).with_capabilities("{\"extensions\":{\"${mcp.ext.EVENTS}\":{}}}")
+}
+
+/// Subscribes to every event type the server lists, in the first mode each offers, and keeps
+/// the subscriptions running for the context's `durationMs`. Sends nothing without the
+/// extension.
+priv fn run_events(url: str, context: str) needs { std.sys.Stdio, http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, std.tasks.Tasks } fails { jsonrpc.Error, http.ClientError, std.json.Bad } {
+    let duration: i64 = std.json.Cursor.new(context).opt_i64("durationMs")? ?? 5_000
+    let until: u64 = std.sys.Clock.now() + (duration * 1_000_000).to_u64()
+    let c: mcp.http.Client = events_client(url)
+    let found: mcp.DiscoverResult = provide { mcp.ClientHandler.Refuse } { c.discover()? }
+    if !mcp.ext.offers_events(found.capabilities) { return }
+    let types: Vec<mcp.ext.EventDescriptor> = provide { mcp.ClientHandler.Refuse } { mcp.ext.list_events(mut c)? }
+    let relist: bool = mcp.ext.announces_event_changes(found.capabilities)
+    scope {
+        let listener = fork {
+            provide { mcp.ClientHandler.Refuse } { if relist { watch_event_types(url, until) } }
+        }
+        follow_all(url, types, 0, until)
+        listener.join_ok()
+    }
+}
+
+/// Runs [[follow]] for `types[i..]`, each on its own task.
+priv fn follow_all(url: str, types: Vec<mcp.ext.EventDescriptor>, i: u64, until: u64) needs { std.sys.Stdio, http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, std.tasks.Tasks } {
+    if i >= types.len() { return }
+    scope {
+        let task = fork {
+            provide { mcp.ClientHandler.Refuse } { follow(url, types[i], until) }
+        }
+        follow_all(url, types, i + 1, until)
+        task.join_ok()
+    }
+}
+
+/// Re-lists event types on each `notifications/events/list_changed` until `until`.
+priv fn watch_event_types(url: str, until: u64) needs { std.sys.Stdio, http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, mcp.ClientHandler, std.tasks.Tasks } {
+    let c: mcp.http.Client = events_client(url)
+    let changed: bool = false
+    let params: str = std.json.encode(mcp.ListenParams { notifications: mcp.SubscriptionFilter { events_list_changed: .Some(true) } })
+    while std.sys.Clock.now() < until {
+        let ran: Result<mcp.http.StreamEnd, jsonrpc.Error> = try {
+            .Ok(c.stream("subscriptions/listen", params, left_ms(until)) { n =>
+                if n.method == "notifications/events/list_changed" { changed = true }
+                if changed || std.sys.Clock.now() >= until { .None } else { .Some(left_ms(until)) }
+            }?)
+        } catch {
+            jsonrpc.Error { message, .. } => .Err(jsonrpc.Error { kind: .InvalidResponse, message }),
+            _ => .Err(jsonrpc.Error { kind: .InvalidResponse, message: "the listen stream failed" }),
+        }
+        if ran is .Err(e) {
+            std.sys.Stdio.eprintln("subscriptions/listen: ${e.message}")
+            pause(1_000, until)
+        }
+        if changed {
+            changed = false
+            let listed: Result<Vec<mcp.ext.EventDescriptor>, str> = try { .Ok(mcp.ext.list_events(mut c)?) } catch { _ => .Err("events/list failed") }
+            if listed is .Err(why) { std.sys.Stdio.eprintln(why) }
+        }
+    }
+}
+
+/// Runs one subscription to `t` until `until`: poll, push or webhook, as its descriptor offers.
+priv fn follow(url: str, t: mcp.ext.EventDescriptor, until: u64) needs { std.sys.Stdio, http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, mcp.ClientHandler, std.tasks.Tasks } {
+    let c: mcp.http.Client = events_client(url)
+    let mode: str = t.delivery.get_cloned(0) ?? "poll"
+    let ran: Result<(), str> = try {
+        match mode {
+            "push" => {
+                let s: mcp.ext.EventStreamer = mcp.ext.EventStreamer { name: t.name.clone() }
+                while std.sys.Clock.now() < until {
+                    let _ = s.stream(mut c) { _ => std.sys.Clock.now() < until }?
+                    pause(100, until)
+                }
+            },
+            "webhook" => {
+                let w: mcp.ext.WebhookSubscription = mcp.ext.WebhookSubscription { name: t.name.clone(), url: EVENTS_WEBHOOK_URL, secret: mcp.ext.new_webhook_secret(), ttl_ms: .Some(60_000) }
+                while std.sys.Clock.now() < until {
+                    let wait: u64 = w.subscribe(mut c)?
+                    if wait == 0 { break }
+                    pause(wait, until)
+                }
+                w.unsubscribe(mut c)?
+            },
+            _ => {
+                let p: mcp.ext.EventPoller = mcp.ext.EventPoller { name: t.name.clone() }
+                while std.sys.Clock.now() < until {
+                    let step: mcp.ext.PollStep = p.poll(mut c)?
+                    pause(step.wait_ms, until)
+                }
+            },
+        }
+        .Ok(())
+    } catch {
+        jsonrpc.Error { message, .. } => .Err(message),
+        _ => .Err("the HTTP request failed"),
+    }
+    if ran is .Err(why) { std.sys.Stdio.eprintln("${t.name}: $why") }
+}
+
+priv fn left_ms(until: u64) -> u64 needs { std.sys.Clock } {
+    let now: u64 = std.sys.Clock.now()
+    if now >= until { 1 } else { (until - now) / 1_000_000 + 1 }
+}
+
+/// Sleeps `ms`, or until `until` if that comes first.
+priv fn pause(ms: u64, until: u64) needs { std.sys.Clock } {
+    let left: u64 = left_ms(until)
+    std.time.sleep(std.time.millis((if ms < left { ms } else { left }).to_i64()))
+}
+
+/// Every skill the server lists, following the cursor.
+priv fn list_skills(mut c: mcp.http.Client) -> Vec<mcp.ext.SkillEntry> needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
+    let out: Vec<mcp.ext.SkillEntry> = []
+    let cursor: Option<str> = .None
+    for _ in 0u64..100 {
+        let params: str = if cursor is .Some(at) { "{\"cursor\":${std.json.encode(at)}}" } else { "{}" }
+        let page: mcp.ext.ListSkillsResult = c.request<mcp.ext.ListSkillsResult>("skills/list", params)?
+        for e in page.skills { out.push(e.clone()) }
+        if page.next_cursor is .None { break }
+        cursor = page.next_cursor
+    }
+    out
+}
+
+priv fn run(mut c: mcp.http.Client, scenario: str, context: str) needs { std.sys.Stdio, http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError, std.json.Bad } {
+    match scenario {
+        "sep-2640-client-no-prefetch" => {
+            let _ = list_skills(mut c)?
+        },
+        "sep-2640-client-verify-digest" | "sep-2640-client-verify-size" | "sep-2640-client-verify-frontmatter" => {
+            for entry in list_skills(mut c)? {
+                let main: mcp.ReadResourceResult = c.read_resource(entry.uri)?
+                let .Some(contents) = main.contents.get_cloned(0) else { continue }
+                if entry.verify(entry.uri, contents) is .Err(why) {
+                    std.sys.Stdio.eprintln("not loading ${entry.uri}: $why")
+                    continue
+                }
+                for uri in entry.files() {
+                    if uri == entry.uri { continue }
+                    let file: mcp.ReadResourceResult = c.read_resource(uri)?
+                    if file.contents.get_cloned(0) is .Some(f) && entry.verify(uri, f) is .Err(why) {
+                        std.sys.Stdio.eprintln("not using $uri: $why")
+                    }
+                }
+            }
+        },
+        "json-schema-ref-no-deref" => {
+            let _ = c.list_tools()?
+        },
+        "request-metadata" => {
+            let _ = c.discover()?
+            let _ = c.list_tools()?
+        },
+        "json-schema-2020-12-preservation" => {
+            let tools: mcp.ListToolsResult = c.list_tools()?
+            for t in tools.tools {
+                if t.name == "json_schema_2020_12_tool" {
+                    let _ = c.call_tool("json_schema_echo", "{\"schema\":${t.input_schema}}")?
+                }
+            }
+        },
+        "sep-2322-client-request-state" => {
+            let _ = c.list_tools()?
+            for name in ["test_mrtr_echo_state", "test_mrtr_unrelated", "test_mrtr_no_state", "test_mrtr_no_result_type"] {
+                let _ = c.call_tool(name, "{}")?
+            }
+        },
+        "http-standard-headers" => {
+            let tools: mcp.ListToolsResult = c.list_tools()?
+            if tools.tools.get_cloned(0) is .Some(t) { let _ = c.call_tool(t.name, "{}")? }
+            let resources: mcp.ListResourcesResult = c.list_resources()?
+            if resources.resources.get_cloned(0) is .Some(r) { let _ = c.read_resource(r.uri)? }
+            let prompts: mcp.ListPromptsResult = c.list_prompts()?
+            if prompts.prompts.get_cloned(0) is .Some(p) { let _ = c.get_prompt(p.name)? }
+        },
+        "http-custom-headers" => {
+            let _ = c.list_tools()?
+            let calls: std.json.Cursor = std.json.Cursor.new(context).field("toolCalls")?
+            loop {
+                let .Some(call) = calls.next_elem()? else { break }
+                let arguments: str = std.text.from_utf8_lossy(call.field("arguments")?.raw()?)
+                let _ = c.call_tool(call.field("name")?.as_str()?, arguments)?
+            }
+        },
+        "http-invalid-tool-headers" => {
+            let tools: mcp.ListToolsResult = c.list_tools()?
+            for t in tools.tools {
+                let _ = c.call_tool(t.name, r#"{"region":"us-west1"}"#)?
+            }
+        },
+        _ => if scenario.starts_with("auth/") {
+            let _ = c.list_tools()?
+            let _ = c.call_tool("test-tool", "{}")?
+        } else {
+            let tools: mcp.ListToolsResult = c.list_tools()?
+            if tools.tools.get_cloned(0) is .Some(t) { let _ = c.call_tool(t.name, r#"{"a":2,"b":3}"#)? }
+        },
+    }
+}

@@ -1,0 +1,68 @@
+namespace mcp.ext
+
+test "webhook signatures match the Standard Webhooks test vector" {
+    let secret: str = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"
+    let body: str = r#"{"test": 2432232314}"#
+    let signature: str = sign_webhook([secret.clone()], "msg_p5jXN8AQM9LWM0D4loKWxJek", 1614265330, body)
+    assert signature == "v1,g0hM9SsE+OTPJTGt/tmIKtSyZlE3uFJELVlNIOLJ1OE="
+    assert verify_webhook_signature([new_secret(), secret.clone()], "msg_p5jXN8AQM9LWM0D4loKWxJek", 1614265330, body, "v1,bogus $signature")
+    assert !verify_webhook_signature([secret.clone()], "msg_p5jXN8AQM9LWM0D4loKWxJek", 1614265331, body, signature)
+    assert webhook_secret_key("whsec_c2hvcnQ=").is_none()
+    assert webhook_secret_key("MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw").is_none()
+}
+
+priv fn new_secret() -> str {
+    "whsec_${std.enc.base64_str(std.Vec.filled(32, 7u8), .Standard)}"
+}
+
+test "a receiver verifies the signature and timestamp and drops repeated deliveries" {
+    provide { std.sys.Clock.Test } { receives() }
+}
+
+priv fn receives() needs { std.sys.Clock } {
+    let secret: str = new_secret()
+    let body: str = r#"{"type":"verification","challenge":"abc"}"#
+    let now: i64 = std.time.wall_ns() / 1_000_000_000
+    let headers: Vec<(str, str)> = [("Webhook-Id", "msg_1"), ("webhook-timestamp", "$now"), ("webhook-signature", sign_webhook([secret.clone()], "msg_1", now, body)), ("X-MCP-Subscription-Id", "sub_x")]
+    let r: WebhookReceiver = WebhookReceiver { secrets: [secret.clone()] }
+    let .Ok(first) = r.receive(headers, body) else { assert false; return }
+    assert first.kind == "verification" && first.answer == r#"{"challenge":"abc"}"# && first.subscription_id == "sub_x" && !first.duplicate
+    let .Ok(again) = r.receive(headers, body) else { assert false; return }
+    assert again.duplicate
+    assert r.receive(headers, r#"{"type":"verification","challenge":"abd"}"#).is_err()
+    let stale: i64 = now - 600
+    assert r.receive([("webhook-id", "msg_2"), ("webhook-timestamp", "$stale"), ("webhook-signature", sign_webhook([secret.clone()], "msg_2", stale, body))], body).is_err()
+}
+
+test "a webhook subscription ID depends on the key, not on how its arguments are written" {
+    let sub: Subscriber = Subscriber { name: "conformance.counter", id: "", principal: "alice", mode: "webhook", arguments: r#"{"b": [2, 3], "a": 1}"# }
+    assert webhook_subscription_id(sub, "https://example.com/hook") == "sub_Zk5sOC8WjvXLaPsVw0GNSM"
+    let reordered: Subscriber = Subscriber { arguments: r#"{"a":1,"b":[2,3]}"#, ..sub.clone() }
+    assert webhook_subscription_id(reordered, "https://example.com/hook") == "sub_Zk5sOC8WjvXLaPsVw0GNSM"
+    assert webhook_subscription_id(sub, "https://example.com/other") != "sub_Zk5sOC8WjvXLaPsVw0GNSM"
+    assert webhook_subscription_id(Subscriber { principal: "bob", ..sub.clone() }, "https://example.com/hook") != "sub_Zk5sOC8WjvXLaPsVw0GNSM"
+    assert lease_key("alice", "t", r#"{"x":1,"y":2}"#) == lease_key("alice", "t", r#"{ "y": 2, "x": 1 }"#)
+    assert lease_key("alice", "t", "{}") != lease_key("", "t", "{}")
+}
+
+test "a webhook TTL is the cap without a suggestion, and clamped to the floor and cap" {
+    assert grant_ttl_ms(.None, 600_000) == 600_000
+    assert grant_ttl_ms(.Some(1_000), 600_000) == WEBHOOK_TTL_FLOOR_MS
+    assert grant_ttl_ms(.Some(120_000), 600_000) == 120_000
+    assert grant_ttl_ms(.Some(9_000_000), 600_000) == 600_000
+}
+
+test "a buffer cursor past evicted events, or from another epoch, reads as truncated" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, EventStore.Memory(EventsOptions { buffer_events: 2 }) } {
+        let start: str = EventStore.buffer_head("t")
+        let fresh: BufferRead = EventStore.buffer_read("t", .Some(start.clone()), .None)
+        assert !fresh.truncated && fresh.entries.is_empty()
+        for i in 0u64..3 { emit_event("t", Event { event_id: "e$i" }) }
+        let late: BufferRead = EventStore.buffer_read("t", .Some(start.clone()), .None)
+        assert late.truncated && late.entries.len() == 2 && late.entries[0].event.event_id == "e1"
+        let caught_up: BufferRead = EventStore.buffer_read("t", .Some(late.entries[1].cursor.clone()), .None)
+        assert !caught_up.truncated && caught_up.entries.is_empty()
+        assert EventStore.buffer_read("t", .Some("eother.1"), .None).truncated
+        EventStore.close()
+    }
+}

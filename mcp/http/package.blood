@@ -1,0 +1,11 @@
+/// `mcp.http`: the MCP Streamable HTTP transport (2026-07-28) over Blood's `http` package.
+Package {
+    name: "mcp.http"
+    version: "0.3.0"
+    deps: [
+        Dep { name: "mcp", caps: [.Process, .Random, .Stdio] }
+        Dep { name: "jsonrpc", source: .Blood }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+    ]
+}

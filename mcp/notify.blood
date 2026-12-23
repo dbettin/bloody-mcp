@@ -1,0 +1,387 @@
+/// What a server sends besides answers: progress on a request, and change notifications on
+/// `subscriptions/listen` streams.
+namespace mcp
+
+/// `_meta` key naming the `subscriptions/listen` request a notification belongs to.
+pub const META_SUBSCRIPTION_ID: str = "io.modelcontextprotocol/subscriptionId"
+/// `_meta` key naming the least severe log level a request wants to hear.
+pub const META_LOG_LEVEL: str = "io.modelcontextprotocol/logLevel"
+
+/// What a tool call can send back while it runs, like `ctx` in the TypeScript SDK and
+/// `RequestContext` in rmcp. [[handle_with]] fills it in for each request; the transport sends
+/// its notifications ahead of the result, and its changes to every listen stream that asked for
+/// them.
+pub struct Context {
+    /// The request's `_meta.progressToken` as JSON text; empty when the client didn't ask.
+    priv progress_token: str = ""
+    /// The client's declared capabilities as JSON text.
+    priv client_capabilities: str = "{}"
+    /// The least severe level the client asked to hear, if it asked.
+    priv log_level: Option<LogLevel> = .None
+    priv sent: Vec<str> = []
+    priv changed: Vec<Change> = []
+    /// The retry's `inputResponses` as JSON text; empty on a first attempt.
+    priv inputs: str = ""
+    /// The retry's `requestState`.
+    priv state_in: Option<str> = .None
+    priv asked: Vec<(str, InputRequest)> = []
+    priv state_out: Option<str> = .None
+    priv auth: Option<AuthInfo> = .None
+    /// A whole result that replaces the handler's, such as an extension's task handle.
+    priv reply: Option<str> = .None
+    priv streamed: Option<u64> = .None
+    /// The request's JSON-RPC ID as JSON text.
+    priv request_id: str = "null"
+}
+
+/// A verified access token, for a request that came with one.
+@derive(Eq, Show)
+pub struct AuthInfo {
+    pub token: str
+    pub client_id: str = ""
+    pub scopes: Vec<str> = []
+    /// When the token expires, in seconds since 1970.
+    pub expires_at: i64
+    /// The resource the token was issued for, such as `https://api.example.com/mcp`.
+    pub resource: Option<str> = .None
+}
+
+/// A server-wide change that `subscriptions/listen` streams hear about.
+@derive(Eq, Show)
+pub enum Change {
+    ToolsListChanged
+    PromptsListChanged
+    ResourcesListChanged
+    /// The resource at this URI changed.
+    ResourceUpdated(str)
+    /// The events extension's list of event types changed.
+    EventsListChanged
+}
+
+pub fn Context.new() -> Context {
+    Context {}
+}
+
+/// A context for a request that came with the verified token `auth`.
+pub fn Context.with_auth(move c: Context, auth: AuthInfo) -> Context {
+    Context { auth: .Some(auth.clone()), ..c }
+}
+
+/// The request's verified access token, when the transport checked one.
+pub fn Context.auth_info(c: Context) -> Option<AuthInfo> {
+    c.auth.clone()
+}
+
+/// Reports how far the request has got. Sends `notifications/progress` when the client asked
+/// for progress, and does nothing otherwise. `progress` must grow with each call.
+pub fn Context.progress(mut c: Context, progress: f64, total: Option<f64>, message: Option<str>) {
+    if c.progress_token.is_empty() { return }
+    let params: str = std.json.encode(Progress { progress_token: c.progress_token.clone(), progress, total, message: message.clone() })
+    c.sent.push(notification_json("notifications/progress", params))
+}
+
+/// Whether the client declared `capability` (such as `"sampling"`) in its request.
+pub fn Context.client_has(c: Context, capability: str) -> bool {
+    try {
+        std.json.Cursor.new(c.client_capabilities).opt_field(capability)?.is_some()
+    } catch {
+        std.json.Bad { .. } => false,
+    }
+}
+
+/// Fails with Missing required client capability (`-32021`) unless the client declared
+/// `capability`.
+pub fn Context.require(c: Context, capability: str) fails { jsonrpc.RpcError } {
+    if !c.client_has(capability) { fail missing_client_capability(capability) }
+}
+
+/// Sends `notifications/message` with `data` (JSON text) when the client asked for logs at
+/// `level` or a less severe one. Logging is deprecated in 2026-07-28; prefer stderr.
+pub fn Context.log(mut c: Context, level: LogLevel, logger: Option<str>, data: str) {
+    let .Some(wanted) = c.log_level else { return }
+    if level.rank() < wanted.rank() { return }
+    let name: str = std.json.encode(level)
+    let source: str = if logger is .Some(l) { ",\"logger\":${std.json.encode(l)}" } else { "" }
+    c.sent.push(notification_json("notifications/message", "{\"level\":$name$source,\"data\":$data}"))
+}
+
+/// The client's answer to the input request `key`, as JSON text, when this is a retry that
+/// carries one.
+pub fn Context.input(c: Context, key: str) -> Option<str> {
+    if c.inputs.is_empty() { return .None }
+    try {
+        let .Some(v) = std.json.Cursor.new(c.inputs).opt_field(key)? else { return .None }
+        .Some(std.text.from_utf8_slice(v.raw()?)?)
+    } catch {
+        std.json.Bad { .. } => .None,
+        std.Malformed { .. } => .None,
+    }
+}
+
+/// The client's answer to `key` decoded as `T`, or `.None` when it's missing or doesn't decode.
+pub fn Context.input_as<T: std.Json>(c: Context, key: str) -> Option<T> {
+    let .Some(raw) = c.input(key) else { return .None }
+    (try std.json.decode<T>(raw)).ok()
+}
+
+/// The `requestState` the client echoed back on this retry.
+pub fn Context.state(c: Context) -> Option<str> {
+    c.state_in.clone()
+}
+
+/// Asks the client to fulfill `request` under `key` before retrying. The request goes out
+/// instead of whatever the handler returns. Returns `false`, asking nothing, when the client
+/// didn't declare the capability the request needs.
+pub fn Context.ask(mut c: Context, key: str, request: InputRequest) -> bool {
+    if !c.client_has(request.capability()) { return false }
+    c.asked.push((key.clone(), request.clone()))
+    true
+}
+
+/// Sends `state` back as `requestState` with the input requests, for the retry to echo. Sign it
+/// with a [[StateKey]] when it matters what it says.
+pub fn Context.keep_state(mut c: Context, state: str) {
+    c.state_out = .Some(state.clone())
+}
+
+/// Whether the handler asked the client for input.
+pub fn Context.needs_input(c: Context) -> bool {
+    !c.asked.is_empty() || c.state_out.is_some()
+}
+
+/// The `input_required` result for what the handler asked.
+pub fn Context.input_required(c: Context) -> str {
+    let out: str = "{\"resultType\":\"input_required\""
+    if !c.asked.is_empty() {
+        out.push(",\"inputRequests\":{")
+        let first: bool = true
+        for a in c.asked {
+            if !first { out.push(",") }
+            first = false
+            out.push(std.json.encode(a.0))
+            out.push(":")
+            out.push(std.json.encode(a.1))
+        }
+        out.push("}")
+    }
+    if c.state_out is .Some(s) {
+        out.push(",\"requestState\":")
+        out.push(std.json.encode(s))
+    }
+    out.push("}")
+    out
+}
+
+/// Tells listening clients that the tool list changed.
+pub fn Context.tools_changed(mut c: Context) {
+    c.changed.push(Change.ToolsListChanged)
+}
+
+/// Tells listening clients that the prompt list changed.
+pub fn Context.prompts_changed(mut c: Context) {
+    c.changed.push(Change.PromptsListChanged)
+}
+
+/// Tells listening clients that the resource list changed.
+pub fn Context.resources_changed(mut c: Context) {
+    c.changed.push(Change.ResourcesListChanged)
+}
+
+/// Tells clients listening for `uri` that the resource changed.
+pub fn Context.resource_updated(mut c: Context, uri: str) {
+    c.changed.push(Change.ResourceUpdated(uri.clone()))
+}
+
+/// Tells listening clients about `change`.
+pub fn Context.announce(mut c: Context, change: Change) {
+    c.changed.push(change.clone())
+}
+
+/// Answers the request with stream `id`, which the transport reads from its stream hook until
+/// the stream ends, instead of with the handler's result.
+pub fn Context.stream(mut c: Context, id: u64) {
+    c.streamed = .Some(id)
+}
+
+/// The request's JSON-RPC ID as JSON text, such as `1` or `"abc"`.
+pub fn Context.request_id(c: Context) -> str {
+    c.request_id.clone()
+}
+
+/// The stream the handler answered with, if it did.
+pub fn Context.streamed(c: Context) -> Option<u64> {
+    c.streamed
+}
+
+/// The notifications for the request itself, as JSON-RPC message text, oldest first.
+pub fn Context.notifications(c: Context) -> Vec<str> {
+    c.sent.clone()
+}
+
+/// The changes the request made, oldest first.
+pub fn Context.changes(c: Context) -> Vec<Change> {
+    c.changed.clone()
+}
+
+/// The client capabilities the request declared, as a JSON object.
+pub fn Context.client_capabilities(c: Context) -> str {
+    c.client_capabilities.clone()
+}
+
+/// Whether the request declared the extension `id` in its client capabilities.
+pub fn Context.declares_extension(c: Context, id: str) -> bool {
+    try {
+        let .Some(ext) = std.json.Cursor.new(c.client_capabilities).opt_field("extensions")? else { return false }
+        ext.opt_field(id)?.is_some()
+    } catch {
+        std.json.Bad { .. } => false,
+    }
+}
+
+/// Answers the request with `result`, a JSON object whose first member is `resultType`, instead
+/// of what the handler returns. For extensions whose results aren't core result types.
+pub fn Context.reply_with(mut c: Context, result: str) {
+    c.reply = .Some(result.clone())
+}
+
+/// The error for a request that needs the extension `id`, which the client didn't declare.
+pub fn missing_extension(id: str) -> jsonrpc.RpcError {
+    let key: str = std.json.encode(id)
+    jsonrpc.RpcError { code: ERR_MISSING_REQUIRED_CLIENT_CAPABILITY, message: "Missing required client capability: extension $id", data: .Some("{\"requiredCapabilities\":{\"extensions\":{$key:{}}}}") }
+}
+
+/// The error for a request that needs a client capability the client didn't declare.
+pub fn missing_client_capability(capability: str) -> jsonrpc.RpcError {
+    let key: str = std.json.encode(capability)
+    jsonrpc.RpcError { code: ERR_MISSING_REQUIRED_CLIENT_CAPABILITY, message: "Missing required client capability: $capability", data: .Some("{\"requiredCapabilities\":{$key:{}}}") }
+}
+
+/// A log severity, least severe first (RFC 5424).
+@derive(std.Json, Copy, Eq, Show)
+@std.Json(rename_all: "lowercase")
+pub enum LogLevel {
+    Debug
+    Info
+    Notice
+    Warning
+    Error
+    Critical
+    Alert
+    Emergency
+}
+
+priv fn LogLevel.rank(l: LogLevel) -> u8 {
+    match l {
+        .Debug => 0,
+        .Info => 1,
+        .Notice => 2,
+        .Warning => 3,
+        .Error => 4,
+        .Critical => 5,
+        .Alert => 6,
+        .Emergency => 7,
+    }
+}
+
+/// One open `subscriptions/listen` stream: the request that opened it, and the notifications
+/// the server agreed to send on it.
+@derive(Eq, Show)
+pub struct Subscription {
+    pub id: jsonrpc.Id
+    pub filter: SubscriptionFilter
+}
+
+/// Opens a subscription for the `subscriptions/listen` request `payload`, keeping only the
+/// notifications the server's capabilities offer: list changes where `listChanged` is set (for
+/// event types, in the events extension's settings), and resource updates where
+/// `resources.subscribe` is. Fails as [[handle]] would for a request it refuses.
+pub fn listen(payload: [u8]) -> Subscription needs { Handler } fails { jsonrpc.RpcError } {
+    let .Some(head) = peek_request(payload) else { fail jsonrpc.RpcError.invalid_request_msg("not a JSON-RPC request") }
+    let .Some(id) = head.id else { fail jsonrpc.RpcError.invalid_request_msg("subscriptions/listen must be a request") }
+    if head.method != "subscriptions/listen" { fail jsonrpc.RpcError.method_not_found_name(head.method) }
+    let params: str = try {
+        std.text.from_utf8_slice(std.json.Cursor.new(payload).field("params")?.raw()?)?
+    } catch {
+        std.json.Bad { .. } => "{}",
+        std.Malformed { .. } => "{}",
+    }
+    check_version(head.method, params)?
+    let asked: SubscriptionFilter = decode_params<ListenParams>(params)?.notifications
+    let caps: ServerCapabilities = Handler.info().capabilities
+    let tools: bool = caps.tools is .Some(t) && t.list_changed == .Some(true)
+    let prompts: bool = caps.prompts is .Some(p) && p.list_changed == .Some(true)
+    let resources: bool = caps.resources is .Some(r) && r.list_changed == .Some(true)
+    let updates: bool = caps.resources is .Some(r) && r.subscribe == .Some(true)
+    let events: bool = try {
+        let found: Option<std.json.Cursor> = std.json.Cursor.new(if caps.extensions.is_empty() { "{}" } else { caps.extensions }).opt_field("io.modelcontextprotocol/events")?
+        found is .Some(e) && e.opt_bool("listChanged")? == .Some(true)
+    } catch {
+        std.json.Bad { .. } => false,
+    }
+    Subscription {
+        id,
+        filter: SubscriptionFilter {
+            tools_list_changed: if tools && asked.tools_list_changed == .Some(true) { .Some(true) } else { .None },
+            prompts_list_changed: if prompts && asked.prompts_list_changed == .Some(true) { .Some(true) } else { .None },
+            resources_list_changed: if resources && asked.resources_list_changed == .Some(true) { .Some(true) } else { .None },
+            resource_subscriptions: if updates { asked.resource_subscriptions.clone() } else { [] },
+            events_list_changed: if events && asked.events_list_changed == .Some(true) { .Some(true) } else { .None },
+        },
+    }
+}
+
+/// `notifications/subscriptions/acknowledged`, the first message on the stream, naming the
+/// notifications the server agreed to send.
+pub fn Subscription.acknowledgement(s: Subscription) -> str {
+    let filter: str = std.json.encode(s.filter)
+    let meta: str = s.meta()
+    notification_json("notifications/subscriptions/acknowledged", "{$meta,\"notifications\":$filter}")
+}
+
+/// The notification for `change` on this stream, or `.None` when the client didn't ask for it.
+pub fn Subscription.notification(s: Subscription, change: Change) -> Option<str> {
+    let meta: str = s.meta()
+    let f: SubscriptionFilter = s.filter
+    match change {
+        .ToolsListChanged if f.tools_list_changed == .Some(true) => .Some(notification_json("notifications/tools/list_changed", "{$meta}")),
+        .PromptsListChanged if f.prompts_list_changed == .Some(true) => .Some(notification_json("notifications/prompts/list_changed", "{$meta}")),
+        .ResourcesListChanged if f.resources_list_changed == .Some(true) => .Some(notification_json("notifications/resources/list_changed", "{$meta}")),
+        .EventsListChanged if f.events_list_changed == .Some(true) => .Some(notification_json("notifications/events/list_changed", "{$meta}")),
+        .ResourceUpdated(uri) => {
+            for wanted in f.resource_subscriptions {
+                if wanted == uri {
+                    let text: str = std.json.encode(uri)
+                    return .Some(notification_json("notifications/resources/updated", "{$meta,\"uri\":$text}"))
+                }
+            }
+            .None
+        },
+        _ => .None,
+    }
+}
+
+/// Whether `payload` is a `notifications/cancelled` for this stream's request.
+pub fn Subscription.cancelled_by(s: Subscription, payload: [u8]) -> bool {
+    let cancelled: Option<jsonrpc.Id> = try {
+        let root: std.json.Cursor = std.json.Cursor.new(payload)
+        if root.field("method")?.as_str()? != "notifications/cancelled" { return false }
+        .Some(jsonrpc.parse_id_bytes(root.field("params")?.field("requestId")?.raw()?)?)
+    } catch {
+        std.json.Bad { .. } => .None,
+        jsonrpc.Error { .. } => .None,
+    }
+    cancelled == .Some(s.id.clone())
+}
+
+/// `"_meta":{…subscriptionId…}`, naming this stream.
+priv fn Subscription.meta(s: Subscription) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    jsonrpc.encode_id_into(s.id, mut out)
+    let id: str = out.to_str() ?? "null"
+    "\"_meta\":{\"$META_SUBSCRIPTION_ID\":$id}"
+}
+
+/// A JSON-RPC notification with `params`, a JSON object.
+priv fn notification_json(method: str, params: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"method\":\"$method\",\"params\":$params}"
+}

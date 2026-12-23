@@ -1,0 +1,77 @@
+/// An MCP client for a Streamable HTTP server.
+///
+///     blood run http_client.main -- URL                    # list the server's tools
+///     blood run http_client.main -- URL TOOL [ARGS_JSON]   # call a tool, printing its progress
+///     blood run http_client.main -- URL --listen [COUNT]   # print list-change notifications
+///
+/// Set `MCP_TOKEN` to send `Authorization: Bearer $MCP_TOKEN`.
+namespace http_client
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Dns, std.sys.Random, mcp.ClientHandler } {
+    let args: Vec<str> = std.os.args()
+    let .Some(url) = args.get_cloned(0) else {
+        std.sys.Stdio.eprintln("usage: http_client URL [TOOL [ARGS_JSON] | --listen [COUNT]]")
+        return 2
+    }
+    let what: str = args.get_cloned(1) ?? ""
+    let extra: str = args.get_cloned(2) ?? ""
+    let c: mcp.http.Client = mcp.http.Client.new(url, mcp.Implementation { name: "blood-http-client", version: "0.1.0" })
+    if std.sys.Env.var("MCP_TOKEN") is .Some(token) { c = c.with_header("Authorization", "Bearer $token") }
+    let ran: Result<(), str> = try {
+        provide { mcp.http.Plain } {
+            if what == "--listen" {
+                let count: u64 = if extra.is_empty() { 1 } else { std.num.parse_u64(extra)? }
+                listen(mut c, count)?
+            } else {
+                list_and_call(mut c, what, if extra.is_empty() { "{}" } else { extra.clone() })?
+            }
+        }
+        .Ok(())
+    } catch {
+        jsonrpc.Error { message, code, .. } => .Err(if code == 0 { message } else { "$message (code $code)" }),
+        std.Malformed { .. } => .Err("COUNT must be a number"),
+        std.Overflow { .. } => .Err("COUNT is too large"),
+        _ => .Err("the HTTP request failed"),
+    }
+    if ran is .Err(message) {
+        std.sys.Stdio.eprintln("http_client: $message")
+        return 1
+    }
+    0
+}
+
+priv fn say(line: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out("$line\n") ?? ()
+}
+
+/// Lists the tools, then calls `tool` with `arguments` when it is named, printing any progress.
+priv fn list_and_call(mut c: mcp.http.Client, tool: str, arguments: str) needs { std.sys.Stdio, http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
+    let found: mcp.DiscoverResult = c.discover()?
+    let server: mcp.Implementation = c.server_info() ?? mcp.Implementation { name: "?", version: "?" }
+    say("server: ${server.name} ${server.version} (protocol ${std.text.join(found.supported_versions, ", ")})")
+    for t in c.list_tools()?.tools {
+        say("tool: ${t.name}")
+    }
+    if tool.is_empty() { return }
+    let result: mcp.CallToolResult = c.call_tool_with(tool, arguments) { n =>
+        if mcp.Progress.of(n) is .Some(p) {
+            say("progress: ${std.text.show(p.progress)}/${std.text.show(p.total ?? 0.0)} ${p.message ?? ""}")
+        } else {
+            say("notification: ${n.method}")
+        }
+    }?
+    for block in result.content {
+        if block is .Text { text, .. } { say("result: $text") }
+    }
+}
+
+/// Prints the first `count` change notifications after the acknowledgement, then stops.
+priv fn listen(mut c: mcp.http.Client, count: u64) needs { std.sys.Stdio, http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
+    let filter: mcp.SubscriptionFilter = mcp.SubscriptionFilter { tools_list_changed: .Some(true), resources_list_changed: .Some(true) }
+    let seen: u64 = 0
+    c.listen(filter) { n =>
+        say("notification: ${n.method} ${n.params ?? ""}")
+        if n.method != "notifications/subscriptions/acknowledged" { seen += 1 }
+        seen < count
+    }?
+}

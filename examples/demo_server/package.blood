@@ -1,0 +1,9 @@
+Package {
+    name: "demo_server"
+    version: "0.1.0"
+    entry: "demo_server.main"
+    deps: [
+        Dep { name: "mcp" }
+        Dep { name: "mcp.http", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+    ]
+}

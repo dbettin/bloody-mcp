@@ -1,0 +1,142 @@
+# Clients
+
+There are two clients with the same methods:
+
+- `mcp.Client<T>` works over any `mcp.Transport`. `mcp.with_stdio_client` starts a server process and gives you a client for it.
+- `mcp.http.Client` talks to a Streamable HTTP endpoint.
+
+Every request carries the 2026-07-28 `_meta`: the protocol version, the client's capabilities and its `Implementation`. There is no connect step.
+
+## Calling a server
+
+```rust
+let info = mcp.Implementation { name: "my-client", version: "1.0.0" }
+provide { mcp.ClientHandler.Refuse } {
+    let summary: str = mcp.with_stdio_client(std.sys.command("/path/to/server"), info) { c =>
+        let found = c.discover()?
+        let tools = c.list_tools()?
+        let result = c.call_tool("add", r#"{"a":40,"b":2}"#)?
+        std.text.show(result.content)
+    }?
+}
+```
+
+`with_stdio_client` stops the server when the body returns, whether it succeeded or failed.
+
+| Method | Request |
+|---|---|
+| `discover()` | `server/discover` |
+| `list_tools(cursor)`, `call_tool(name, arguments)` | `tools/list`, `tools/call` |
+| `list_resources(cursor)`, `list_resource_templates(cursor)`, `read_resource(uri)` | `resources/*` |
+| `list_prompts(cursor)`, `get_prompt(name, arguments)` | `prompts/*` |
+| `request<R>(method, params)` | any method, decoding the result as `R` |
+
+A JSON-RPC error from the server fails with `jsonrpc.Error`, whose `code` and `message` are the server's. `c.server_info()` returns the server's `Implementation` once it has answered.
+
+## Over HTTP
+
+```rust
+let c = mcp.http.Client.new("http://127.0.0.1:8000/mcp", info)
+provide { mcp.http.Plain, mcp.ClientHandler.Refuse } {
+    let tools = c.list_tools()?
+}
+```
+
+`mcp.http.Plain` provides plain-HTTP connections and DNS. `Client.new` allows `http://` only for loopback hosts; for anything else use `https://` with `http.tls.Live` in place of `http.TlsNone`, or `Client.with_config` to allow plain HTTP on a private network.
+
+The HTTP client also:
+
+- sends `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` on every request;
+- copies tool arguments marked with `x-mcp-header` into `Mcp-Param-*` headers, using the schemas from the last `list_tools`, and drops tools whose `x-mcp-header` annotations are invalid;
+- sends a request again once when the server refuses the version but lists 2026-07-28.
+
+Send any other header, such as a token you already have, with `with_header`:
+
+```rust
+let c = mcp.http.Client.new(url, info).with_header("Authorization", "Bearer $token")
+```
+
+HTTP client methods need `std.sys.Random` besides the network services, for the OAuth flow below.
+
+## Authorization
+
+When a server requires authorization, give the client an `mcp.http.OAuth`. On a `401`, or a `403` asking for more scopes, the client:
+
+1. reads the server's protected resource metadata and checks that it names this server;
+2. reads the authorization server's metadata and checks its `issuer`;
+3. uses pre-registered credentials, a client ID metadata document, or registers itself;
+4. sends the user to sign in with PKCE, checking `state` and `iss` on the way back;
+5. exchanges the code for a token and retries the request once.
+
+When it already has a refresh token from the same authorization server, it tries that first and signs in only if the refresh fails. A `403` asking for scopes the token doesn't have always signs in again, since a refresh can't widen the scopes.
+
+Scopes come from the challenge, joined with those already granted, or else from the server's metadata. `offline_access` is added when the authorization server supports it. If the server moves to another authorization server, the client drops its old registration and token and starts again there.
+
+```rust
+let oauth = mcp.http.OAuth.new("http://localhost:8765/callback", "notes-app")
+let c = mcp.http.Client.new(url, info).with_oauth(oauth)
+```
+
+`with_client_metadata_url(url)` uses a client ID metadata document as the client ID where the authorization server supports one, and `with_credentials(issuer, id, secret)` uses credentials registered ahead of time at `issuer`. The client sends those credentials only to that authorization server and fails if the MCP server names another.
+
+The client refuses an authorization server that doesn't support PKCE with `S256`, or whose endpoints aren't HTTPS (plain `http://` is allowed only for `localhost`, `127.0.0.1` and `[::1]`). OAuth requests always use these rules, even when the MCP connection itself allows cleartext.
+
+Signing in is the app's job. Implement `authorize` in your `mcp.ClientHandler` layer: send the user to the URL, usually in a browser, wait for the redirect to `redirect_uri`, and return the full redirect URL. In this sketch, `wait_for_callback` stands for your own code.
+
+```rust
+priv layer Browser: mcp.ClientHandler {
+    fn answer(request: mcp.InputRequest) -> str fails { jsonrpc.RpcError } {
+        fail jsonrpc.RpcError.method_not_found_name(request.method)
+    }
+
+    fn authorize(url: str) -> str fails { jsonrpc.RpcError } {
+        // open `url` in a browser and wait for the redirect to the callback
+        wait_for_callback(url)
+    }
+}
+```
+
+The default `authorize` fails, so a client without one stops with the server's challenge. For an authorization server that approves without a user, such as a test server, `mcp.http.authorization_redirect(url)` follows the URL one step and returns the redirect.
+
+## Progress and notifications
+
+`call_tool_with` asks for progress and passes each notification the server streams before the result to a closure:
+
+```rust
+let result = c.call_tool_with("countdown", r#"{"n":5}"#) { n =>
+    if mcp.Progress.of(n) is .Some(p) { std.sys.Stdio.eprintln("${std.text.show(p.progress)} done") }
+}?
+```
+
+`listen` opens a `subscriptions/listen` stream and passes each notification to a closure until it returns `false`. The first is `notifications/subscriptions/acknowledged`, naming what the server agreed to send.
+
+```rust
+c.listen(mcp.SubscriptionFilter { tools_list_changed: .Some(true) }) { n =>
+    n.method != "notifications/tools/list_changed"
+}?
+```
+
+## Answering input requests
+
+A server can answer `tools/call`, `prompts/get` or `resources/read` with `input_required`, asking for elicitation, sampling or roots. The client answers through the `mcp.ClientHandler` service and retries with the answers and the server's `requestState`, up to `mcp.MAX_INPUT_ROUNDS` (10) times. Your code only sees the final result.
+
+Declare what the client can do, and implement it in a layer:
+
+```rust
+priv layer AskUser: mcp.ClientHandler {
+    fn answer(request: mcp.InputRequest) -> str fails { jsonrpc.RpcError } {
+        match request.method {
+            "elicitation/create" => r#"{"action":"accept","content":{"sure":true}}"#,
+            "roots/list" => r#"{"roots":[{"uri":"file:///home/me/notes","name":"notes"}]}"#,
+            _ => fail jsonrpc.RpcError.method_not_found_name(request.method),
+        }
+    }
+}
+
+let c = mcp.http.Client.new(url, info).with_capabilities(r#"{"elicitation":{},"roots":{}}"#)
+provide { mcp.http.Plain, AskUser } {
+    let result = c.call_tool("delete_all")?
+}
+```
+
+`request.params` holds the server's request as JSON text, such as the elicitation message and schema. `mcp.ClientHandler.Refuse` answers nothing, so a server that needs input fails the call.

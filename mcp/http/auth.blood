@@ -1,0 +1,174 @@
+/// Bearer-token authorization for the endpoint: OAuth 2.0 protected resource metadata
+/// (RFC 9728) and access-token checks (RFC 6750), as the MCP authorization spec requires.
+namespace mcp.http
+
+/// How the endpoint is protected. Set it as [[Options.auth]] and verify tokens in a [[Tokens]]
+/// layer.
+pub struct Auth {
+    /// The endpoint's canonical URL, such as `https://api.example.com/mcp`. Tokens must have
+    /// been issued for it.
+    pub resource: str
+    /// The authorization servers that issue tokens for it, by issuer URL.
+    pub authorization_servers: Vec<str>
+    /// Scopes clients may request, published in the metadata.
+    pub scopes_supported: Vec<str> = []
+    /// Scopes every token must carry.
+    pub required_scopes: Vec<str> = []
+    /// A human-readable name for the resource.
+    pub resource_name: Option<str> = .None
+}
+
+/// Why a token was refused.
+@derive(Eq, Show)
+pub struct TokenError {
+    pub message: str
+}
+
+/// Checks access tokens, usually by introspecting them at the authorization server or by
+/// verifying a signed JWT. The default refuses every token.
+pub shareable service Tokens default Tokens.None {
+    /// What `token` grants, or why it is refused.
+    fn verify(token: str) -> mcp.AuthInfo fails { TokenError }
+}
+
+/// Refuses every token.
+pub layer Tokens.None: Tokens {
+    fn verify(_token: str) -> mcp.AuthInfo fails { TokenError } {
+        fail TokenError { message: "no token verifier is configured" }
+    }
+}
+
+/// The path the endpoint serves its protected resource metadata at:
+/// `/.well-known/oauth-protected-resource` followed by the path of [[Auth.resource]].
+pub fn metadata_path(auth: Auth) -> str {
+    let path: str = url_parts(auth.resource).1
+    if path == "/" { "/.well-known/oauth-protected-resource" } else { "/.well-known/oauth-protected-resource$path" }
+}
+
+/// The full URL of the protected resource metadata, for `WWW-Authenticate`.
+pub fn metadata_url(auth: Auth) -> str {
+    "${url_parts(auth.resource).0}${metadata_path(auth)}"
+}
+
+@derive(std.Json)
+priv struct ResourceMetadata {
+    resource: str
+    authorization_servers: Vec<str>
+    @std.Json(omit_empty: true)
+    scopes_supported: Vec<str> = []
+    @std.Json(omit_empty: true)
+    resource_name: Option<str> = .None
+    bearer_methods_supported: Vec<str> = ["header"]
+}
+
+/// The protected resource metadata document as JSON text.
+pub fn resource_metadata(auth: Auth) -> str {
+    std.json.encode(ResourceMetadata {
+        resource: auth.resource.clone(),
+        authorization_servers: auth.authorization_servers.clone(),
+        scopes_supported: auth.scopes_supported.clone(),
+        resource_name: auth.resource_name.clone(),
+    })
+}
+
+/// Checks the `Authorization` header of a request. Returns the verified token, or the `401` or
+/// `403` reply with a `WWW-Authenticate` challenge that points the client at the metadata.
+pub fn authorize(authorization: Option<str>, auth: Auth) -> Result<mcp.AuthInfo, Reply> needs { Tokens, std.sys.Clock } {
+    let .Some(header) = authorization else { return .Err(challenge(401, "invalid_token", "Missing Authorization header", auth)) }
+    let h: str = header.trim().clone()
+    let lower: str = std.text.ascii_lower_str(h)
+    if h.len() < 8 || !bytes_at(lower, 0, "bearer ") || h[7..].trim().is_empty() {
+        return .Err(challenge(401, "invalid_token", "Invalid Authorization header format, expected 'Bearer TOKEN'", auth))
+    }
+    let token: str = h[7..].trim().clone()
+    let info: mcp.AuthInfo = try {
+        Tokens.verify(token)?
+    } catch {
+        TokenError { message } => return .Err(challenge(401, "invalid_token", message, auth)),
+    }
+    if !(info.resource is .Some(r) && same_resource(r, auth.resource)) {
+        return .Err(challenge(401, "invalid_token", "Token was not issued for this resource", auth))
+    }
+    if info.expires_at <= std.time.wall_ns() / 1_000_000_000 {
+        return .Err(challenge(401, "invalid_token", "Token has expired", auth))
+    }
+    for s in auth.required_scopes {
+        if !info.scopes.contains(s) { return .Err(challenge(403, "insufficient_scope", "Insufficient scope", auth)) }
+    }
+    .Ok(info)
+}
+
+priv fn challenge(status: u16, error: str, description: str, auth: Auth) -> Reply {
+    let value: str = "Bearer error=\"${quoted(error)}\", error_description=\"${quoted(description)}\""
+    if !auth.required_scopes.is_empty() {
+        let scopes: str = ""
+        for s in auth.required_scopes {
+            if !scopes.is_empty() { scopes.push(" ") }
+            scopes.push(s)
+        }
+        value.push(", scope=\"${quoted(scopes)}\"")
+    }
+    value.push(", resource_metadata=\"${quoted(metadata_url(auth))}\"")
+    let body: str = "{\"error\":${std.json.encode(error)},\"error_description\":${std.json.encode(description)}}"
+    Reply { status, body, headers: [("WWW-Authenticate", value)] }
+}
+
+/// `value` safe inside a quoted header parameter.
+priv fn quoted(value: str) -> str {
+    let out: str = ""
+    for i in 0..value.len() {
+        let b: u8 = value.byte(i)
+        if b == '"' || b == '\\' {
+            out.push("\\")
+            out.push_byte(b)
+        } else if b < 0x20 || b > 0x7e {
+            out.push(" ")
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out
+}
+
+/// Whether two resource URLs name the same resource, ignoring the case of the scheme and host,
+/// a fragment and a trailing slash.
+priv fn same_resource(a: str, b: str) -> bool {
+    comparable(a) == comparable(b)
+}
+
+priv fn comparable(url: str) -> str {
+    let s: str = url[0..index_of(url, '#') ?? url.len()].clone()
+    if s.ends_with("/") { s = s[0..s.len() - 1].clone() }
+    let (origin, _): (str, str) = url_parts(s)
+    "${std.text.ascii_lower_str(origin)}${s[origin.len()..]}"
+}
+
+fn index_of(s: str, b: u8) -> Option<u64> {
+    for i in 0..s.len() {
+        if s.byte(i) == b { return .Some(i) }
+    }
+    .None
+}
+
+/// The origin (`https://host:port`) and path (at least `/`, without a trailing slash, query or
+/// fragment) of `url`.
+fn url_parts(url: str) -> (str, str) {
+    let colon: u64 = index_of(url, ':') ?? url.len()
+    let after: u64 = if bytes_at(url, colon, "://") { colon + 3 } else { 0 }
+    let rest: str = url[after..]
+    let end: u64 = rest.len()
+    for i in 0..rest.len() {
+        let b: u8 = rest.byte(i)
+        if b == '?' || b == '#' {
+            end = i
+            break
+        }
+    }
+    let rest2: str = rest[0..end]
+    let (host, path): (str, str) = match index_of(rest2, '/') {
+        .Some(i) => (rest2[0..i].clone(), rest2[i..].clone()),
+        .None => (rest2.clone(), "/"),
+    }
+    let trimmed: str = if path.len() > 1 && path.ends_with("/") { path[0..path.len() - 1].clone() } else { path.clone() }
+    ("${url[0..after]}$host", trimmed)
+}

@@ -1,0 +1,155 @@
+/// Authorization extensions: grants without a user (client credentials, workload identity,
+/// enterprise-managed authorization) and DPoP-bound tokens. They are MCP extensions, not part
+/// of the core specification, and this SDK's support for them is unofficial.
+namespace mcp.http
+
+/// How the client asks for a token.
+priv enum Grant {
+    AuthorizationCode,
+    ClientCredentials,
+    JwtBearer(str),
+    Enterprise(IdpExchange),
+}
+
+/// What the client needs to trade the user's identity provider token for an identity
+/// assertion grant (ID-JAG) at the identity provider.
+@derive(Eq, Show)
+pub struct IdpExchange {
+    /// The identity provider's token endpoint.
+    pub token_endpoint: str
+    /// The client's ID at the identity provider.
+    pub client_id: str
+    /// The client's secret at the identity provider, when it has one.
+    pub client_secret: Option<str> = .None
+    /// The user's ID token from the identity provider.
+    pub id_token: str
+}
+
+/// A client that authenticates as itself with the client credentials grant (SEP-1046), using
+/// `client_id` and `client_secret` with HTTP Basic. Extension.
+pub fn OAuth.client_credentials(client_id: str, client_secret: str) -> OAuth {
+    OAuth {
+        redirect_uri: "",
+        client_name: "",
+        grant: .ClientCredentials,
+        preset: .Some(Registration { client_id: client_id.clone(), client_secret: .Some(client_secret.clone()), method: "client_secret_basic" }),
+    }
+}
+
+/// A client that authenticates as itself with the client credentials grant, signing a client
+/// assertion with `key` (`private_key_jwt`, RFC 7523). Extension.
+pub fn OAuth.client_credentials_jwt(client_id: str, key: SigningKey) -> OAuth {
+    OAuth {
+        redirect_uri: "",
+        client_name: "",
+        grant: .ClientCredentials,
+        signing_key: .Some(key.clone()),
+        preset: .Some(Registration { client_id: client_id.clone(), method: "private_key_jwt" }),
+    }
+}
+
+/// A workload that trades `assertion`, a JWT from its platform, for a token with the JWT
+/// bearer grant (RFC 7523, SEP-1933 workload identity federation). Extension.
+pub fn OAuth.jwt_bearer(client_id: str, assertion: str) -> OAuth {
+    OAuth {
+        redirect_uri: "",
+        client_name: "",
+        grant: .JwtBearer(assertion.clone()),
+        preset: .Some(Registration { client_id: client_id.clone() }),
+    }
+}
+
+/// A client that gets tokens through the user's enterprise identity provider (SEP-990): it
+/// trades the user's ID token for an ID-JAG at the provider, then the ID-JAG for an access
+/// token at the MCP server's authorization server, authenticating there with `client_id` and
+/// `client_secret`. Extension.
+pub fn OAuth.enterprise(client_id: str, client_secret: str, idp: IdpExchange) -> OAuth {
+    OAuth {
+        redirect_uri: "",
+        client_name: "",
+        grant: .Enterprise(idp.clone()),
+        preset: .Some(Registration { client_id: client_id.clone(), client_secret: .Some(client_secret.clone()), method: "client_secret_basic" }),
+    }
+}
+
+/// Sends the client's credentials only to the authorization server `issuer`. Without it, the
+/// grants above use whichever server the MCP server names.
+pub fn OAuth.with_issuer(move o: OAuth, issuer: str) -> OAuth {
+    OAuth { preset_issuer: .Some(issuer.clone()), ..o }
+}
+
+/// Binds tokens to `key` with DPoP (RFC 9449, SEP-1932) wherever the authorization server
+/// takes ES256 proofs, and signs a fresh proof for every request. Extension.
+pub fn OAuth.with_dpop(move o: OAuth, key: SigningKey) -> OAuth {
+    OAuth { dpop: .Some(key.clone()), ..o }
+}
+
+/// The token request fields for the client's grant, after trading the ID token for an ID-JAG
+/// when the grant is enterprise-managed.
+fn OAuth.grant_fields(o: OAuth, doc: ServerDoc, resource: str, scope: str) -> str needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } fails { jsonrpc.Error, http.ClientError } {
+    let fields: str = ""
+    match o.grant {
+        .ClientCredentials => form_field(mut fields, "grant_type", "client_credentials"),
+        .JwtBearer(assertion) => {
+            form_field(mut fields, "grant_type", JWT_BEARER)
+            form_field(mut fields, "assertion", assertion)
+        },
+        .Enterprise(idp) => {
+            form_field(mut fields, "grant_type", JWT_BEARER)
+            form_field(mut fields, "assertion", id_jag(idp, doc.issuer, resource, scope)?)
+        },
+        .AuthorizationCode => (),
+    }
+    form_field(mut fields, "resource", resource)
+    if !scope.is_empty() { form_field(mut fields, "scope", scope) }
+    fields
+}
+
+priv const JWT_BEARER: str = "urn:ietf:params:oauth:grant-type:jwt-bearer"
+
+/// Trades the user's ID token for an ID-JAG naming the authorization server `audience` and the
+/// MCP server `resource` (RFC 8693 token exchange).
+priv fn id_jag(idp: IdpExchange, audience: str, resource: str, scope: str) -> str needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } fails { jsonrpc.Error, http.ClientError } {
+    if !idp.token_endpoint.starts_with("https://") && !is_loopback_url(idp.token_endpoint) {
+        fail failed("the identity provider's token endpoint `${idp.token_endpoint}` isn't HTTPS")
+    }
+    let body: str = ""
+    form_field(mut body, "grant_type", "urn:ietf:params:oauth:grant-type:token-exchange")
+    form_field(mut body, "requested_token_type", "urn:ietf:params:oauth:token-type:id-jag")
+    form_field(mut body, "subject_token", idp.id_token)
+    form_field(mut body, "subject_token_type", "urn:ietf:params:oauth:token-type:id_token")
+    form_field(mut body, "audience", audience)
+    form_field(mut body, "resource", resource)
+    if !scope.is_empty() { form_field(mut body, "scope", scope) }
+    form_field(mut body, "client_id", idp.client_id)
+    if idp.client_secret is .Some(secret) { form_field(mut body, "client_secret", secret) }
+    let req: http.ClientRequest = with(http.ClientRequest.post(idp.token_endpoint).with_text_body(body), "Content-Type", "application/x-www-form-urlencoded")?
+    let reply: Fetched = fetch(idp.token_endpoint, with(req, "Accept", "application/json")?)?
+    if reply.status < 200 || reply.status >= 300 { fail failed("the identity provider answered HTTP ${reply.status}: ${reply.body}") }
+    let t: TokenReply = try {
+        std.json.decode<TokenReply>(reply.body)?
+    } catch {
+        _ => fail failed("the identity provider's answer has no access_token"),
+    }
+    t.access_token.clone()
+}
+
+/// The headers that present the access token on a `method` request to `url`: `Authorization`,
+/// and a `DPoP` proof when the token is DPoP-bound.
+fn OAuth.credentials(o: OAuth, method: str, url: str) -> Vec<(str, str)> needs { std.sys.Clock, std.sys.Random } fails { jsonrpc.Error } {
+    let .Some(token) = o.access_token else { return [] }
+    if o.token_type.eq_ignore_ascii_case("DPoP") && o.dpop is .Some(k) {
+        return [("Authorization", "DPoP $token"), ("DPoP", dpop_proof(k, method, url, .Some(token.clone()), o.dpop_resource_nonce)?)]
+    }
+    [("Authorization", "Bearer $token")]
+}
+
+/// Takes the nonce from a `use_dpop_nonce` challenge, returning whether the request should be
+/// sent again with it.
+fn OAuth.take_resource_nonce(mut o: OAuth, challenge: Option<str>, nonce: Option<str>) -> bool {
+    let .Some(n) = nonce else { return false }
+    if o.dpop.is_none() || challenge_param(challenge ?? "", "error") != .Some("use_dpop_nonce") { return false }
+    if o.dpop_resource_nonce == .Some(n.clone()) { return false }
+    o.dpop_resource_nonce = .Some(n.clone())
+    true
+}

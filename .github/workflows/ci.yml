@@ -1,0 +1,84 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BLOOD_VERSION: 0.0.19
+  CONFORMANCE_VERSION: 0.2.0
+  SPEC_VERSION: 2026-07-28
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Clang 19
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang-19 lld-19
+          sudo ln -sf /usr/bin/clang-19 /usr/local/bin/clang
+          sudo ln -sf /usr/bin/clang++-19 /usr/local/bin/clang++
+          sudo ln -sf /usr/bin/ld.lld-19 /usr/local/bin/ld.lld
+
+      - name: Install Blood
+        run: |
+          curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v${BLOOD_VERSION}/tools/install/install.sh" -o install.sh
+          sh install.sh --version "$BLOOD_VERSION"
+          rm install.sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Fetch packages
+        run: blood pkg fetch
+
+      - name: Check
+        run: blood check
+
+      - name: Lint
+        run: blood lint mcp mcp.http conformance_client conformance_server demo_server http_client stdio_client
+
+      - name: Test
+        run: blood test
+
+      - name: Build the conformance server and client
+        run: |
+          mkdir -p bin
+          blood build conformance_server.main -o bin/conformance-server
+          blood build conformance_client.main -o bin/conformance-client
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Server conformance
+        run: |
+          bin/conformance-server --http 8765 > server.log 2>&1 &
+          for i in $(seq 1 50); do curl -s -o /dev/null http://127.0.0.1:8765/mcp && break; sleep 0.2; done
+          npx -y "@modelcontextprotocol/conformance@${CONFORMANCE_VERSION}" server \
+            --url http://localhost:8765/mcp --requirements "$SPEC_VERSION" -o conformance-results/server
+
+      - name: Client conformance
+        run: |
+          npx -y "@modelcontextprotocol/conformance@${CONFORMANCE_VERSION}" client \
+            --command "$PWD/bin/conformance-client" --requirements "$SPEC_VERSION" -o conformance-results/client
+
+      - name: Upload conformance results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: conformance-results
+          path: |
+            conformance-results
+            server.log
+          if-no-files-found: ignore

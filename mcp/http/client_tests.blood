@@ -1,0 +1,124 @@
+namespace mcp.http
+
+priv fn header_list(message: str) -> str {
+    let out: str = ""
+    for h in request_headers(message) { out.push("${h.0}: ${h.1}\n") }
+    out
+}
+
+test "request headers mirror the method, version and name" {
+    let caller: mcp.Caller = mcp.Caller.new(mcp.Implementation { name: "t", version: "1" })
+    let call: mcp.Outgoing = caller.start("tools/call", r#"{"name":"add","arguments":{}}"#)?
+    assert header_list(call.message) == "Accept: application/json, text/event-stream\nMCP-Protocol-Version: 2026-07-28\nMcp-Method: tools/call\nMcp-Name: add\n"
+    let read: mcp.Outgoing = caller.start("resources/read", r#"{"uri":"file:///a b.txt"}"#)?
+    assert header_list(read.message).ends_with("Mcp-Method: resources/read\nMcp-Name: file:///a b.txt\n")
+    let list: mcp.Outgoing = caller.start("tools/list", "{}")?
+    assert !header_list(list.message).contains("Mcp-Name")
+}
+
+test "header values outside plain ASCII use the base64 sentinel, as in the spec's table" {
+    assert encode_header_value("us-west1") == "us-west1"
+    assert encode_header_value("Hello, 世界") == "=?base64?SGVsbG8sIOS4lueVjA==?="
+    assert encode_header_value(" padded ") == "=?base64?IHBhZGRlZCA=?="
+    assert encode_header_value("line1\nline2") == "=?base64?bGluZTEKbGluZTI=?="
+    assert encode_header_value("=?base64?literal?=") == "=?base64?PT9iYXNlNjQ/bGl0ZXJhbD89?="
+    for v in ["grüßen", " x", "a\tb", "=?base64?literal?="] {
+        assert decode_header_value(encode_header_value(v)) == .Some(v.clone())
+    }
+}
+
+test "a progress request carries its id as the progress token" {
+    let caller: mcp.Caller = mcp.Caller.new(mcp.Implementation { name: "t", version: "1" })
+    let _ = caller.start("tools/list", "{}")?
+    let out: mcp.Outgoing = caller.start("tools/call", r#"{"name":"slow"}"#, true)?
+    assert out.id == 2 && out.message.contains(r#""progressToken":2}"#)
+}
+
+test "an event stream yields each message, even split mid-event" {
+    let r: Reader = Reader.new("text/event-stream; charset=utf-8")
+    let first: Vec<str> = r.feed(b": keep-alive\n\nevent: message\ndata: {\"a\":")?
+    assert first.len() == 0
+    let rest: Vec<str> = r.feed(b"1}\n\ndata: {\"b\":2}\r\n\r\nevent: other\ndata: {\"c\":3}\n\n")?
+    assert rest == [r#"{"a":1}"#, r#"{"b":2}"#]
+    assert r.finish().len() == 0
+}
+
+test "a JSON body is one message once it ends, and an empty one is none" {
+    let r: Reader = Reader.new("application/json")
+    assert r.feed(b"{\"jsonrpc\":")?.len() == 0
+    assert r.feed(b"\"2.0\"}")?.len() == 0
+    assert r.finish() == [r#"{"jsonrpc":"2.0"}"#]
+    let empty: Reader = Reader.new("")
+    assert empty.finish().len() == 0
+}
+
+test "a JSON body over MAX_JSON_BODY is refused" {
+    let mib: std.bytes.Bytes = std.bytes.Bytes.new()
+    mib.push_byte(' ')
+    while mib.len() < (1 << 20) { mib.push_bytes(mib.clone().view_of()) }
+    let r: Reader = Reader.new("application/json")
+    for _ in 0..(MAX_JSON_BODY >> 20) { assert r.feed(mib.view_of())?.len() == 0 }
+    let over: Result<Vec<str>, jsonrpc.ErrorKind> = try { .Ok(r.feed(b" ")?) } catch { jsonrpc.Error { kind, .. } => .Err(kind) }
+    assert over == .Err(.PayloadTooLarge)
+}
+
+test "the caller reports notifications and the matching result" {
+    let caller: mcp.Caller = mcp.Caller.new(mcp.Implementation { name: "t", version: "1" })
+    let out: mcp.Outgoing = caller.start("tools/call", r#"{"name":"slow"}"#, true)?
+    let note: mcp.Received<mcp.CallToolResult> = caller.receive<mcp.CallToolResult>(out, r#"{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":1,"progress":2,"total":4,"message":"half"}}"#)?
+    let .Notification(n) = note else { fail jsonrpc.Error { kind: .InvalidResponse, message: "expected a notification" } }
+    assert mcp.Progress.of(n) == .Some(mcp.Progress { progress_token: "1", progress: 2.0, total: .Some(4.0), message: .Some("half") })
+    assert caller.receive<mcp.CallToolResult>(out, r#"{"jsonrpc":"2.0","id":9,"result":{}}"#)? is .Other
+    let done: mcp.Received<mcp.CallToolResult> = caller.receive<mcp.CallToolResult>(out, r#"{"jsonrpc":"2.0","id":1,"result":{"resultType":"complete","content":[{"type":"text","text":"ok"}]}}"#)?
+    let .Result(r) = done else { fail jsonrpc.Error { kind: .InvalidResponse, message: "expected the result" } }
+    assert r.content == [mcp.Content.text("ok")]
+}
+
+test "x-mcp-header annotations that clients must reject, from the conformance suite" {
+    let bad: Vec<str> = [
+        r#"{"type":"object","properties":{"v":{"type":"string","x-mcp-header":""}}}"#,
+        r#"{"type":"object","properties":{"v":{"type":"object","x-mcp-header":"Data"}}}"#,
+        r#"{"type":"object","properties":{"v":{"type":"array","items":{"type":"string"},"x-mcp-header":"Items"}}}"#,
+        r#"{"type":"object","properties":{"v":{"type":"null","x-mcp-header":"Nil"}}}"#,
+        r#"{"type":"object","properties":{"v":{"type":"number","x-mcp-header":"Score"}}}"#,
+        r#"{"type":"object","properties":{"a":{"type":"string","x-mcp-header":"Region"},"b":{"type":"string","x-mcp-header":"Region"}}}"#,
+        r#"{"type":"object","properties":{"a":{"type":"string","x-mcp-header":"MyField"},"b":{"type":"string","x-mcp-header":"myfield"}}}"#,
+        r#"{"type":"object","properties":{"v":{"type":"string","x-mcp-header":"My Region"}}}"#,
+        r#"{"type":"object","properties":{"v":{"type":"string","x-mcp-header":"Region:Primary"}}}"#,
+        r#"{"type":"object","properties":{"v":{"type":"string","x-mcp-header":"Région"}}}"#,
+        r#"{"type":"object","properties":{"v":{"type":"string","x-mcp-header":"Reg\u0001ion"}}}"#,
+        r#"{"type":"object","properties":{"v":{"type":"array","items":{"type":"string","x-mcp-header":"Item"}}}}"#,
+        r#"{"type":"object","anyOf":[{"properties":{"v":{"type":"string","x-mcp-header":"V"}}}]}"#,
+    ]
+    for schema in bad {
+        assert param_headers(schema).is_err()
+    }
+    let good: Result<Vec<ParamHeader>, str> = param_headers(r#"{"type":"object","properties":{"o":{"type":"object","properties":{"region":{"type":"string","x-mcp-header":"Region"}}},"n":{"type":"integer","x-mcp-header":"Priority"}}}"#)
+    assert good == .Ok([ParamHeader { path: ["o", "region"], header: "Mcp-Param-Region" }, ParamHeader { path: ["n"], header: "Mcp-Param-Priority", kind: "integer" }])
+}
+
+test "argument values become header text, and null or absent ones none" {
+    let args: str = r#"{"region":"us-west1","priority":42,"verbose":false,"nothing":null,"o":{"deep":"x"}}"#
+    assert param_value(args, ["region"]) == .Some("us-west1")
+    assert param_value(args, ["priority"]) == .Some("42")
+    assert param_value(args, ["verbose"]) == .Some("false")
+    assert param_value(args, ["nothing"]) == .None
+    assert param_value(args, ["missing"]) == .None
+    assert param_value(args, ["o", "deep"]) == .Some("x")
+    assert encode_header_value(" padded ") == "=?base64?IHBhZGRlZCA=?="
+    assert encode_header_value("us west 1") == "us west 1"
+}
+
+test "challenge parameters are read quoted or bare, in any case, and not from inside another value" {
+    let h: str = r#"Bearer realm="mcp", error="insufficient_scope", scope="a:read b:write", resource_metadata="https://x.example/.well-known/oauth-protected-resource/mcp""#
+    assert challenge_param(h, "scope") == .Some("a:read b:write")
+    assert challenge_param(h, "Resource_Metadata") == .Some("https://x.example/.well-known/oauth-protected-resource/mcp")
+    assert challenge_param(h, "error") == .Some("insufficient_scope")
+    assert challenge_param(r#"Bearer error=invalid_token, error_description="say \"hi\"""#, "error") == .Some("invalid_token")
+    assert challenge_param(r#"Bearer error_description="say \"hi\"""#, "error_description") == .Some(r#"say "hi""#)
+    assert challenge_param(r#"Bearer xscope="no""#, "scope") == .None
+    assert challenge_param("Bearer", "scope") == .None
+    assert challenge_param(r#"Bearer error_description="Jeton expiré \"vieux\" — réessayez", scope="lecture""#, "error_description") == .Some(r#"Jeton expiré "vieux" — réessayez"#)
+    assert challenge_param(r#"Bearer error_description="Jeton expiré", scope="lecture""#, "scope") == .Some("lecture")
+    assert challenge_param("Bearer é", "scope") == .None
+}

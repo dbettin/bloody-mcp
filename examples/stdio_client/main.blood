@@ -1,0 +1,57 @@
+/// An MCP client that starts a stdio server, lists what it offers, and calls a tool.
+///
+///     blood run stdio_client.main -- /tmp/stdio-server [TOOL] [ARGUMENTS_JSON]
+///
+/// With only the server path it prints the server's tools. With a tool name it also calls the
+/// tool with the JSON arguments (default `{}`) and prints the result.
+namespace stdio_client
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Process, mcp.ClientHandler } {
+    let args: Vec<str> = std.os.args()
+    let .Some(server) = args.get_cloned(0) else {
+        std.sys.Stdio.eprintln("usage: stdio_client SERVER [TOOL] [ARGUMENTS_JSON]")
+        return 2
+    }
+    let tool: str = args.get_cloned(1) ?? ""
+    let arguments: str = args.get_cloned(2) ?? "{}"
+    let cmd: std.sys.Command = std.sys.command(server)
+    let info: mcp.Implementation = mcp.Implementation { name: "blood-stdio-client", version: "0.1.0" }
+    let report: Result<str, str> = try {
+        .Ok(mcp.with_stdio_client(cmd, info) { c => run(mut c, tool, arguments)? }?)
+    } catch {
+        jsonrpc.Error { message, code, .. } => .Err("$message (code $code)"),
+        std.sys.IoError { kind, path } => .Err(std.text.show(std.sys.IoError { kind, path })),
+    }
+    match report {
+        .Ok(text) => {
+            std.sys.Stdio.write_out(text) ?? ()
+            0
+        },
+        .Err(message) => {
+            std.sys.Stdio.eprintln("stdio_client: $message")
+            1
+        },
+    }
+}
+
+/// Lists the server's tools, then calls `tool` with `arguments` when it is named.
+priv fn run(mut c: mcp.Client<mcp.ChildProcess>, tool: str, arguments: str) -> str needs { mcp.ClientHandler } fails { jsonrpc.Error, std.sys.IoError } {
+    let found: mcp.DiscoverResult = c.discover()?
+    let server: mcp.Implementation = c.server_info() ?? mcp.Implementation { name: "?", version: "?" }
+    let out: str = "server: ${server.name} ${server.version} (protocol ${std.text.join(found.supported_versions, ", ")})\n"
+    for t in c.list_tools()?.tools {
+        out.push("tool: ${t.name}: ${t.description ?? ""}\n")
+    }
+    if tool.is_empty() { return out }
+    let result: mcp.CallToolResult = c.call_tool(tool, arguments)?
+    let failed: bool = result.is_error ?? false
+    for block in result.content {
+        if block is .Text { text, .. } {
+            out.push(if failed { "error: $text\n" } else { "result: $text\n" })
+        }
+    }
+    if !result.structured_content.is_empty() {
+        out.push("structured: ${result.structured_content}\n")
+    }
+    out
+}

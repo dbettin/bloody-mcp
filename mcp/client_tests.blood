@@ -1,0 +1,206 @@
+namespace mcp
+
+/// A transport that answers each request with `TestServer` (in `server_tests.blood`), in process.
+priv struct Loopback {
+    sent: Vec<str>
+    replies: Vec<str>
+}
+
+impl Transport for Loopback {
+    fn send(mut t: Loopback, message: str) fails { std.sys.IoError } {
+        t.sent.push(message.clone())
+        let out: std.bytes.Bytes = std.bytes.Bytes.new()
+        let handled: Handled = provide { TestServer } { handle(message, mut out) }
+        if !(handled is .Notification) { t.replies.push(out.to_str() ?? "") }
+    }
+
+    fn receive(mut t: Loopback) -> Option<str> fails { std.sys.IoError } {
+        (try t.replies.remove(0)).ok()
+    }
+}
+
+/// A transport that records what the client sends and answers from a fixed script.
+priv struct Script {
+    sent: Vec<str>
+    replies: Vec<str>
+}
+
+impl Transport for Script {
+    fn send(mut t: Script, message: str) fails { std.sys.IoError } {
+        t.sent.push(message.clone())
+    }
+
+    fn receive(mut t: Script) -> Option<str> fails { std.sys.IoError } {
+        (try t.replies.remove(0)).ok()
+    }
+}
+
+priv fn client_info() -> Implementation {
+    Implementation { name: "tester", version: "0.1.0" }
+}
+
+test "a client and server round-trip every feature in process" {
+    provide { ClientHandler.Refuse } {
+        let c: Client<Loopback> = Client.new(Loopback { sent: [], replies: [] }, client_info())
+        let found: DiscoverResult = c.discover()?
+        assert found.supported_versions == [LATEST_PROTOCOL_VERSION]
+        assert found.capabilities.tools.is_some() && found.instructions == .Some("Adds numbers.")
+        assert c.server_info() == .Some(Implementation { name: "test", version: "1.0.0" })
+        let tools: ListToolsResult = c.list_tools()?
+        assert tools.tools.len() == 1 && tools.tools[0].name == "add"
+        let sum: CallToolResult = c.call_tool("add", r#"{"a":20,"b":22}"#)?
+        assert sum.content == [Content.text("42")] && sum.is_error == .None
+        let memo: ReadResourceResult = c.read_resource("memo://hello")?
+        assert memo.contents[0].text == .Some("hi")
+        let args: Map<str, str> = Map.new()
+        args.insert("who", "Grace")
+        let prompt: GetPromptResult = c.get_prompt("greet", args)?
+        assert prompt.messages[0].content == Content.text("Greet Grace")
+    }
+}
+
+test "every request carries the 2026-07-28 _meta in front of its params" {
+    provide { ClientHandler.Refuse } {
+        let c: Client<Loopback> = Client.new(Loopback { sent: [], replies: [] }, client_info())
+        let _ = c.discover()?
+        let _ = c.call_tool("add", r#"{"a":1,"b":1}"#)?
+        let t: Loopback = c.into_transport()
+        assert t.sent.len() == 2
+        assert t.sent[0] == r#"{"jsonrpc":"2.0","method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"tester","version":"0.1.0"}}},"id":1}"#
+        assert t.sent[1] == r#"{"jsonrpc":"2.0","method":"tools/call","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"tester","version":"0.1.0"}},"name":"add","arguments":{"a":1,"b":1}},"id":2}"#
+    }
+}
+
+test "empty params are an empty object, and params that aren't an object are refused" {
+    let c: Caller = Caller.new(client_info())
+    let sent: Outgoing = c.start("tools/list", "")?
+    assert sent.message.contains(r#""params":{"_meta":{"#)
+    let refused: Result<Outgoing, jsonrpc.ErrorKind> = try { .Ok(c.start("tools/list", "[1]")?) } catch { jsonrpc.Error { kind, .. } => .Err(kind) }
+    assert refused == .Err(.InvalidRequest)
+}
+
+test "a server error reaches the caller with its code and message" {
+    provide { ClientHandler.Refuse } {
+        let c: Client<Loopback> = Client.new(Loopback { sent: [], replies: [] }, client_info())
+        let failure: Option<jsonrpc.Error> = try {
+            let _ = c.call_tool("missing")?
+            .None
+        } catch {
+            jsonrpc.Error { kind, code, message, .. } => .Some(jsonrpc.Error { kind, code, message }),
+            _ => ?,
+        }
+        assert failure == .Some(jsonrpc.Error { kind: .RemoteError, code: -32602, message: "Unknown tool: missing" })
+    }
+}
+
+test "the client skips notifications and responses to other requests" {
+    provide { ClientHandler.Refuse } {
+        let c: Client<Script> = Client.new(Script {
+            sent: [],
+            replies: [
+                r#"{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":1,"progress":0.5}}"#,
+                r#"{"jsonrpc":"2.0","id":99,"result":{"resultType":"complete","content":[{"type":"text","text":"stale"}]}}"#,
+                r#"{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"fresh"}]}}"#,
+            ],
+        }, client_info())
+        let r: CallToolResult = c.call_tool("echo")?
+        assert r.content == [Content.text("fresh")]
+    }
+}
+
+/// Accepts every elicitation with `{"ok":true}` and lists one root.
+priv layer TestAnswers: ClientHandler {
+    fn answer(request: InputRequest) -> str fails { jsonrpc.RpcError } {
+        if request.method == "roots/list" { return r#"{"roots":[{"uri":"file:///work"}]}"# }
+        r#"{"action":"accept","content":{"ok":true}}"#
+    }
+}
+
+test "the client answers input_required and retries with the server's state" {
+    provide { TestAnswers } {
+        let c: Client<Script> = Client.new(Script {
+            sent: [],
+            replies: [
+                r#"{"jsonrpc":"2.0","id":1,"result":{"resultType":"input_required","inputRequests":{"q":{"method":"elicitation/create","params":{"message":"Sure?"}},"r":{"method":"roots/list"}},"requestState":"s1"}}"#,
+                r#"{"jsonrpc":"2.0","id":2,"result":{"resultType":"input_required","inputRequests":{"q2":{"method":"elicitation/create"}},"requestState":"s2"}}"#,
+                r#"{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"done"}]}}"#,
+            ],
+        }, client_info()).with_capabilities(r#"{"elicitation":{},"roots":{}}"#)
+        let r: CallToolResult = c.call_tool("ask", r#"{"x":1}"#)?
+        assert r.content == [Content.text("done")]
+        let t: Script = c.into_transport()
+        assert t.sent.len() == 3
+        let meta: str = r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{"elicitation":{},"roots":{}},"io.modelcontextprotocol/clientInfo":{"name":"tester","version":"0.1.0"}}"#
+        let head: str = "{\"jsonrpc\":\"2.0\",\"method\":\"tools/call\",\"params\":{$meta"
+        let first: str = r#","inputResponses":{"q":{"action":"accept","content":{"ok":true}},"r":{"roots":[{"uri":"file:///work"}]}},"requestState":"s1","name":"ask","arguments":{"x":1}},"id":2}"#
+        let second: str = r#","inputResponses":{"q2":{"action":"accept","content":{"ok":true}}},"requestState":"s2","name":"ask","arguments":{"x":1}},"id":3}"#
+        assert t.sent[1] == "$head$first"
+        assert t.sent[2] == "$head$second"
+    }
+}
+
+test "input the client can't give, input on a list request and a closed connection are errors" {
+    provide { ClientHandler.Refuse } {
+        let c: Client<Script> = Client.new(Script {
+            sent: [],
+            replies: [
+                r#"{"jsonrpc":"2.0","id":1,"result":{"resultType":"input_required","inputRequests":{"q":{"method":"sampling/createMessage"}}}}"#,
+                r#"{"jsonrpc":"2.0","id":2,"result":{"resultType":"input_required","inputRequests":{}}}"#,
+            ],
+        }, client_info())
+        let messages: Vec<str> = []
+        for i in 0..3 {
+            let m: str = try {
+                if i == 1 { let _ = c.list_tools()? } else { let _ = c.call_tool("ask")? }
+                ""
+            } catch {
+                jsonrpc.Error { message, .. } => message,
+                _ => ?,
+            }
+            messages.push(m)
+        }
+        assert messages[0] == "could not answer the server's `sampling/createMessage` request: Method not found: sampling/createMessage"
+        assert messages[1] == "the server asked for input on `tools/list`, which can't take any"
+        assert messages[2] == "the server closed the connection before answering `tools/call`"
+    }
+}
+
+test "the client gives up after MAX_INPUT_ROUNDS rounds of input" {
+    provide { TestAnswers } {
+        let replies: Vec<str> = []
+        for i in 1..12 { replies.push("{\"jsonrpc\":\"2.0\",\"id\":$i,\"result\":{\"resultType\":\"input_required\",\"inputRequests\":{}}}") }
+        let c: Client<Script> = Client.new(Script { sent: [], replies }, client_info())
+        let m: str = try {
+            let _ = c.call_tool("ask")?
+            ""
+        } catch {
+            jsonrpc.Error { message, .. } => message,
+            _ => ?,
+        }
+        assert m == "the server kept asking for input on `tools/call`"
+        assert c.into_transport().sent.len() == 10
+    }
+}
+
+test "an unsupported-version error that lists this client's version is sent again" {
+    provide { ClientHandler.Refuse } {
+        let c: Client<Script> = Client.new(Script {
+            sent: [],
+            replies: [
+                r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32022,"message":"Unsupported protocol version","data":{"supported":["2026-07-28"],"requested":"2026-07-28"}}}"#,
+                r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[]}}"#,
+                r#"{"jsonrpc":"2.0","id":3,"error":{"code":-32022,"message":"Unsupported protocol version","data":{"supported":["2030-01-01"]}}}"#,
+            ],
+        }, client_info())
+        assert c.list_tools()?.tools.is_empty()
+        let code: i32 = try {
+            let _ = c.list_tools()?
+            0
+        } catch {
+            jsonrpc.Error { code, .. } => code,
+            _ => ?,
+        }
+        assert code == -32022
+        assert c.into_transport().sent.len() == 3
+    }
+}

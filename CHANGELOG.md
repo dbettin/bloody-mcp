@@ -1,0 +1,25 @@
+# Changelog
+
+## 0.3.0
+
+- Extensions in the new opt-in `mcp.ext` package: tasks, skills (server and client) and events (poll, push and webhooks).
+- Authorization extensions in `mcp.http`: client credentials with a secret or a signed key, workload identity federation, enterprise-managed authorization and DPoP.
+- `serve_parallel` serves on every core; change notifications reach listen streams on every thread.
+- Security fixes: issuer-bound OAuth credentials, required PKCE S256, HTTPS authorization server endpoints, size limits on stdio lines, JSON bodies and OAuth responses, stricter `Mcp-Param-*` checks, and bound, expiring request state.
+- Benchmarks against the TypeScript and Rust SDKs, and a docs site.
+- Breaking: code that calls `mcp.http.serve` lists `mcp.http.Hooks` in its `needs`.
+
+## 0.2.1
+
+- A GitHub Actions workflow runs the tests and the conformance suite.
+- Fixed two crashes on non-ASCII text in authorization headers.
+
+## 0.2.0
+
+- OAuth client: discovery, dynamic registration, client ID metadata documents, PKCE, scope step-up and token refresh. All 25 `auth/*` client scenarios pass.
+- Bearer-token authorization for servers.
+
+## 0.1.0
+
+- Servers and clients for MCP 2026-07-28 over stdio and Streamable HTTP, with streaming, subscriptions and input requests.
+- Passes the server and client conformance suites.

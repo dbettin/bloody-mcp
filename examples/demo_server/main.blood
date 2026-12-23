@@ -1,0 +1,189 @@
+/// An MCP server with tools, a resource and a prompt, over stdio or Streamable HTTP. `countdown`
+/// reports progress; `flip` turns the `farewell` tool on or off and tells listening clients.
+///
+///     blood build demo_server.main -o /tmp/demo-server
+///     /tmp/demo-server              # stdio
+///     /tmp/demo-server --http 8000  # http://127.0.0.1:8000/mcp
+///     DEMO_TOKEN=secret /tmp/demo-server --http 8000  # the same, requiring `Bearer secret`
+///     DEMO_THREADS=1 /tmp/demo-server --http 8000      # on one thread instead of one per CPU
+namespace demo_server
+
+@derive(std.Json)
+priv struct EchoArgs {
+    text: str
+}
+
+@derive(std.Json, Copy)
+priv struct AddArgs {
+    a: i64
+    b: i64
+}
+
+@derive(std.Json, Copy)
+priv struct CountdownArgs {
+    n: u64
+}
+
+@derive(std.Json, Copy)
+priv struct Sum {
+    sum: i64
+}
+
+priv const ECHO_SCHEMA: str = r#"{"type":"object","properties":{"text":{"type":"string","description":"Text to echo back"}},"required":["text"]}"#
+priv const ADD_SCHEMA: str = r#"{"type":"object","properties":{"a":{"type":"integer"},"b":{"type":"integer"}},"required":["a","b"]}"#
+priv const COUNTDOWN_SCHEMA: str = r#"{"type":"object","properties":{"n":{"type":"integer","minimum":1,"maximum":50}},"required":["n"]}"#
+priv const EMPTY_SCHEMA: str = r#"{"type":"object"}"#
+priv const SUM_SCHEMA: str = r#"{"type":"object","properties":{"sum":{"type":"integer"}},"required":["sum"]}"#
+
+priv layer Demo: mcp.Handler {
+    /// Whether the `farewell` tool is on.
+    let farewell: std.sync.Mutex<bool> = std.sync.Mutex.new(false)
+
+    fn info() -> mcp.ServerInfo {
+        mcp.ServerInfo {
+            implementation: mcp.Implementation { name: "blood-demo", version: "0.1.0", title: .Some("Blood MCP demo") },
+            capabilities: mcp.ServerCapabilities {
+                tools: .Some(mcp.ListChanged { list_changed: .Some(true) }),
+            }.with_resources().with_prompts(),
+            instructions: .Some("Use `echo` to repeat text and `add` to add two integers."),
+        }
+    }
+
+    fn list_tools(_cursor: Option<str>) -> mcp.ListToolsResult fails { jsonrpc.RpcError } {
+        let result: mcp.ListToolsResult = mcp.ListToolsResult {
+            tools: [
+                mcp.Tool.new("echo", "Echoes the text back", ECHO_SCHEMA),
+                mcp.Tool {
+                    name: "add",
+                    description: .Some("Adds two integers"),
+                    input_schema: ADD_SCHEMA,
+                    output_schema: SUM_SCHEMA,
+                    annotations: .Some(mcp.ToolAnnotations { read_only_hint: .Some(true) }),
+                },
+                mcp.Tool.new("countdown", "Counts down from n, reporting progress", COUNTDOWN_SCHEMA),
+                mcp.Tool.new("flip", "Turns the farewell tool on or off", EMPTY_SCHEMA),
+            ],
+        }
+        if std.sync.Mutex.with<bool, bool>(farewell, |mut on: bool| -> bool { on }) {
+            result.tools.push(mcp.Tool.new("farewell", "Says goodbye", EMPTY_SCHEMA))
+        }
+        result
+    }
+
+    fn call_tool(params: mcp.CallToolParams, mut ctx: mcp.Context) -> mcp.CallToolResult fails { jsonrpc.RpcError } {
+        match params.name {
+            "echo" => {
+                let args: EchoArgs = params.args<EchoArgs>()?
+                if args.text.is_empty() {
+                    return mcp.CallToolResult.error("`text` is empty; pass the text to echo")
+                }
+                mcp.CallToolResult.text(args.text)
+            },
+            "add" => {
+                let args: AddArgs = params.args<AddArgs>()?
+                let sum: i64 = args.a.checked_add(args.b) ?? return mcp.CallToolResult.error("the sum overflows a 64-bit integer")
+                mcp.CallToolResult.json(Sum { sum })
+            },
+            "countdown" => {
+                let args: CountdownArgs = params.args<CountdownArgs>()?
+                if args.n == 0 || args.n > 50 { return mcp.CallToolResult.error("`n` must be between 1 and 50") }
+                for i in 1..args.n + 1 {
+                    ctx.progress(i.to_f64(), .Some(args.n.to_f64()), .Some("step $i/${args.n}"))
+                }
+                mcp.CallToolResult.text("counted down from ${args.n}")
+            },
+            "flip" => {
+                let on: bool = std.sync.Mutex.with<bool, bool>(farewell, |mut on: bool| -> bool {
+                    on = !on
+                    on
+                })
+                ctx.tools_changed()
+                mcp.CallToolResult.text(if on { "farewell on" } else { "farewell off" })
+            },
+            "farewell" => {
+                if !std.sync.Mutex.with<bool, bool>(farewell, |mut on: bool| -> bool { on }) { fail mcp.unknown_tool(params.name) }
+                mcp.CallToolResult.text("goodbye")
+            },
+            _ => fail mcp.unknown_tool(params.name),
+        }
+    }
+
+    fn list_resources(_cursor: Option<str>) -> mcp.ListResourcesResult fails { jsonrpc.RpcError } {
+        mcp.ListResourcesResult {
+            resources: [mcp.Resource { uri: "demo://readme", name: "readme", mime_type: .Some("text/markdown") }],
+        }
+    }
+
+    fn read_resource(params: mcp.ReadResourceParams, mut _ctx: mcp.Context) -> mcp.ReadResourceResult fails { jsonrpc.RpcError } {
+        if params.uri != "demo://readme" { fail mcp.resource_not_found(params.uri) }
+        mcp.ReadResourceResult {
+            contents: [mcp.ResourceContents { uri: "demo://readme", mime_type: .Some("text/markdown"), text: .Some("# Blood MCP demo\n\nA server written in Blood.\n") }],
+        }
+    }
+
+    fn list_prompts(_cursor: Option<str>) -> mcp.ListPromptsResult fails { jsonrpc.RpcError } {
+        mcp.ListPromptsResult {
+            prompts: [mcp.Prompt {
+                name: "review",
+                description: .Some("Asks for a code review"),
+                arguments: [mcp.PromptArgument { name: "code", required: .Some(true) }],
+            }],
+        }
+    }
+
+    fn get_prompt(params: mcp.GetPromptParams, mut _ctx: mcp.Context) -> mcp.GetPromptResult fails { jsonrpc.RpcError } {
+        if params.name != "review" { fail mcp.unknown_prompt(params.name) }
+        let .Some(code) = params.arguments.lookup("code") else {
+            fail jsonrpc.RpcError.invalid_params("prompt `review` needs the argument `code`")
+        }
+        mcp.GetPromptResult { messages: [mcp.PromptMessage.user("Review this code:\n\n$code")] }
+    }
+}
+
+/// Accepts only `token`, as if an authorization server had issued it for `resource`. Set
+/// `DEMO_TOKEN` to require it over HTTP.
+priv layer OneToken(move token: str, move resource: str): mcp.http.Tokens {
+    fn verify(given: str) -> mcp.AuthInfo fails { mcp.http.TokenError } {
+        if given != token { fail mcp.http.TokenError { message: "unknown token" } }
+        mcp.AuthInfo { token: given.clone(), expires_at: std.i64.MAX, resource: .Some(resource.clone()) }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, mcp.http.Hooks } {
+    let args: Vec<str> = std.os.args()
+    let http_port: Option<str> = if args.len() == 2 && args[0] == "--http" { .Some(args[1].clone()) } else { .None }
+    if args.len() > 0 && http_port.is_none() {
+        std.sys.Stdio.eprintln("usage: demo_server [--http PORT]")
+        return 2
+    }
+    let served: Result<(), str> = try {
+        provide { Demo } {
+            if http_port is .Some(text) {
+                let port: u16 = std.num.parse_u64(text)?.to_u16()
+                std.sys.Stdio.eprintln("demo_server: serving MCP at http://127.0.0.1:$port/mcp")
+                provide { std.tasks.PoolTasks } {
+                    let threads: u64 = if std.sys.Env.var("DEMO_THREADS") is .Some(n) { std.num.parse_u64(n)? } else { std.tasks.Tasks.width() }
+                    if std.sys.Env.var("DEMO_TOKEN") is .Some(token) {
+                        let resource: str = "http://127.0.0.1:$port/mcp"
+                        let auth: mcp.http.Auth = mcp.http.Auth { resource: resource.clone(), authorization_servers: ["https://auth.example.com"] }
+                        provide { OneToken(move token, move resource) } { mcp.http.serve_parallel_authorized(port, threads, mcp.http.Options { auth: .Some(auth) })? }
+                    } else {
+                        mcp.http.serve_parallel(port, threads)?
+                    }
+                }
+            } else {
+                mcp.serve_stdio()?
+            }
+        }
+        .Ok(())
+    } catch {
+        std.sys.IoError { kind, path } => .Err(std.text.show(std.sys.IoError { kind, path })),
+        std.Malformed { .. } => .Err("PORT must be a number"),
+        std.Overflow { .. } => .Err("PORT is too large"),
+    }
+    if served is .Err(message) {
+        std.sys.Stdio.eprintln("demo_server: $message")
+        return 1
+    }
+    0
+}

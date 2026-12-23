@@ -1,0 +1,145 @@
+# Servers
+
+A server is a layer that implements the `mcp.Handler` service. Each method answers one MCP request. Methods you don't override list nothing or fail with Method not found, and a feature's methods are only reachable when `info()` lists it in `capabilities`.
+
+```rust
+priv layer Notes: mcp.Handler {
+    fn info() -> mcp.ServerInfo {
+        mcp.ServerInfo {
+            implementation: mcp.Implementation { name: "notes", version: "1.0.0" },
+            capabilities: mcp.ServerCapabilities {}.with_tools().with_resources().with_prompts(),
+            instructions: .Some("Stores short notes."),
+        }
+    }
+}
+```
+
+Run it with `provide { Notes } { mcp.serve_stdio()? }`, or `mcp.http.serve(port)` for HTTP. A layer can declare `needs`, such as `std.sys.Fs` or your own database service, and tests can swap those out with `provide`.
+
+## Tools
+
+List tools in `list_tools` and run them in `call_tool`. `params.args<T>()` decodes the arguments into any `@derive(std.Json)` type and fails with Invalid params when they don't match.
+
+```rust
+@derive(std.Json)
+priv struct AddArgs { a: i64, b: i64 }
+
+fn list_tools(_cursor: Option<str>) -> mcp.ListToolsResult fails { jsonrpc.RpcError } {
+    mcp.ListToolsResult {
+        tools: [mcp.Tool.new("add", "Adds two integers",
+            r#"{"type":"object","properties":{"a":{"type":"integer"},"b":{"type":"integer"}},"required":["a","b"]}"#)],
+    }
+}
+
+fn call_tool(params: mcp.CallToolParams, mut ctx: mcp.Context) -> mcp.CallToolResult fails { jsonrpc.RpcError } {
+    match params.name {
+        "add" => {
+            let args: AddArgs = params.args<AddArgs>()?
+            mcp.CallToolResult.text("${args.a + args.b}")
+        },
+        _ => fail mcp.unknown_tool(params.name),
+    }
+}
+```
+
+Results:
+
+- `mcp.CallToolResult.text(s)`: one text block.
+- `mcp.CallToolResult.json(value)`: `structuredContent`, plus the same JSON as text.
+- `mcp.CallToolResult.error(s)`: a failed tool call (`isError: true`). Use this when the tool ran and failed, so the model can see why. Fail with an `RpcError` only for an unknown tool or bad arguments.
+
+`input_schema` and `output_schema` are JSON text and are sent as written, so any JSON Schema 2020-12 keywords survive.
+
+## Resources
+
+```rust
+fn list_resources(_cursor: Option<str>) -> mcp.ListResourcesResult fails { jsonrpc.RpcError } {
+    mcp.ListResourcesResult { resources: [mcp.Resource { uri: "notes://today", name: "today" }] }
+}
+
+fn read_resource(params: mcp.ReadResourceParams, mut ctx: mcp.Context) -> mcp.ReadResourceResult fails { jsonrpc.RpcError } {
+    if params.uri != "notes://today" { fail mcp.resource_not_found(params.uri) }
+    mcp.ReadResourceResult { contents: [mcp.ResourceContents.text(params.uri.clone(), "Buy milk")] }
+}
+```
+
+Templates go in `list_resource_templates` as `mcp.ResourceTemplate { uri_template, name }`; `read_resource` receives the expanded URI.
+
+## Prompts
+
+```rust
+fn list_prompts(_cursor: Option<str>) -> mcp.ListPromptsResult fails { jsonrpc.RpcError } {
+    mcp.ListPromptsResult {
+        prompts: [mcp.Prompt { name: "summarize", arguments: [mcp.PromptArgument { name: "topic", required: .Some(true) }] }],
+    }
+}
+
+fn get_prompt(params: mcp.GetPromptParams, mut ctx: mcp.Context) -> mcp.GetPromptResult fails { jsonrpc.RpcError } {
+    if params.name != "summarize" { fail mcp.unknown_prompt(params.name) }
+    let topic: str = params.arguments.get_cloned("topic") ?? "everything"
+    mcp.GetPromptResult { messages: [mcp.PromptMessage.user("Summarize my notes about $topic")] }
+}
+```
+
+## Completions
+
+Set `capabilities.completions` to `"{}"` and override `complete` to suggest values for a prompt or resource-template argument.
+
+```rust
+fn complete(params: mcp.CompleteParams) -> mcp.CompleteResult fails { jsonrpc.RpcError } {
+    let values: Vec<str> = []
+    for t in ["groceries", "work", "travel"] {
+        if t.starts_with(params.argument.value) { values.push(t.clone()) }
+    }
+    mcp.CompleteResult { completion: mcp.Completion { values } }
+}
+```
+
+## The request context
+
+`call_tool`, `read_resource` and `get_prompt` receive an `mcp.Context` for the request.
+
+| Method | What it does |
+|---|---|
+| `ctx.progress(done, total, message)` | Sends `notifications/progress` if the client asked for progress. |
+| `ctx.log(level, logger, data)` | Sends `notifications/message` if the client asked for logs at that level. Logging is deprecated in 2026-07-28. |
+| `ctx.tools_changed()`, `ctx.prompts_changed()`, `ctx.resources_changed()`, `ctx.resource_updated(uri)` | Notifies clients listening on `subscriptions/listen`. |
+| `ctx.client_has(capability)`, `ctx.require(capability)` | Checks the client's declared capabilities; `require` fails with `-32021`. |
+| `ctx.auth_info()` | The verified bearer token, on an HTTP endpoint with authorization. |
+
+Over HTTP, a tool that reported progress is answered with an SSE stream (the progress, then the result) when the client accepts `text/event-stream`.
+
+## Asking the client for input
+
+In 2026-07-28 a server can't send requests to the client. Instead it returns an `input_required` result listing what it needs, and the client calls again with the answers. The SDK handles the wire format; a handler checks for an answer and asks if there is none.
+
+```rust
+"delete_all" => {
+    if ctx.input_as<Confirm>("confirm") is .Some(c) && c.action == "accept" {
+        return mcp.CallToolResult.text("Deleted.")
+    }
+    let schema: str = r#"{"type":"object","properties":{"sure":{"type":"boolean"}}}"#
+    if !ctx.ask("confirm", mcp.InputRequest.elicit("Delete every note?", schema)) {
+        return mcp.CallToolResult.error("This client can't confirm deletions.")
+    }
+    mcp.CallToolResult {}
+},
+```
+
+`ctx.ask` returns `false` without asking when the client didn't declare the capability the request needs. When the handler asked, its return value is replaced by the `input_required` result.
+
+- `mcp.InputRequest.elicit(message, schema)` asks the user (`elicitation`).
+- `mcp.InputRequest.sample(prompt, max_tokens)` asks the client's model (`sampling`).
+- `mcp.InputRequest.list_roots()` asks for the client's roots (`roots`).
+
+Between rounds the server keeps no memory. Use `ctx.keep_state(s)` to send state the client echoes back, and read it with `ctx.state()`. The client can change it, so sign anything you rely on with an `mcp.StateKey`. The second argument binds the state to one request, such as the tool and the user, so it can't be replayed on another; sealed state also expires after `mcp.STATE_TTL_SECONDS` (10 minutes).
+
+```rust
+let key: mcp.StateKey = mcp.StateKey.random()?
+let binding: str = "${params.name}:$user"
+ctx.keep_state(key.seal("step-2", binding))
+// next round: fails with Invalid params if the state was altered, expired or issued for another binding
+let step: str = key.open(ctx.state() ?? "", binding)?
+```
+
+`mcp.StateKey.new(secret)` takes a secret of at least 32 bytes, for servers that share one key.
