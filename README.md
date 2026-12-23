@@ -81,8 +81,11 @@ A server is a layer implementing the `mcp.Handler` service. Override the methods
 ```rust
 namespace weather
 
-@derive(std.Json)
-priv struct ForecastArgs { city: str }
+@derive(std.Json, mcp.Args)
+priv struct ForecastArgs {
+    /// The city to forecast.
+    city: str
+}
 
 priv layer Weather: mcp.Handler {
     fn info() -> mcp.ServerInfo {
@@ -93,16 +96,13 @@ priv layer Weather: mcp.Handler {
     }
 
     fn list_tools(_cursor: Option<str>) -> mcp.ListToolsResult fails { jsonrpc.RpcError } {
-        mcp.ListToolsResult {
-            tools: [mcp.Tool.new("forecast", "Gets the forecast for a city",
-                r#"{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}"#)],
-        }
+        mcp.ListToolsResult { tools: [mcp.Tool.of<ForecastArgs>("forecast", "Gets the forecast for a city")] }
     }
 
     fn call_tool(params: mcp.CallToolParams, mut ctx: mcp.Context) -> mcp.CallToolResult fails { jsonrpc.RpcError } {
         match params.name {
             "forecast" => {
-                let args: ForecastArgs = params.args<ForecastArgs>()?
+                let args: ForecastArgs = params.input<ForecastArgs>()?
                 mcp.CallToolResult.text("Sunny in ${args.city}")
             },
             _ => fail mcp.unknown_tool(params.name),
@@ -118,7 +118,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
 }
 ```
 
-Serve it over HTTP with `mcp.http.serve(8000)` instead; it listens on loopback at `/mcp`. To use every core, call `mcp.http.serve_parallel` ([HTTP](docs/http.md)).
+`mcp.Args` writes the tool's input schema from `ForecastArgs`, and `params.input` answers bad arguments with a tool error the model can read ([Tool arguments](docs/servers.md#tool-arguments)). Serve it over HTTP with `mcp.http.serve(8000)` instead; it listens on loopback at `/mcp`. To use every core, call `mcp.http.serve_parallel` ([HTTP](docs/http.md)).
 
 ### A client
 

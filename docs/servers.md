@@ -18,23 +18,20 @@ Run it with `provide { Notes } { mcp.serve_stdio()? }`, or `mcp.http.serve(port)
 
 ## Tools
 
-List tools in `list_tools` and run them in `call_tool`. `params.args<T>()` decodes the arguments into any `@derive(std.Json)` type and fails with Invalid params when they don't match.
+List tools in `list_tools` and run them in `call_tool`. Describe a tool's arguments with a struct that derives `mcp.Args`: `mcp.Tool.of<T>` takes the input schema from it, and `params.input<T>()` decodes and checks the arguments.
 
 ```rust
-@derive(std.Json)
+@derive(std.Json, mcp.Args)
 priv struct AddArgs { a: i64, b: i64 }
 
 fn list_tools(_cursor: Option<str>) -> mcp.ListToolsResult fails { jsonrpc.RpcError } {
-    mcp.ListToolsResult {
-        tools: [mcp.Tool.new("add", "Adds two integers",
-            r#"{"type":"object","properties":{"a":{"type":"integer"},"b":{"type":"integer"}},"required":["a","b"]}"#)],
-    }
+    mcp.ListToolsResult { tools: [mcp.Tool.of<AddArgs>("add", "Adds two integers")] }
 }
 
 fn call_tool(params: mcp.CallToolParams, mut ctx: mcp.Context) -> mcp.CallToolResult fails { jsonrpc.RpcError } {
     match params.name {
         "add" => {
-            let args: AddArgs = params.args<AddArgs>()?
+            let args: AddArgs = params.input<AddArgs>()?
             mcp.CallToolResult.text("${args.a + args.b}")
         },
         _ => fail mcp.unknown_tool(params.name),
@@ -46,9 +43,52 @@ Results:
 
 - `mcp.CallToolResult.text(s)`: one text block.
 - `mcp.CallToolResult.json(value)`: `structuredContent`, plus the same JSON as text.
-- `mcp.CallToolResult.error(s)`: a failed tool call (`isError: true`). Use this when the tool ran and failed, so the model can see why. Fail with an `RpcError` only for an unknown tool or bad arguments.
+- `mcp.CallToolResult.error(s)`: a failed tool call (`isError: true`). Use this when the tool ran and failed, so the model can see why. Fail with an `RpcError` only for an unknown tool.
 
-`input_schema` and `output_schema` are JSON text and are sent as written, so any JSON Schema 2020-12 keywords survive.
+### Tool arguments
+
+`@derive(std.Json, mcp.Args)` writes the JSON Schema of a struct. Each field is a property under its own name, so don't rename fields with `@std.Json`. A field is required unless it is an `Option` or has a default.
+
+| Field type | Schema |
+|---|---|
+| `str` | `"type":"string"` |
+| `bool` | `"type":"boolean"` |
+| `u8` to `u64` | `"type":"integer","minimum":0` |
+| `i8` to `i64` | `"type":"integer"` |
+| `f32`, `f64` | `"type":"number"` |
+| `Vec<T>` | `"type":"array"` with `T`'s schema as `items` |
+| `Option<T>` | `T`'s schema, not required |
+| a struct deriving `mcp.Args` | its object schema |
+| a fieldless enum | `"type":"string"` with the variant names as `enum` |
+| `std.json.Value` | `{}`, any value |
+
+A field's doc comment becomes its `description` and a literal default its `default`. `@mcp.Args(..)` sets more:
+
+- `description: "..."`: the `description`, in place of the doc comment.
+- `minimum: 1`, `maximum: 50`: inclusive integer bounds on a number.
+- `header: "Region"`: `x-mcp-header`, which mirrors a string, integer or boolean argument into the `Mcp-Param-Region` header over HTTP.
+
+```rust
+@derive(std.Json, mcp.Args)
+priv struct SearchArgs {
+    /// What to search for.
+    query: str
+    @mcp.Args(minimum: 1, maximum: 100)
+    limit: u64 = 10
+    @mcp.Args(header: "Region")
+    zone: Option<str> = .None
+}
+```
+
+`params.input<T>()` decodes the arguments and checks their bounds. When they don't fit, the call is answered with a tool error that names the field, such as ``Invalid arguments for tool `search`: `limit` must be at most 100``, so the model can fix the call and try again. Reject arguments your own checks find wrong the same way with `fail mcp.invalid_arguments(params.name, "...")`. `params.args<T>()` decodes without checking and fails with Invalid params instead.
+
+For a tool that returns `structuredContent`, declare its schema with `returning` and answer with `mcp.CallToolResult.json`:
+
+```rust
+mcp.Tool.of<AddArgs>("add", "Adds two integers").returning<Sum>()
+```
+
+`mcp.Args.schema<T>()` gives the schema as JSON text. `input_schema` and `output_schema` are JSON text and are sent as written, so you can also write them by hand with `mcp.Tool.new(name, description, schema)` and use any JSON Schema 2020-12 keyword.
 
 ## Resources
 

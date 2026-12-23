@@ -22,8 +22,10 @@ pub shareable service Handler {
     }
 
     /// `tools/call`: runs one tool. A tool that fails returns [[CallToolResult.error]] so the
-    /// model sees why; fail with an `RpcError` only for an unknown tool or bad arguments. Report
-    /// progress, or changes to the server's tools, prompts and resources, through `ctx`.
+    /// model sees why; fail with an `RpcError` only for an unknown tool. Arguments read with
+    /// [[CallToolParams.input]], or refused with [[invalid_arguments]], are answered as a tool
+    /// error too. Report progress, or changes to the server's tools, prompts and resources,
+    /// through `ctx`.
     fn call_tool(params: CallToolParams, mut _ctx: Context) -> CallToolResult fails { jsonrpc.RpcError } {
         fail unknown_tool(params.name)
     }
@@ -329,7 +331,7 @@ priv fn answer(method: str, params: str, mut ctx: Context) -> str needs { Handle
             instructions: info.instructions.clone(),
         }),
         "tools/list" => std.json.encode(Handler.list_tools(decode_params<ListParams>(params)?.cursor)?),
-        "tools/call" => std.json.encode(Handler.call_tool(decode_params<CallToolParams>(params)?, mut ctx)?),
+        "tools/call" => std.json.encode(call_tool(decode_params<CallToolParams>(params)?, mut ctx)?),
         "completion/complete" => std.json.encode(Handler.complete(decode_params<CompleteParams>(params)?)?),
         "resources/list" => std.json.encode(Handler.list_resources(decode_params<ListParams>(params)?.cursor)?),
         "resources/templates/list" => std.json.encode(Handler.list_resource_templates(decode_params<ListParams>(params)?.cursor)?),
@@ -341,6 +343,19 @@ priv fn answer(method: str, params: str, mut ctx: Context) -> str needs { Handle
     if ctx.needs_input() { return with_server_meta(ctx.input_required(), info.implementation) }
     if ctx.reply is .Some(r) { return with_server_meta(r, info.implementation) }
     with_result_fields(body, info.implementation)
+}
+
+/// Calls the tool, answering [[invalid_arguments]] as a tool error.
+priv fn call_tool(params: CallToolParams, mut ctx: Context) -> CallToolResult needs { Handler } fails { jsonrpc.RpcError } {
+    try {
+        Handler.call_tool(params, mut ctx)?
+    } catch {
+        jsonrpc.RpcError { code, message, data } => {
+            let e: jsonrpc.RpcError = jsonrpc.RpcError { code, message, data }
+            if (try e.decode_data<InvalidArguments>()) is .Ok(.Some(_)) { return CallToolResult.error(e.message) }
+            fail e
+        },
+    }
 }
 
 /// Refuses a legacy `initialize` and any other version with Unsupported protocol version

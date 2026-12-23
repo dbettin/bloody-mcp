@@ -8,32 +8,30 @@
 ///     DEMO_THREADS=1 /tmp/demo-server --http 8000      # on one thread instead of one per CPU
 namespace demo_server
 
-@derive(std.Json)
+@derive(std.Json, mcp.Args)
 priv struct EchoArgs {
+    /// Text to echo back
     text: str
 }
 
-@derive(std.Json, Copy)
+@derive(std.Json, mcp.Args, Copy)
 priv struct AddArgs {
     a: i64
     b: i64
 }
 
-@derive(std.Json, Copy)
+@derive(std.Json, mcp.Args, Copy)
 priv struct CountdownArgs {
+    @mcp.Args(minimum: 1, maximum: 50)
     n: u64
 }
 
-@derive(std.Json, Copy)
+@derive(std.Json, mcp.Args, Copy)
 priv struct Sum {
     sum: i64
 }
 
-priv const ECHO_SCHEMA: str = r#"{"type":"object","properties":{"text":{"type":"string","description":"Text to echo back"}},"required":["text"]}"#
-priv const ADD_SCHEMA: str = r#"{"type":"object","properties":{"a":{"type":"integer"},"b":{"type":"integer"}},"required":["a","b"]}"#
-priv const COUNTDOWN_SCHEMA: str = r#"{"type":"object","properties":{"n":{"type":"integer","minimum":1,"maximum":50}},"required":["n"]}"#
 priv const EMPTY_SCHEMA: str = r#"{"type":"object"}"#
-priv const SUM_SCHEMA: str = r#"{"type":"object","properties":{"sum":{"type":"integer"}},"required":["sum"]}"#
 
 priv layer Demo: mcp.Handler {
     /// Whether the `farewell` tool is on.
@@ -52,15 +50,12 @@ priv layer Demo: mcp.Handler {
     fn list_tools(_cursor: Option<str>) -> mcp.ListToolsResult fails { jsonrpc.RpcError } {
         let result: mcp.ListToolsResult = mcp.ListToolsResult {
             tools: [
-                mcp.Tool.new("echo", "Echoes the text back", ECHO_SCHEMA),
+                mcp.Tool.of<EchoArgs>("echo", "Echoes the text back"),
                 mcp.Tool {
-                    name: "add",
-                    description: .Some("Adds two integers"),
-                    input_schema: ADD_SCHEMA,
-                    output_schema: SUM_SCHEMA,
                     annotations: .Some(mcp.ToolAnnotations { read_only_hint: .Some(true) }),
+                    ..mcp.Tool.of<AddArgs>("add", "Adds two integers").returning<Sum>()
                 },
-                mcp.Tool.new("countdown", "Counts down from n, reporting progress", COUNTDOWN_SCHEMA),
+                mcp.Tool.of<CountdownArgs>("countdown", "Counts down from n, reporting progress"),
                 mcp.Tool.new("flip", "Turns the farewell tool on or off", EMPTY_SCHEMA),
             ],
         }
@@ -73,20 +68,19 @@ priv layer Demo: mcp.Handler {
     fn call_tool(params: mcp.CallToolParams, mut ctx: mcp.Context) -> mcp.CallToolResult fails { jsonrpc.RpcError } {
         match params.name {
             "echo" => {
-                let args: EchoArgs = params.args<EchoArgs>()?
+                let args: EchoArgs = params.input<EchoArgs>()?
                 if args.text.is_empty() {
                     return mcp.CallToolResult.error("`text` is empty; pass the text to echo")
                 }
                 mcp.CallToolResult.text(args.text)
             },
             "add" => {
-                let args: AddArgs = params.args<AddArgs>()?
+                let args: AddArgs = params.input<AddArgs>()?
                 let sum: i64 = args.a.checked_add(args.b) ?? return mcp.CallToolResult.error("the sum overflows a 64-bit integer")
                 mcp.CallToolResult.json(Sum { sum })
             },
             "countdown" => {
-                let args: CountdownArgs = params.args<CountdownArgs>()?
-                if args.n == 0 || args.n > 50 { return mcp.CallToolResult.error("`n` must be between 1 and 50") }
+                let args: CountdownArgs = params.input<CountdownArgs>()?
                 for i in 1..args.n + 1 {
                     ctx.progress(i.to_f64(), .Some(args.n.to_f64()), .Some("step $i/${args.n}"))
                 }
