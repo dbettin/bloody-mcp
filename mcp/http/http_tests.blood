@@ -152,6 +152,21 @@ test "only loopback and listed origins may call the endpoint" {
     }
 }
 
+test "only loopback and listed hosts may be named in Host" {
+    provide { Greeter } {
+        for host in ["localhost", "localhost:8000", "127.0.0.1:8000", "[::1]:8000", "LOCALHOST"] {
+            let h: Headers = Headers { host: .Some(host.clone()), ..call_headers("greet") }
+            assert answer(call("greet"), h, Options {}).status == 200
+        }
+        for host in ["evil.com", "evil.com:8000", "localhost.evil.com", "127.0.0.1.nip.io:8000", "[::2]:80"] {
+            let h: Headers = Headers { host: .Some(host.clone()), ..call_headers("greet") }
+            assert answer(call("greet"), h, Options {}) == Reply { status: 403 }
+        }
+        let public: Headers = Headers { host: .Some("MCP.example.com:443"), ..call_headers("greet") }
+        assert answer(call("greet"), public, Options { allowed_hosts: ["mcp.example.com"] }).status == 200
+    }
+}
+
 test "progress turns the reply into an SSE stream when the client accepts one" {
     provide { Greeter } {
         let asked: str = r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"greet","_meta":{"progressToken":3,"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#

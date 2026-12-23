@@ -21,6 +21,10 @@ pub struct Options {
     /// with an `Origin` header naming any other origin is refused with `403`, which blocks DNS
     /// rebinding attacks on a local server.
     pub allowed_origins: Vec<str> = []
+    /// Host names (such as `mcp.example.com`) allowed in the `Host` header besides loopback
+    /// ones. A request naming any other host is refused with `403`, which blocks DNS rebinding
+    /// from pages that send no `Origin`. List the public name of a server behind a proxy here.
+    pub allowed_hosts: Vec<str> = []
     /// Requires a bearer token on every request, checked by [[Tokens]], and serves the
     /// protected resource metadata.
     pub auth: Option<Auth> = .None
@@ -51,6 +55,7 @@ pub layer Endpoint(options: Options): http.Exchange needs { mcp.Handler, http.Ss
             }
         }
         let headers: Headers = Headers {
+            host: req.header("Host"),
             origin: req.header("Origin"),
             protocol_version: req.header("MCP-Protocol-Version"),
             method: req.header("Mcp-Method"),
@@ -173,6 +178,7 @@ priv const RELAY_MS: u64 = 20
 
 /// The request headers the endpoint reads.
 pub struct Headers {
+    pub host: Option<str> = .None
     pub origin: Option<str> = .None
     pub protocol_version: Option<str> = .None
     pub method: Option<str> = .None
@@ -229,6 +235,9 @@ pub fn answer_with(body: [u8], headers: Headers, options: Options, mut ctx: mcp.
 /// The reply refusing a request before it reaches the handler: a disallowed `Origin`, or
 /// mirrored headers that don't match the body.
 priv fn refusal(body: [u8], headers: Headers, options: Options) -> Option<Reply> needs { mcp.Handler } {
+    if headers.host is .Some(host) && !host_allowed(host, options) {
+        return .Some(Reply { status: 403 })
+    }
     if headers.origin is .Some(origin) && !origin_allowed(origin, options) {
         return .Some(Reply { status: 403 })
     }
@@ -382,6 +391,23 @@ pub fn decode_header_value(raw: str) -> Option<str> {
     } catch {
         std.Malformed { .. } => .None,
     }
+}
+
+/// Whether `host`, a `Host` header, names a loopback host or one in `options.allowed_hosts`,
+/// with or without a port.
+priv fn host_allowed(host: str, options: Options) -> bool {
+    let name: str = std.text.ascii_lower_str(strip_port(host))
+    if name == "localhost" || name == "127.0.0.1" || name == "[::1]" { return true }
+    for allowed in options.allowed_hosts {
+        if std.text.ascii_lower_str(allowed) == name { return true }
+    }
+    false
+}
+
+/// `host` without its `:port`, keeping an IPv6 literal's brackets.
+priv fn strip_port(host: str) -> str {
+    let end: u64 = if host.starts_with("[") { (index_of(host, ']') ?? (host.len() - 1)) + 1 } else { index_of(host, ':') ?? host.len() }
+    host[..end].clone()
 }
 
 /// Whether a browser at `origin` may call the endpoint: a loopback origin, or one listed in
