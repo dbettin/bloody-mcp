@@ -218,8 +218,6 @@ blood build demo_server.main -o /tmp/demo-server
 /tmp/demo-server --http 8000
 ```
 
-[CHANGELOG.md](CHANGELOG.md) lists what changed in each release.
-
 ## License
 
 [MIT](LICENSE)
