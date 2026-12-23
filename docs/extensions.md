@@ -13,11 +13,7 @@ MCP extensions add features outside the core 2026-07-28 spec. This SDK supports 
 | Enterprise-managed authorization (SEP-990) | client | `mcp.http` | `auth/enterprise-managed-authorization` |
 | DPoP (SEP-1932) | client | `mcp.http` | `auth/dpop`, `auth/dpop-nonce` |
 
-The server extensions live in the separate `mcp.ext` package. Add it to `package.blood`:
-
-```rust
-Dep { name: "mcp.ext", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
-```
+The server extensions live in the separate `mcp.ext` package. Add it with the `blood pkg add` command in the [README](../README.md#installation).
 
 ## Tasks
 

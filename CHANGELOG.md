@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Breaking: `mcp.ext.task_fail` is now `mcp.ext.task_error`.
+- `mcp.http.Options.workers` sets how many requests each server thread runs at once on worker tasks. `0` runs handlers on the server thread, which is faster for quick handlers.
+- `mcp.CallToolResult.text_content()` returns a result's text.
 - `mcp.Handler.watch` runs alongside the server and announces changes made outside a request, through `mcp.Watch`. The demo server's new `demo://clock` resource uses it.
 - Breaking: `OAuth.client_credentials`, `client_credentials_jwt`, `jwt_bearer` and `enterprise` need `.with_issuer(issuer)`, and refuse to send credentials without it. Before, they sent them to whatever authorization server the MCP server named. `.with_any_issuer()` keeps the old behaviour for tests.
 - Fixed: integer `Mcp-Param-*` values past 2^53 matched different body values.

@@ -302,6 +302,19 @@ pub fn CallToolResult.json<T: std.Json>(value: T) -> CallToolResult {
     CallToolResult { content: [Content.Text { text: text.clone() }], structured_content: text }
 }
 
+/// The result's text blocks, one per line.
+pub fn CallToolResult.text_content(r: CallToolResult) -> str {
+    let out: str = ""
+    let first: bool = true
+    for c in r.content {
+        if c is .Text { text, .. } {
+            out = if first { text.clone() } else { "$out\n$text" }
+            first = false
+        }
+    }
+    out
+}
+
 /// The result of `tools/list`.
 @derive(std.Json, Eq, Show)
 @std.Json(rename_all: "camelCase")

@@ -1,9 +1,9 @@
 # Clients
 
-There are two clients with the same methods:
+There are two clients:
 
 - `mcp.Client<T>` works over any `mcp.Transport`. `mcp.with_stdio_client` starts a server process and gives you a client for it.
-- `mcp.http.Client` talks to a Streamable HTTP endpoint.
+- `mcp.http.Client` talks to a Streamable HTTP endpoint. It has the same request methods, plus `call_tool_with` and `request_with` for progress, `listen` for change notifications, and OAuth.
 
 Every request carries the 2026-07-28 `_meta`: the protocol version, the client's capabilities and its `Implementation`. There is no connect step.
 
@@ -14,9 +14,8 @@ let info = mcp.Implementation { name: "my-client", version: "1.0.0" }
 provide { mcp.ClientHandler.Refuse } {
     let summary: str = mcp.with_stdio_client(std.sys.command("/path/to/server"), info) { c =>
         let found = c.discover()?
-        let tools = c.list_tools()?
         let result = c.call_tool("add", r#"{"a":40,"b":2}"#)?
-        std.text.show(result.content)
+        result.text_content()
     }?
 }
 ```
@@ -38,11 +37,11 @@ A JSON-RPC error from the server fails with `jsonrpc.Error`, whose `code` and `m
 ```rust
 let c = mcp.http.Client.new("http://127.0.0.1:8000/mcp", info)
 provide { mcp.http.Plain, mcp.ClientHandler.Refuse } {
-    let tools = c.list_tools()?
+    for t in c.list_tools()?.tools { std.sys.Stdio.println(t.name) }
 }
 ```
 
-`mcp.http.Plain` provides plain-HTTP connections and DNS. `Client.new` allows `http://` only for loopback hosts; for anything else use `https://` with `http.tls.Live` in place of `http.TlsNone`, or `Client.with_config` to allow plain HTTP on a private network.
+`mcp.http.Plain` provides plain-HTTP connections and DNS (`http.TlsNone` and `http.DnsLookup`). `Client.new` allows `http://` only for loopback hosts. For `https://`, add Blood's TLS package with `blood pkg add http.tls` and provide `http.tls.Live` and `http.DnsLookup` instead of `mcp.http.Plain`; `http.tls.Live` also needs `std.sys.TlsRoots`. `Client.with_config` allows plain HTTP on a private network.
 
 The HTTP client also:
 

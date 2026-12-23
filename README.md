@@ -18,6 +18,7 @@
   <a href="docs/clients.md">Clients</a> ·
   <a href="docs/http.md">HTTP</a> ·
   <a href="docs/extensions.md">Extensions</a> ·
+  <a href="docs/testing.md">Testing</a> ·
   <a href="docs/benchmarks.md">Benchmarks</a>
 </p>
 
@@ -26,16 +27,17 @@ Bloody MCP follows the design of the official [TypeScript](https://github.com/mo
 ## Why use it
 
 - **The whole spec, tested.** Every check in the official conformance suite passes, for servers and clients, including all 25 authorization scenarios.
-- **Fast and small.** On one thread it matches Rust's rmcp; serving on all four cores of the test machine, it answers about 3 times as many requests. It stays under 3 MB of memory. See [Benchmarks](docs/benchmarks.md).
+- **Fast and small.** On the four cores of the test machine it answers more requests than Rust's rmcp, and about twice as many with handlers on the server threads. It stays under 10 MB of memory. See [Benchmarks](docs/benchmarks.md).
 - **Authorization built in.** OAuth 2.1 with PKCE for clients, bearer tokens and protected resource metadata for servers.
 - **Extensions when you want them.** Tasks, skills, events, client credentials, workload identity, enterprise-managed authorization and DPoP, in an opt-in package.
 
 | Throughput, 32 connections | req/s |
 |---|---:|
-| Bloody MCP, 4 threads | 113,576 |
-| Bloody MCP, 1 thread | 37,051 |
-| Rust rmcp 3.17.0 | 39,023 |
-| TypeScript SDK 2.6.0 | 1,950 |
+| Bloody MCP, 4 threads, handlers on the server threads | 94,926 |
+| Bloody MCP, 4 threads | 58,724 |
+| Bloody MCP, 1 server thread | 52,889 |
+| Rust rmcp 3.17.0 | 43,105 |
+| TypeScript SDK 2.6.0 | 2,021 |
 
 ## Packages
 
@@ -64,6 +66,17 @@ For HTTP, add `mcp.http`. The first time, `blood pkg add` stops and prints the `
 ```sh
 blood pkg add github:dbettin/blood-mcp-sdk --branch=main --path=pkg/mcp/http --name=mcp.http \
   --caps=.Clock --caps=.Fs --caps=.Net --caps=.Process --caps=.Random --caps=.Scheduler --caps=.Stdio
+```
+
+The grants go inside `Package { ... }`, next to `deps`:
+
+```rust
+grants: [
+    Grant { via: ["mcp.http", "http"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    Grant { via: ["mcp.http", "http", "schedule"], caps: [.Clock] }
+    Grant { via: ["mcp.http", "tls"], caps: [.Fs] }
+    Grant { via: ["mcp.http", "http", "tls.io"], caps: [.Fs, .Net] }
+]
 ```
 
 For the extensions, add `mcp.ext` the same way:
@@ -112,14 +125,36 @@ priv layer Weather: mcp.Handler {
 }
 
 pub fn main() -> u8 needs { std.sys.Stdio } {
-    let served: Option<()> = try {
+    try {
         provide { std.tasks.PoolTasks, Weather } { mcp.serve_stdio()? }
+        0
+    } catch {
+        std.sys.IoError { kind, path } => {
+            std.sys.Stdio.eprintln("weather: ${std.text.show(std.sys.IoError { kind, path })}")
+            1
+        },
     }
-    if served.is_none() { 1 } else { 0 }
 }
 ```
 
-`mcp.Args` writes the tool's input schema from `ForecastArgs`, and `params.input` answers bad arguments with a tool error the model can read ([Tool arguments](docs/servers.md#tool-arguments)). Serve it over HTTP with `mcp.http.serve(8000)` instead; it listens on loopback at `/mcp`. To use every core, call `mcp.http.serve_parallel` ([HTTP](docs/http.md)).
+`mcp.Args` writes the tool's input schema from `ForecastArgs`, and `params.input` answers bad arguments with a tool error the model can read ([Tool arguments](docs/servers.md#tool-arguments)).
+
+To serve the same layer over HTTP, call `mcp.http.serve`. It listens on loopback at `http://127.0.0.1:8000/mcp`; `mcp.http.serve_parallel` uses every core ([HTTP](docs/http.md)).
+
+```rust
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, mcp.http.Hooks } {
+    try {
+        provide { std.tasks.PoolTasks, Weather } { mcp.http.serve(8000)? }
+        0
+    } catch {
+        std.sys.IoError { kind, path } => {
+            std.sys.Stdio.eprintln("weather: ${std.text.show(std.sys.IoError { kind, path })}")
+            1
+        },
+        _ => 1,
+    }
+}
+```
 
 ### A client
 
@@ -127,9 +162,8 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
 let info = mcp.Implementation { name: "my-client", version: "1.0.0" }
 provide { mcp.ClientHandler.Refuse } {
     let text: str = mcp.with_stdio_client(std.sys.command("/path/to/server"), info) { c =>
-        let tools = c.list_tools()?
         let result = c.call_tool("forecast", r#"{"city":"Oslo"}"#)?
-        std.text.show(result.content)
+        result.text_content()
     }?
 }
 ```
@@ -140,6 +174,7 @@ Over HTTP:
 let c = mcp.http.Client.new("http://127.0.0.1:8000/mcp", info)
 provide { mcp.http.Plain, mcp.ClientHandler.Refuse } {
     let result = c.call_tool("forecast", r#"{"city":"Oslo"}"#)?
+    std.sys.Stdio.println(result.text_content())
 }
 ```
 
@@ -166,13 +201,6 @@ Checked with the official [conformance suite](https://github.com/modelcontextpro
 | Events (draft suite, conformance #541) | all 9 scenarios pass |
 
 CI also runs 48 interop tests against the official TypeScript SDK 2.6.0, in both directions over stdio and HTTP, and the demo server works with the Rust client (rmcp 3.17.0). Both official clients open with `initialize` by default, so they need their 2026-07-28 mode: `versionNegotiation: { mode: 'auto' }` in TypeScript, `ClientLifecycleMode::Discover` in rmcp.
-
-## Limitations
-
-- Change notifications come only from a request's `mcp.Context`, not from outside a request.
-- Over HTTP, only `tools/call` streams progress while it runs and can be cancelled; other requests answer when they finish.
-- No resumable SSE streams.
-- HTTPS and the JWT signatures use Blood's TLS and crypto packages, which are pre-alpha and unaudited. See [SECURITY.md](SECURITY.md).
 
 ## Development
 

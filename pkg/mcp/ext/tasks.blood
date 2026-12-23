@@ -41,7 +41,7 @@ pub struct Job {
 }
 
 /// Runs a task's work on a worker thread, reporting through [[task_status]], [[task_input]],
-/// [[task_complete]] and [[task_fail]]. A layer for it may only use `shareable` services.
+/// [[task_complete]] and [[task_error]]. A layer for it may only use `shareable` services.
 pub shareable service TaskWork {
     fn run(job: Job)
 }
@@ -502,7 +502,7 @@ pub fn task_input(task_id: str, requests: Vec<(str, mcp.InputRequest)>) -> Optio
     let asked: Vec<(str, str)> = []
     for r in requests { asked.push((r.0.clone(), std.json.encode(r.1))) }
     if TaskStore.ask(task_id, object_of(asked)) is .Err(why) {
-        task_fail(task_id, jsonrpc.RpcError.invalid_params(why))
+        task_error(task_id, jsonrpc.RpcError.invalid_params(why))
         return .None
     }
     loop {
@@ -520,7 +520,7 @@ pub fn task_complete(task_id: str, result: mcp.CallToolResult) needs { TaskStore
 }
 
 /// Fails the task with `error`, as if the tool call had failed with it.
-pub fn task_fail(task_id: str, error: jsonrpc.RpcError) needs { TaskStore } {
+pub fn task_error(task_id: str, error: jsonrpc.RpcError) needs { TaskStore } {
     let out: str = "{\"code\":${error.code},\"message\":${std.json.encode(error.message)}"
     if error.data is .Some(d) { out.push(",\"data\":$d") }
     out.push("}")

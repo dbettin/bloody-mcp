@@ -53,23 +53,16 @@ EOF
   fi
 done < add.sh
 
-# The quick start's server, plus the same handler served over HTTP.
-python3 - "$root/README.md" > main.blood <<'EOF'
+# The quick start's server, with its stdio main and then its HTTP main.
+for transport in serve_stdio "mcp.http.serve("; do
+  python3 - "$root/README.md" "$transport" > main.blood <<'EOF'
 import re, sys
 blocks = re.findall(r"```rust\n(.*?)```", open(sys.argv[1]).read(), re.S)
 server = next(b for b in blocks if "pub fn main" in b and "serve_stdio" in b)
-print("namespace app\n\n" + re.sub(r"^namespace \w+\n", "", server))
-print('''
-pub fn serve_http() -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks, mcp.http.Hooks } {
-    try {
-        provide { Weather } { mcp.http.serve(8000)? }
-        true
-    } catch {
-        std.sys.IoError { .. } => false,
-        _ => false,
-    }
-}''')
+main = next(b for b in blocks if "pub fn main" in b and sys.argv[2] in b)
+server = re.sub(r"^namespace \w+\n", "", server)
+print("namespace app\n\n" + server[:server.index("pub fn main")] + main[main.index("pub fn main"):])
 EOF
-
-blood check
+  blood check
+done
 echo "install: the README's install commands and quick start check against $rev"

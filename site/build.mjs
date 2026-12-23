@@ -51,6 +51,7 @@ const escape = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/
 
 function link(href) {
   if (/^https?:/.test(href)) return href;
+  href = href.replace(/^(\.\.\/)+/, '');
   const m = href.match(/^(?:docs\/)?([a-z-]+)\.md(#.*)?$/);
   if (m) return `${m[1]}.html${m[2] ?? ''}`;
   return `https://github.com/dbettin/blood-mcp-sdk/blob/main/${href}`;

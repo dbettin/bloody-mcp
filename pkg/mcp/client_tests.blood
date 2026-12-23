@@ -204,3 +204,9 @@ test "an unsupported-version error that lists this client's version is sent agai
         assert c.into_transport().sent.len() == 3
     }
 }
+
+test "text_content joins the text blocks and skips the rest" {
+    let r: CallToolResult = CallToolResult { content: [Content.Text { text: "" }, Content.Image { data: "AA==", mime_type: "image/png" }, Content.Text { text: "two" }] }
+    assert r.text_content() == "\ntwo"
+    assert CallToolResult {}.text_content() == ""
+}

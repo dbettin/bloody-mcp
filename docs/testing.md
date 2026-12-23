@@ -6,9 +6,10 @@
 
 ```rust
 test "add sums its arguments" {
+    let request: str = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"add","arguments":{"a":40,"b":2},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
     provide { Notes } {
         let out: std.bytes.Bytes = std.bytes.Bytes.new()
-        let _ = mcp.handle(request, mut out)
+        let _ = mcp.handle(std.bytes.of_str(request), mut out)
         assert out.to_str()?.contains("\"text\":\"42\"")
     }
 }
@@ -16,7 +17,7 @@ test "add sums its arguments" {
 
 For HTTP, `mcp.http.answer(body, headers, options)` returns the status, content type and body the endpoint would send. For a client, implement `mcp.Transport` (`send` and `receive`) over a list of canned replies; `pkg/mcp/client_tests.blood` does this.
 
-`mcp.audit_tools(tools)` lists what breaks the spec's rules for a tool list: bad or repeated names, and schemas or `meta` that aren't JSON objects. `mcp.http.audit_tools` also checks `x-mcp-header` annotations. Put one in a test over your handler's tools:
+`mcp.audit_tools(tools)` lists what breaks the spec's rules for a tool list: bad or repeated names, and schemas or `meta` that aren't JSON objects. `mcp.http.audit_tools` also checks `x-mcp-header` annotations; a server without `mcp.http` uses `mcp.audit_tools`. Put one in a test over your handler's tools:
 
 ```rust
 test "our tools pass the audit" {
@@ -52,7 +53,9 @@ The events scenarios exist only in an unreleased build of the suite (conformance
 
 ## Against the official SDKs
 
-`bash interop/run.sh` tests interop with the official TypeScript SDK (`@modelcontextprotocol/client` and `@modelcontextprotocol/server` 2.6.0, pinned in `interop/package.json`), and CI runs it after the conformance suite. It builds the Blood binaries, installs the SDK with `npm ci` and runs `node --test` in both directions. In one direction the TypeScript client, in `auto` mode and pinned to 2026-07-28, runs against the demo server over stdio and HTTP: discover, tools, a tool error, resources, prompts, progress and `subscriptions/listen`. Its `SkillsClient` also runs against the conformance server. In the other, `stdio_client` and `http_client` run against `interop/ts-server.mjs`, a TypeScript server with tools, a resource, a prompt and a tool that asks for elicitation. It needs `blood` and Node 22 on `PATH`.
+`bash interop/run.sh` tests interop with the official TypeScript SDK (`@modelcontextprotocol/client` and `@modelcontextprotocol/server` 2.6.0, pinned in `interop/package.json`), and CI runs it after the conformance suite. It builds the Blood binaries, installs the SDK with `npm ci` and runs `node --test` in both directions. It needs `blood` and Node 22 on `PATH`.
+
+In one direction the TypeScript client, in `auto` mode and pinned to 2026-07-28, runs against the demo server over stdio and HTTP: discover, tools, a tool error, resources, prompts, progress and `subscriptions/listen`. Its `SkillsClient` also runs against the conformance server. In the other, `stdio_client` and `http_client` run against `interop/ts-server.mjs`, a TypeScript server with tools, a resource, a prompt and a tool that asks for elicitation.
 
 The TypeScript client starts with `initialize` unless told otherwise, so set `versionNegotiation: { mode: 'auto' }`. In rmcp (3.17.0), which works with the demo server too, set `ClientLifecycleMode::Discover`.
 

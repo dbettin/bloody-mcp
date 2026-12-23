@@ -371,7 +371,7 @@ priv layer Work: mcp.ext.TaskWork needs { mcp.ext.TaskStore, std.sys.Clock } {
                 if mcp.ext.task_sleep(id, 1000) { mcp.ext.task_complete(id, mcp.CallToolResult.error("the job failed")) }
             },
             "protocol_error_job" => {
-                if mcp.ext.task_sleep(id, 200) { mcp.ext.task_fail(id, jsonrpc.RpcError.internal_error("internal failure while running the job")) }
+                if mcp.ext.task_sleep(id, 200) { mcp.ext.task_error(id, jsonrpc.RpcError.internal_error("internal failure while running the job")) }
             },
             "confirm_delete" => {
                 let file: str = string_arg(job.input, "filename") ?? ""
@@ -387,7 +387,7 @@ priv layer Work: mcp.ext.TaskWork needs { mcp.ext.TaskStore, std.sys.Clock } {
                 let name: str = (try std.json.decode<str>(job.input)).ok() ?? ""
                 if mcp.ext.task_sleep(id, 100) { mcp.ext.task_complete(id, mcp.CallToolResult.text("Hello, $name!")) }
             },
-            _ => mcp.ext.task_fail(id, jsonrpc.RpcError.internal_error("unknown job ${job.kind}")),
+            _ => mcp.ext.task_error(id, jsonrpc.RpcError.internal_error("unknown job ${job.kind}")),
         }
     }
 }

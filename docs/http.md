@@ -19,6 +19,7 @@ The function that calls `serve` lists `mcp.http.Hooks` in its `needs`; the progr
 | `allowed_hosts` | none | Host names allowed in the `Host` header besides loopback ones. Any other gets `403`. A server reached by name, such as `mcp.example.com`, lists it here. |
 | `allowed_origins` | none | Browser origins allowed besides loopback ones. Any other `Origin` gets `403`, which blocks DNS rebinding. |
 | `auth` | none | Require bearer tokens (below). |
+| `workers` | 16 | Requests each server thread runs at once on worker tasks, up to `mcp.http.HTTP_WORKERS`. `0` runs handlers on the server thread (below). |
 
 A server for other machines sets both `address` and `allowed_hosts`:
 
@@ -28,7 +29,11 @@ mcp.http.serve(8000, mcp.http.Options { address: "0.0.0.0", allowed_hosts: ["mcp
 
 The HTTP client is stricter about where it connects: it allows plain `http://` and private addresses only for a loopback URL ([Clients](clients.md#over-http)).
 
-`serve` accepts connections on one thread and runs requests on up to `mcp.http.HTTP_WORKERS` (16) worker tasks, so the caller provides `std.tasks.PoolTasks`. A slow handler holds up only its own request. When the client accepts `text/event-stream`, a request that reports progress or log messages is answered with an SSE stream as soon as it does; otherwise the answer is a single JSON object once the handler returns. A client that closes the connection cancels its request: `ctx.cancelled()` turns true. To use every core, call `serve_parallel` with a thread count:
+`serve` accepts connections on one thread and runs requests on up to 16 worker tasks, so the caller provides `std.tasks.PoolTasks`. A slow handler holds up only its own request, and a client that closes the connection cancels its request: `ctx.cancelled()` turns true.
+
+With `workers: 0`, handlers run on the server thread instead. That serves about twice as many requests per second on several threads ([Benchmarks](benchmarks.md)), but a slow handler holds up every request on its thread, progress arrives only with the answer, and hanging up doesn't cancel. It suits servers whose handlers answer quickly.
+
+To use every core, call `serve_parallel` with a thread count:
 
 ```rust
 provide { std.tasks.PoolTasks, Notes } { mcp.http.serve_parallel(8000, std.tasks.Tasks.width())? }
@@ -36,7 +41,7 @@ provide { std.tasks.PoolTasks, Notes } { mcp.http.serve_parallel(8000, std.tasks
 
 Each thread accepts its own connections on the same port (`SO_REUSEPORT`), and all of them call the same handler, so a handler layer may keep state only in `std.sync` types such as `Mutex`. A change notification reaches listen streams on the same thread at once and those on other threads within 20 ms. `serve_parallel_authorized` is the version that checks tokens.
 
-To mount the endpoint in a larger `http` server, provide the `mcp.http.Endpoint(options)` layer as its `http.Exchange`, with `mcp.http.Runner.Pool`, `mcp.http.Lane(options)`, `mcp.http.Fanout.None` and `mcp.http.Listeners.Local` next to it, and fork `mcp.http.run_requests(mcp.http.HTTP_WORKERS)` in the same scope as the server. `mcp.http.answer` answers a single request body without a server, which is how the tests drive it.
+To mount the endpoint in a larger `http` server, provide the `mcp.http.Endpoint(options)` layer as its `http.Exchange`, with `mcp.http.Runner.Pool`, `mcp.http.Lane(options)`, `mcp.http.Fanout.None` and `mcp.http.Listeners.Local` next to it, and fork `mcp.http.run_requests(options.workers)` in the same scope as the server. `mcp.http.answer` answers a single request body without a server, which is how the tests drive it.
 
 ## What the endpoint checks
 
@@ -48,6 +53,15 @@ Before a request reaches your handler, the endpoint refuses it when:
 - the body has no `_meta`, the wrong version or no client capabilities (`400`, `-32602` or `-32022`).
 
 An unknown method gets `404`. A request that needs a client capability the client didn't declare gets `400` with `-32021`.
+
+`Mcp-Name` is the tool or prompt name for `tools/call` and `prompts/get`, and the resource URI for `resources/read`. With `curl`:
+
+```sh
+curl http://127.0.0.1:8000/mcp \
+  -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+  -H 'MCP-Protocol-Version: 2026-07-28' -H 'Mcp-Method: tools/call' -H 'Mcp-Name: add' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"add","arguments":{"a":2,"b":3},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}'
+```
 
 Header values must be printable ASCII; anything else arrives base64-encoded as `=?base64?…?=`. Integer arguments match their header by value (`42` and `42.0`); strings and booleans must match exactly.
 
@@ -64,7 +78,7 @@ Header values must be printable ASCII; anything else arrives base64-encoded as `
 
 ## Responses
 
-A request is answered with one JSON object. A `tools/call` from a client that accepts `text/event-stream` runs on a worker: if the tool reports progress or logs before it finishes, the answer becomes an SSE stream that carries them as they happen and ends with the result. Closing that stream cancels the call, and `ctx.cancelled()` turns true. Other requests run on the connection's thread, and any progress they report comes as an SSE stream once they finish. `subscriptions/listen` opens an SSE stream that stays open until the client closes it.
+A request is answered with one JSON object. When the client accepts `text/event-stream` and the handler reports progress or log messages before it finishes, the answer becomes an SSE stream that carries them as they happen and ends with the result. Closing that stream cancels the request. `subscriptions/listen` opens an SSE stream that stays open until the client closes it.
 
 ## Authorization
 
