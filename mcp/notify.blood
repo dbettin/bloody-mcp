@@ -32,6 +32,8 @@ pub struct Context {
     priv streamed: Option<u64> = .None
     /// The request's JSON-RPC ID as JSON text.
     priv request_id: str = "null"
+    /// Scopes a handler required that the request's token lacks.
+    priv missing_scopes: Vec<str> = []
 }
 
 /// A verified access token, for a request that came with one.
@@ -101,6 +103,26 @@ pub fn Context.client_has(c: Context, capability: str) -> bool {
 /// `capability`.
 pub fn Context.require(c: Context, capability: str) fails { jsonrpc.RpcError } {
     if !c.client_has(capability) { fail missing_client_capability(capability) }
+}
+
+/// Fails unless the request's token carries every scope in `scopes`. Over Streamable HTTP the
+/// endpoint then answers `403` with an `insufficient_scope` challenge naming the scopes, so the
+/// client can get a token with more access and retry. A request without a token, such as one
+/// over stdio, passes.
+pub fn Context.require_scopes(mut c: Context, scopes: Vec<str>) fails { jsonrpc.RpcError } {
+    let .Some(info) = c.auth else { return }
+    let missing: Vec<str> = []
+    for s in scopes {
+        if !info.scopes.contains(s) { missing.push(s.clone()) }
+    }
+    if missing.is_empty() { return }
+    c.missing_scopes = missing.clone()
+    fail jsonrpc.RpcError.new(jsonrpc.ERR_INVALID_REQUEST, "Insufficient scope: ${std.text.join(missing, " ")}")
+}
+
+/// The scopes [[Context.require_scopes]] found missing.
+pub fn Context.missing_scopes(c: Context) -> Vec<str> {
+    c.missing_scopes.clone()
 }
 
 /// Sends `notifications/message` with `data` (JSON text) when the client asked for logs at

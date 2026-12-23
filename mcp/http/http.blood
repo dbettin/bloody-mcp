@@ -90,6 +90,9 @@ pub layer Endpoint(options: Options): http.Exchange needs { mcp.Handler, http.Ss
             }
         }
         let reply: Reply = answer_with(body, headers, options, mut ctx)
+        if options.auth is .Some(a) && !ctx.missing_scopes().is_empty() {
+            return http.Outcome.Reply(scope_challenge(a, ctx.auth_info(), ctx.missing_scopes()).response())
+        }
         let changes: Vec<mcp.Change> = ctx.changes()
         if !changes.is_empty() { Listeners.publish(changes) }
         if reply.status == 200 && ctx.streamed() is .Some(stream) {

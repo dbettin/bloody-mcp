@@ -114,6 +114,17 @@ provide { Notes, mcp.http.Tokens.Jwt(trust) } {
 
 It accepts ES256, ES384, RS256 to RS512 and PS256 to PS512 signatures, and refuses `none`, shared-secret algorithms and a key used with an algorithm it wasn't published for. `iss` must equal `issuer` and `aud` must hold `audience`. `exp` is required, and `exp`, `nbf` and `iat` allow `leeway_s` seconds of clock skew (60 by default). Scopes come from `scope` or `scp`, the client from `client_id` or `azp`, and the subject from `sub`. The keys are fetched once; build a new `Trust` when the authorization server rotates them. `KeySet.parse` reads a JWK Set you already have.
 
+A tool that needs more than the endpoint's `required_scopes` asks for them itself:
+
+```rust
+"delete_note" => {
+    ctx.require_scopes(["notes:write"])?
+    // ...
+},
+```
+
+When the token lacks one, the endpoint answers `403` with an `insufficient_scope` challenge. Its `scope` lists the endpoint's required scopes, the token's current scopes and the missing ones, so a client that asks for a new token keeps the access it had. The Blood OAuth client handles this and retries once. Over stdio, where there is no token, `require_scopes` always passes.
+
 Set `subject` to the user the token stands for, such as the JWT's `sub` claim. Tasks and event subscriptions belong to the client and subject, so they survive a token refresh. Without a subject they belong to the exact token, and a refreshed token can't see them.
 
 The SDK doesn't include an authorization server. For the client side, see [Clients](clients.md#authorization).

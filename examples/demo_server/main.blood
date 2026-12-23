@@ -1,10 +1,12 @@
 /// An MCP server with tools, a resource and a prompt, over stdio or Streamable HTTP. `countdown`
 /// reports progress; `flip` turns the `farewell` tool on or off and tells listening clients.
+/// With a token, `flip` needs the `demo:write` scope.
 ///
 ///     blood build demo_server.main -o /tmp/demo-server
 ///     /tmp/demo-server              # stdio
 ///     /tmp/demo-server --http 8000  # http://127.0.0.1:8000/mcp
 ///     DEMO_TOKEN=secret /tmp/demo-server --http 8000  # the same, requiring `Bearer secret`
+///     DEMO_TOKEN=secret DEMO_SCOPES=demo:write /tmp/demo-server --http 8000  # and granting a scope
 ///     DEMO_THREADS=1 /tmp/demo-server --http 8000      # on one thread instead of one per CPU
 namespace demo_server
 
@@ -87,6 +89,7 @@ priv layer Demo: mcp.Handler {
                 mcp.CallToolResult.text("counted down from ${args.n}")
             },
             "flip" => {
+                ctx.require_scopes(["demo:write"])?
                 let on: bool = std.sync.Mutex.with<bool, bool>(farewell, |mut on: bool| -> bool {
                     on = !on
                     on
@@ -134,12 +137,12 @@ priv layer Demo: mcp.Handler {
     }
 }
 
-/// Accepts only `token`, as if an authorization server had issued it for `resource`. Set
-/// `DEMO_TOKEN` to require it over HTTP.
-priv layer OneToken(move token: str, move resource: str): mcp.http.Tokens {
+/// Accepts only `token`, with `scopes`, as if an authorization server had issued it for
+/// `resource`. Set `DEMO_TOKEN` to require it over HTTP and `DEMO_SCOPES` to grant scopes.
+priv layer OneToken(move token: str, move scopes: Vec<str>, move resource: str): mcp.http.Tokens {
     fn verify(given: str) -> mcp.AuthInfo fails { mcp.http.TokenError } {
         if given != token { fail mcp.http.TokenError { message: "unknown token" } }
-        mcp.AuthInfo { token: given.clone(), expires_at: std.i64.MAX, resource: .Some(resource.clone()) }
+        mcp.AuthInfo { token: given.clone(), scopes: scopes.clone(), expires_at: std.i64.MAX, resource: .Some(resource.clone()) }
     }
 }
 
@@ -160,7 +163,11 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Pol
                     if std.sys.Env.var("DEMO_TOKEN") is .Some(token) {
                         let resource: str = "http://127.0.0.1:$port/mcp"
                         let auth: mcp.http.Auth = mcp.http.Auth { resource: resource.clone(), authorization_servers: ["https://auth.example.com"] }
-                        provide { OneToken(move token, move resource) } { mcp.http.serve_parallel_authorized(port, threads, mcp.http.Options { auth: .Some(auth) })? }
+                        let scopes: Vec<str> = []
+                        for s in (std.sys.Env.var("DEMO_SCOPES") ?? "").split(" ") {
+                            if !s.is_empty() { scopes.push(s.clone()) }
+                        }
+                        provide { OneToken(move token, move scopes, move resource) } { mcp.http.serve_parallel_authorized(port, threads, mcp.http.Options { auth: .Some(auth) })? }
                     } else {
                         mcp.http.serve_parallel(port, threads)?
                     }

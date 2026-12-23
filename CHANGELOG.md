@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Tool schemas from Blood types: `@derive(std.Json, mcp.Args)`, `mcp.Tool.of<T>` and `params.input<T>()`. Bad arguments come back as a tool error naming the field.
+- `ctx.require_scopes` for per-tool scopes; over HTTP a missing scope gets a `403` step-up challenge.
 - `mcp.http.Tokens.Jwt` verifies JWT access tokens against an authorization server's JWK Set.
 - `mcp.http.Options.allowed_hosts`: requests whose `Host` isn't loopback or listed are refused.
 - `mcp.AuthInfo.subject`: tasks and event subscriptions stay with their owner across token refreshes.

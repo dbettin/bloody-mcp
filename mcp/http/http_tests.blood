@@ -232,3 +232,23 @@ test "a bearer token is checked for its resource, expiry and scopes" {
         }
     }
 }
+
+test "a tool's missing scopes are asked for on top of the token's" {
+    let ctx: mcp.Context = mcp.Context.new()
+    ctx.require_scopes(["write"])?
+    assert ctx.missing_scopes().is_empty()
+    let info: mcp.AuthInfo = mcp.AuthInfo { token: "t", scopes: ["read", "files"], expires_at: 0 }
+    ctx = ctx.with_auth(info)
+    ctx.require_scopes(["read"])?
+    let refused: bool = try {
+        ctx.require_scopes(["read", "write", "admin"])?
+        false
+    } catch {
+        jsonrpc.RpcError { .. } => true,
+    }
+    assert refused
+    assert ctx.missing_scopes() == ["write", "admin"]
+    let r: Reply = scope_challenge(test_auth(["read"]), .Some(info), ctx.missing_scopes())
+    assert r.status == 403
+    assert r.headers[0].1 == "Bearer error=\"insufficient_scope\", error_description=\"Insufficient scope\", scope=\"read files write admin\", resource_metadata=\"https://api.example.com/.well-known/oauth-protected-resource/mcp\""
+}

@@ -98,15 +98,30 @@ pub fn authorize(authorization: Option<str>, auth: Auth) -> Result<mcp.AuthInfo,
     .Ok(info)
 }
 
-priv fn challenge(status: u16, error: str, description: str, auth: Auth) -> Reply {
-    let value: str = "Bearer error=\"${quoted(error)}\", error_description=\"${quoted(description)}\""
-    if !auth.required_scopes.is_empty() {
-        let scopes: str = ""
-        for s in auth.required_scopes {
-            if !scopes.is_empty() { scopes.push(" ") }
-            scopes.push(s)
+/// The `403` for a request whose handler needed scopes the token lacks. The challenge asks
+/// for those scopes on top of the ones the token has and the endpoint requires, so the client
+/// doesn't lose access it already had.
+pub fn scope_challenge(auth: Auth, info: Option<mcp.AuthInfo>, missing: Vec<str>) -> Reply {
+    let scopes: Vec<str> = auth.required_scopes.clone()
+    if info is .Some(i) {
+        for s in i.scopes {
+            if !scopes.contains(s) { scopes.push(s.clone()) }
         }
-        value.push(", scope=\"${quoted(scopes)}\"")
+    }
+    for s in missing {
+        if !scopes.contains(s) { scopes.push(s.clone()) }
+    }
+    challenge_with(403, "insufficient_scope", "Insufficient scope", auth, scopes)
+}
+
+priv fn challenge(status: u16, error: str, description: str, auth: Auth) -> Reply {
+    challenge_with(status, error, description, auth, auth.required_scopes)
+}
+
+priv fn challenge_with(status: u16, error: str, description: str, auth: Auth, scopes: Vec<str>) -> Reply {
+    let value: str = "Bearer error=\"${quoted(error)}\", error_description=\"${quoted(description)}\""
+    if !scopes.is_empty() {
+        value.push(", scope=\"${quoted(std.text.join(scopes, " "))}\"")
     }
     value.push(", resource_metadata=\"${quoted(metadata_url(auth))}\"")
     let body: str = "{\"error\":${std.json.encode(error)},\"error_description\":${std.json.encode(description)}}"

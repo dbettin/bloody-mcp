@@ -164,14 +164,14 @@ Checked with the official [conformance suite](https://github.com/modelcontextpro
 | Extensions | all 13 server and 10 client scenarios pass |
 | Events (draft suite, conformance #541) | all 9 scenarios pass |
 
-The demo server also works with the official TypeScript client (2.6.0) and Rust client (rmcp 3.17.0) over stdio and HTTP. Both open with `initialize` by default, so they need their 2026-07-28 mode: `versionNegotiation: { mode: 'auto' }` in TypeScript, `ClientLifecycleMode::Discover` in rmcp.
+CI also runs 48 interop tests against the official TypeScript SDK 2.6.0, in both directions over stdio and HTTP, and the demo server works with the Rust client (rmcp 3.17.0). Both official clients open with `initialize` by default, so they need their 2026-07-28 mode: `versionNegotiation: { mode: 'auto' }` in TypeScript, `ClientLifecycleMode::Discover` in rmcp.
 
 ## Limitations
 
 - Progress is sent when a tool returns, just ahead of its result, not while it runs.
 - Change notifications come only from a request's `mcp.Context`, not from outside a request.
 - No cancellation of in-flight requests and no resumable SSE streams.
-- HTTPS and the ES256 signatures use Blood's TLS and crypto packages, which are pre-alpha and unaudited. See [SECURITY.md](SECURITY.md).
+- HTTPS and the JWT signatures use Blood's TLS and crypto packages, which are pre-alpha and unaudited. See [SECURITY.md](SECURITY.md).
 
 ## Development
 
