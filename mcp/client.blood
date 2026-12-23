@@ -349,9 +349,8 @@ priv fn members(params: str) -> str fails { jsonrpc.Error } {
 /// line. The server's stderr goes to this process's stderr.
 pub linear struct ChildProcess {
     priv child: std.sys.IoChild
-    priv pending: std.bytes.Bytes
-    /// How much of `pending` holds no newline.
-    priv scanned: u64 = 0
+    priv lines: Lines = Lines {}
+    priv chunk: std.bytes.Bytes = std.bytes.Bytes.new()
 }
 
 /// Starts `cmd` as an MCP server.
@@ -363,7 +362,7 @@ pub fn ChildProcess.spawn(cmd: std.sys.Command) -> ChildProcess needs { std.sys.
         own_group: true,
         reset_sigpipe: true,
     }
-    ChildProcess { child: std.sys.spawn_io(cmd, options)?, pending: std.bytes.Bytes.new() }
+    ChildProcess { child: std.sys.spawn_io(cmd, options)? }
 }
 
 /// Closes the server's stdin, which asks it to exit, and waits up to `grace_ms` for it before
@@ -389,19 +388,14 @@ impl Transport for ChildProcess {
 
     fn receive(mut t: ChildProcess) -> Option<str> fails { std.sys.IoError } {
         loop {
-            let nl: u64 = std.bytes.find_byte(t.pending.view_of(), t.scanned, t.pending.len(), '\n')
-            if nl < t.pending.len() {
-                let line: str = t.pending.to_str_range(0, nl) ?? ""
-                t.pending.consume(nl + 1)
-                t.scanned = 0
+            if t.lines.next()? is .Some(bytes) {
+                let line: str = std.text.from_utf8(bytes) ?? ""
                 if line.trim().is_empty() { continue }
                 return .Some(line)
             }
-            t.scanned = t.pending.len()
-            if t.scanned > MAX_LINE_BYTES { fail std.sys.IoError { kind: .Invalid, path: "" } }
-            if t.child.read_stdout_some(mut t.pending)? == 0 {
-                return .None
-            }
+            t.chunk.clear()
+            if t.child.read_stdout_some(mut t.chunk)? == 0 { return .None }
+            t.lines.push(t.chunk.view_of())
         }
     }
 }

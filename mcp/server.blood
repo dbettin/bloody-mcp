@@ -527,36 +527,35 @@ priv layer Listening.Memory: Listening {
 
 /// Reads stdin until it closes, handing each line to a worker.
 priv fn read_lines(jobs: std.sync.Channel<Job>, out: std.sync.Channel<str>, done: std.sync.Channel<jsonrpc.Id>) needs { Handler, Listening, std.sys.Stdio } fails { std.sys.IoError } {
-    let input: std.bytes.Bytes = std.bytes.Bytes.new()
+    let lines: Lines = Lines {}
+    let chunk: std.bytes.Bytes = std.bytes.Bytes.new()
     let running: Vec<InFlight> = Vec.new_linear<InFlight>()
-    let scanned: u64 = 0
     let failed: Option<std.sys.IoError> = .None
     loop {
+        chunk.clear()
         let n: u64 = try {
-            std.sys.Stdio.read_in(mut input)?
+            std.sys.Stdio.read_in(mut chunk)?
         } catch {
             std.sys.IoError { kind, path } => {
                 failed = .Some(std.sys.IoError { kind, path })
                 break
             },
         }
-        loop (start: u64 = 0) {
-            let nl: u64 = std.bytes.find_byte(input.view_of(), if start > scanned { start } else { scanned }, input.len(), '\n')
-            if nl == input.len() {
-                input.consume(start)
-                scanned = input.len()
-                break
+        lines.push(chunk.view_of())
+        loop {
+            let next: Result<Option<Vec<u8>>, std.sys.IoError> = try lines.next()
+            match next {
+                .Ok(.Some(line)) => take_line(line, jobs, out, done, mut running),
+                .Ok(.None) => break,
+                .Err(e) => {
+                    failed = .Some(e)
+                    break
+                },
             }
-            take_line(input.view_range(start, nl), jobs, out, done, mut running)
-            scanned = 0
-            continue(nl + 1)
         }
-        if scanned > MAX_LINE_BYTES {
-            failed = .Some(std.sys.IoError { kind: .Invalid, path: "" })
-            break
-        }
+        if failed.is_some() { break }
         if n == 0 {
-            take_line(input.view_of(), jobs, out, done, mut running)
+            take_line(lines.rest(), jobs, out, done, mut running)
             break
         }
     }

@@ -122,3 +122,56 @@ test "challenge parameters are read quoted or bare, in any case, and not from in
     assert challenge_param(r#"Bearer error_description="Jeton expiré", scope="lecture""#, "scope") == .Some("lecture")
     assert challenge_param("Bearer é", "scope") == .None
 }
+
+/// An event stream with a comment, CRLF and LF endings, a multi-line `data`, an event of another
+/// type, events without an `event` field, and multi-byte UTF-8.
+priv const EVENTS: str = ": hello\r\nevent: message\r\ndata: {\"a\":1}\r\n\r\nid: 7\ndata: {\"b\":\ndata: \"é😀\"}\n\nevent: other\ndata: {\"skip\":1}\n\ndata: {\"c\":3}\n\n"
+
+/// The messages in [[EVENTS]], by hand.
+priv fn event_messages() -> Vec<str> {
+    ["{\"a\":1}", "{\"b\":\n\"é😀\"}", "{\"c\":3}"]
+}
+
+/// What a `Reader` for `content_type` makes of `body` arriving in pieces cut at `cuts`.
+priv fn read_body(content_type: str, body: str, cuts: Vec<u64>) -> Vec<str> fails { jsonrpc.Error } {
+    let bytes: [u8] = std.bytes.of_str(body)
+    let r: Reader = Reader.new(content_type)
+    let out: Vec<str> = []
+    let from: u64 = 0
+    let ends: Vec<u64> = cuts.clone()
+    ends.push(bytes.len())
+    for to in ends {
+        for m in r.feed(bytes[from..to])? { out.push(m.clone()) }
+        from = to
+    }
+    for m in r.finish() { out.push(m.clone()) }
+    out
+}
+
+test "event stream messages come out the same wherever the body is cut" {
+    assert read_body("text/event-stream", EVENTS, [])? == event_messages()
+    for i in 0..EVENTS.len() + 1 {
+        assert read_body("text/event-stream", EVENTS, [i])? == event_messages()
+    }
+    let seed: u64 = 0x2545f4914f6cdd1d
+    for _ in 0u64..300 {
+        let cuts: Vec<u64> = []
+        let at: u64 = 0
+        loop {
+            seed = seed ^ (seed << 13)
+            seed = seed ^ (seed >> 7)
+            seed = seed ^ (seed << 17)
+            at += seed % 7
+            if at > EVENTS.len() { break }
+            cuts.push(at)
+        }
+        assert read_body("text/event-stream; charset=utf-8", EVENTS, cuts)? == event_messages()
+    }
+}
+
+test "a JSON body comes out whole wherever it is cut" {
+    let body: str = "{\"jsonrpc\":\"2.0\",\"result\":{\"text\":\"é😀\"},\"id\":1}"
+    for i in 0..body.len() + 1 {
+        assert read_body("application/json", body, [i])? == [body.clone()]
+    }
+}

@@ -1,0 +1,50 @@
+namespace mcp
+
+/// A stream with CRLF endings, blank lines, multi-byte UTF-8 and no final newline.
+priv const STREAM: str = "{\"a\":1}\n\r\n{\"é\":\"日本\"}\r\n\n{\"b\":\"x😀\"}\n{\"tail\":true}"
+
+/// The lines of [[STREAM]] and what is left after them, by hand.
+priv fn stream_lines() -> Vec<str> {
+    ["{\"a\":1}", "\r", "{\"é\":\"日本\"}\r", "", "{\"b\":\"x😀\"}", "rest:{\"tail\":true}"]
+}
+
+/// What `Lines` makes of `stream` arriving in pieces cut at `cuts`, in order.
+priv fn read_in_pieces(stream: str, cuts: Vec<u64>) -> Vec<str> fails { std.sys.IoError } {
+    let bytes: [u8] = std.bytes.of_str(stream)
+    let lines: Lines = Lines {}
+    let out: Vec<str> = []
+    let from: u64 = 0
+    let ends: Vec<u64> = cuts.clone()
+    ends.push(bytes.len())
+    for to in ends {
+        lines.push(bytes[from..to])
+        from = to
+        while lines.next()? is .Some(line) { out.push(std.text.from_utf8(line) ?? "<not UTF-8>") }
+    }
+    out.push("rest:${std.text.from_utf8(lines.rest()) ?? "<not UTF-8>"}")
+    out
+}
+
+test "lines come out the same wherever the stream is cut once" {
+    assert read_in_pieces(STREAM, [])? == stream_lines()
+    for i in 0..STREAM.len() + 1 {
+        assert read_in_pieces(STREAM, [i])? == stream_lines()
+    }
+}
+
+test "lines come out the same for seeded random cuts" {
+    let seed: u64 = 0x9e3779b97f4a7c15
+    for _ in 0u64..300 {
+        let cuts: Vec<u64> = []
+        let at: u64 = 0
+        loop {
+            seed = seed ^ (seed << 13)
+            seed = seed ^ (seed >> 7)
+            seed = seed ^ (seed << 17)
+            at += seed % 9
+            if at > STREAM.len() { break }
+            cuts.push(at)
+        }
+        assert read_in_pieces(STREAM, cuts)? == stream_lines()
+    }
+}

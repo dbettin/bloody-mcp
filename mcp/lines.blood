@@ -1,0 +1,39 @@
+/// Newline-delimited messages from a byte stream that arrives in pieces, for both ends of a
+/// stdio connection.
+namespace mcp
+
+struct Lines {
+    pending: std.bytes.Bytes = std.bytes.Bytes.new()
+    /// How much of `pending` is known to hold no newline.
+    scanned: u64 = 0
+}
+
+/// Appends the next piece of the stream.
+fn Lines.push(mut l: Lines, bytes: [u8]) {
+    l.pending.push_bytes(bytes)
+}
+
+/// The next whole line, without its `\n`; `.None` until one has arrived. Fails `Invalid` once
+/// the unfinished line is longer than [[MAX_LINE_BYTES]].
+fn Lines.next(mut l: Lines) -> Option<Vec<u8>> fails { std.sys.IoError } {
+    let nl: u64 = std.bytes.find_byte(l.pending.view_of(), l.scanned, l.pending.len(), '\n')
+    if nl == l.pending.len() {
+        l.scanned = l.pending.len()
+        if l.scanned > MAX_LINE_BYTES { fail std.sys.IoError { kind: .Invalid, path: "" } }
+        return .None
+    }
+    let line: std.bytes.Bytes = std.bytes.Bytes.new()
+    line.push_bytes(l.pending.view_range(0, nl))
+    l.pending.consume(nl + 1)
+    l.scanned = 0
+    .Some(line.into_vec())
+}
+
+/// What is left after the stream ended without a final newline.
+fn Lines.rest(mut l: Lines) -> Vec<u8> {
+    let rest: std.bytes.Bytes = std.bytes.Bytes.new()
+    rest.push_bytes(l.pending.view_of())
+    l.pending.clear()
+    l.scanned = 0
+    rest.into_vec()
+}
