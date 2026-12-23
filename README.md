@@ -26,13 +26,14 @@ Bloody MCP follows the design of the official [TypeScript](https://github.com/mo
 ## Why use it
 
 - **The whole spec, tested.** Every check in the official conformance suite passes, for servers and clients, including all 25 authorization scenarios.
-- **Fast and small.** About 3 times rmcp's throughput on four cores, in under 3 MB of memory. See [Benchmarks](docs/benchmarks.md).
+- **Fast and small.** On one thread it matches Rust's rmcp; serving on all four cores of the test machine, it answers about 3 times as many requests. It stays under 3 MB of memory. See [Benchmarks](docs/benchmarks.md).
 - **Authorization built in.** OAuth 2.1 with PKCE for clients, bearer tokens and protected resource metadata for servers.
 - **Extensions when you want them.** Tasks, skills, events, client credentials, workload identity, enterprise-managed authorization and DPoP, in an opt-in package.
 
 | Throughput, 32 connections | req/s |
 |---|---:|
 | Bloody MCP, 4 threads | 113,576 |
+| Bloody MCP, 1 thread | 37,051 |
 | Rust rmcp 3.17.0 | 39,023 |
 | TypeScript SDK 2.6.0 | 1,950 |
 

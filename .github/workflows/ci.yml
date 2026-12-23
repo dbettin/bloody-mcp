@@ -46,7 +46,7 @@ jobs:
         run: blood check
 
       - name: Lint
-        run: blood lint mcp mcp.http conformance_client conformance_server demo_server http_client stdio_client
+        run: blood lint mcp mcp.http mcp.ext conformance_client conformance_server demo_server http_client stdio_client
 
       - name: Test
         run: blood test
@@ -72,6 +72,16 @@ jobs:
         run: |
           npx -y "@modelcontextprotocol/conformance@${CONFORMANCE_VERSION}" client \
             --command "$PWD/bin/conformance-client" --requirements "$SPEC_VERSION" -o conformance-results/client
+
+      - name: Extension conformance
+        run: |
+          kit="@modelcontextprotocol/conformance@${CONFORMANCE_VERSION}"
+          for s in $(npx -y "$kit" list | sed -n '1,/Client scenarios/p' | awk '/\[extension\]/ {print $2}'); do
+            npx -y "$kit" server --url http://localhost:8765/mcp --scenario "$s" -o "conformance-results/ext-server"
+          done
+          for s in $(npx -y "$kit" list | sed -n '/Client scenarios/,$p' | awk '/\[extension\]/ {print $2}'); do
+            npx -y "$kit" client --command "$PWD/bin/conformance-client" --scenario "$s" -o "conformance-results/ext-client"
+          done
 
       - name: Upload conformance results
         if: always()

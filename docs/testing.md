@@ -36,7 +36,9 @@ At 2026-07-28 the server passes all 120 checks. The client passes all 33 client 
 - `tools_call`, `request-metadata`, `sep-2322-client-request-state`, `http-standard-headers`, `http-custom-headers`, `http-invalid-tool-headers`, `json-schema-ref-no-deref` and `json-schema-2020-12-preservation`;
 - the 25 `auth/*` scenarios: metadata discovery, client ID metadata documents, scopes and step-up, the three token endpoint auth methods, pre-registration, `offline_access`, switching authorization servers, and refusing a mismatched resource, issuer or `iss`.
 
-The extension scenarios (tasks, skills, DPoP, client credentials, enterprise authorization) aren't part of 2026-07-28 and aren't implemented.
+The extension scenarios aren't part of 2026-07-28, so CI runs them one by one after the core suite. All of them pass: 13 server scenarios for tasks and skills, and 10 client scenarios for skills, client credentials, workload identity, enterprise-managed authorization and DPoP.
+
+The events scenarios exist only in an unreleased build of the suite (conformance pull request #541). Build that branch and run `events-discovery`, `events-poll`, `events-push`, `events-webhook`, `events-webhook-delivery` and the four `events-client-*` scenarios the same way; all nine pass.
 
 ## Against the official SDKs
 
