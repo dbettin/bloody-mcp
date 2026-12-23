@@ -1,10 +1,10 @@
 /// The client side of the skills extension: the entries `skills/list` and `skills/get` return,
 /// and the checks a host runs on each file before using it.
-namespace mcp.ext
+namespace mcp.ext.skills
 
 /// One skill as `skills/list` and `skills/get` describe it.
 @derive(std.Json, Eq, Show)
-pub struct SkillEntry {
+pub struct Entry {
     /// The URI of the skill's `SKILL.md`.
     pub uri: str
     /// The `SKILL.md` frontmatter as a JSON object.
@@ -18,20 +18,20 @@ pub struct SkillEntry {
 /// A page of `skills/list`.
 @derive(std.Json, Eq, Show)
 @std.Json(rename_all: "camelCase")
-pub struct ListSkillsResult {
-    pub skills: Vec<SkillEntry> = []
+pub struct ListResult {
+    pub skills: Vec<Entry> = []
     @std.Json(omit_empty: true)
     pub next_cursor: Option<str> = .None
 }
 
 /// The answer to `skills/get`.
 @derive(std.Json, Eq, Show)
-pub struct GetSkillResult {
-    pub skill: SkillEntry
+pub struct GetResult {
+    pub skill: Entry
 }
 
 /// The URIs of the skill's files, `SKILL.md` included; none for a dynamic skill.
-pub fn SkillEntry.files(e: SkillEntry) -> Vec<str> {
+pub fn Entry.files(e: Entry) -> Vec<str> {
     let out: Vec<str> = []
     for item in manifest(e) { out.push(item.0.clone()) }
     out
@@ -40,7 +40,7 @@ pub fn SkillEntry.files(e: SkillEntry) -> Vec<str> {
 /// Checks `contents`, read from `uri`, against the entry before the host uses it: the file must
 /// be in the manifest with the same size and SHA-256 digest, and `SKILL.md` must carry the same
 /// frontmatter as the entry. A dynamic skill skips the size and digest. Returns why it fails.
-pub fn SkillEntry.verify(e: SkillEntry, uri: str, contents: mcp.ResourceContents) -> Result<(), str> {
+pub fn Entry.verify(e: Entry, uri: str, contents: mcp.ResourceContents) -> Result<(), str> {
     let bytes: Vec<u8> = if contents.text is .Some(t) {
         std.bytes.of_str(t)
     } else if contents.blob is .Some(b) {
@@ -63,7 +63,7 @@ pub fn SkillEntry.verify(e: SkillEntry, uri: str, contents: mcp.ResourceContents
 }
 
 /// The manifest as `(uri, size, digest)`.
-priv fn manifest(e: SkillEntry) -> Vec<(str, u64, str)> {
+priv fn manifest(e: Entry) -> Vec<(str, u64, str)> {
     let out: Vec<(str, u64, str)> = []
     try {
         let c: std.json.Cursor = std.json.Cursor.new(e.resources)
@@ -78,7 +78,7 @@ priv fn manifest(e: SkillEntry) -> Vec<(str, u64, str)> {
     out
 }
 
-priv fn listed_file(e: SkillEntry, uri: str) -> Option<(str, u64, str)> {
+priv fn listed_file(e: Entry, uri: str) -> Option<(str, u64, str)> {
     for item in manifest(e) {
         if item.0 == uri { return .Some(item.clone()) }
     }

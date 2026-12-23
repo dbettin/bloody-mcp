@@ -45,7 +45,7 @@ Bloody MCP follows the design of the official [TypeScript](https://github.com/mo
 |---|---|
 | `mcp` | Protocol types, servers (`mcp.Handler`, `mcp.serve_stdio`) and clients (`mcp.Client`, `mcp.with_stdio_client`). |
 | `mcp.http` | Streamable HTTP: `serve`, `serve_parallel` and `mcp.http.Client`, with OAuth on both sides. |
-| `mcp.ext` | Opt-in extensions: tasks, skills and events. The authorization extensions live in `mcp.http`. |
+| `mcp.ext.tasks`, `mcp.ext.skills`, `mcp.ext.events`, `mcp.ext.apps` | Opt-in extensions, one package each. The authorization extensions live in `mcp.http`. |
 
 Only 2026-07-28 is supported. There is no `initialize` handshake: every request carries its protocol version, client capabilities and client info in `_meta`. Requests at older versions get Unsupported protocol version (`-32022`).
 
@@ -79,10 +79,16 @@ grants: [
 ]
 ```
 
-For the extensions, add `mcp.ext` the same way:
+Each extension is its own package, so add only the ones you use. Events works over HTTP and needs `mcp.http`; the others need only `mcp`:
 
 ```sh
-blood pkg add github:dbettin/blood-mcp-sdk --branch=main --path=pkg/mcp/ext --name=mcp.ext \
+blood pkg add github:dbettin/blood-mcp-sdk --branch=main --path=pkg/mcp/ext/tasks --name=mcp.ext.tasks \
+  --caps=.Clock --caps=.Process --caps=.Random --caps=.Scheduler --caps=.Stdio
+blood pkg add github:dbettin/blood-mcp-sdk --branch=main --path=pkg/mcp/ext/skills --name=mcp.ext.skills \
+  --caps=.Clock --caps=.Process --caps=.Random --caps=.Scheduler --caps=.Stdio
+blood pkg add github:dbettin/blood-mcp-sdk --branch=main --path=pkg/mcp/ext/apps --name=mcp.ext.apps \
+  --caps=.Clock --caps=.Process --caps=.Random --caps=.Scheduler --caps=.Stdio
+blood pkg add github:dbettin/blood-mcp-sdk --branch=main --path=pkg/mcp/ext/events --name=mcp.ext.events \
   --caps=.Clock --caps=.Fs --caps=.Net --caps=.Process --caps=.Random --caps=.Scheduler --caps=.Stdio
 ```
 

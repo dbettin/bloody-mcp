@@ -1,4 +1,4 @@
-namespace mcp.ext
+namespace mcp.ext.events
 
 test "webhook signatures match the Standard Webhooks test vector" {
     let secret: str = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"
@@ -53,30 +53,30 @@ test "a webhook TTL is the cap without a suggestion, and clamped to the floor an
 }
 
 test "a buffer cursor past evicted events, or from another epoch, reads as truncated" {
-    provide { std.sys.Clock.Test, std.sys.Random.Fixed, EventStore.Memory(EventsOptions { buffer_events: 2 }) } {
-        let start: str = EventStore.buffer_head("t")
-        let fresh: BufferRead = EventStore.buffer_read("t", .Some(start.clone()), .None)
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, Store.Memory(Options { buffer_events: 2 }) } {
+        let start: str = Store.buffer_head("t")
+        let fresh: BufferRead = Store.buffer_read("t", .Some(start.clone()), .None)
         assert !fresh.truncated && fresh.entries.is_empty()
-        for i in 0u64..3 { emit_event("t", Event { event_id: "e$i" }) }
-        let late: BufferRead = EventStore.buffer_read("t", .Some(start.clone()), .None)
+        for i in 0u64..3 { emit("t", Event { event_id: "e$i" }) }
+        let late: BufferRead = Store.buffer_read("t", .Some(start.clone()), .None)
         assert late.truncated && late.entries.len() == 2 && late.entries[0].event.event_id == "e1"
-        let caught_up: BufferRead = EventStore.buffer_read("t", .Some(late.entries[1].cursor.clone()), .None)
+        let caught_up: BufferRead = Store.buffer_read("t", .Some(late.entries[1].cursor.clone()), .None)
         assert !caught_up.truncated && caught_up.entries.is_empty()
-        assert EventStore.buffer_read("t", .Some("eother.1"), .None).truncated
-        EventStore.close()
+        assert Store.buffer_read("t", .Some("eother.1"), .None).truncated
+        Store.close()
     }
 }
 
-priv fn ev(method: str, params: str) -> str needs { EventStore, EventSource, std.sys.Clock, std.sys.Random } {
+priv fn ev(method: str, params: str) -> str needs { Store, Source, std.sys.Clock, std.sys.Random } {
     let ctx: mcp.Context = mcp.Context.new()
-    let out: str = try { events_request(method, params, mut ctx)? ?? "none" } catch { jsonrpc.RpcError { code, message, .. } => "err $code $message" }
+    let out: str = try { request(method, params, mut ctx)? ?? "none" } catch { jsonrpc.RpcError { code, message, .. } => "err $code $message" }
     ctx.close()
     out
 }
 
 test "the largest maxAgeMs a client can send reads the whole buffer" {
-    provide { std.sys.Clock.Test, std.sys.Random.Fixed, EventStore.Memory(EventsOptions { buffer_events: 10 }), EventSource.None } {
-        let _ = EventStore.register(EventType { name: "t", emit_only: true })
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, Store.Memory(Options { buffer_events: 10 }), Source.None } {
+        let _ = Store.register(EventType { name: "t", emit_only: true })
         let _ = ev("events/poll", r#"{"name":"t"}"#)
         let got: str = ev("events/poll", r#"{"name":"t","cursor":"x","maxAgeMs":18446744073709551615}"#)
         assert !got.starts_with("err") && got.contains("\"events\":[]")
@@ -84,8 +84,8 @@ test "the largest maxAgeMs a client can send reads the whole buffer" {
 }
 
 test "expired poll leases are unsubscribed without an event worker" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, EventStore.Memory(EventsOptions { poll_lease_ms: 1_000, max_subscriptions: 8 }), EventSource.None } {
-        let _ = EventStore.register(EventType { name: "t", input_schema: r#"{"type":"object"}"# })
+    provide { std.sys.Clock.Test, std.sys.Random.Live, Store.Memory(Options { poll_lease_ms: 1_000, max_subscriptions: 8 }), Source.None } {
+        let _ = Store.register(EventType { name: "t", input_schema: r#"{"type":"object"}"# })
         for round in 0u64..5 {
             for i in 0u64..8 {
                 assert !ev("events/poll", "{\"name\":\"t\",\"arguments\":{\"k\":${round * 8 + i}}}").starts_with("err")
@@ -93,6 +93,6 @@ test "expired poll leases are unsubscribed without an event worker" {
             std.sys.Clock.Test.advance(std.time.Duration { ns: 2_000_000_000 })
         }
         let _ = ev("events/list", "{}")
-        assert EventStore.ended().is_empty()
+        assert Store.ended().is_empty()
     }
 }

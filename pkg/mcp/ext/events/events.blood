@@ -2,35 +2,35 @@
 /// client receives their occurrences by polling (`events/poll`), on a push stream
 /// (`events/stream`), or by webhook (`events/subscribe`).
 ///
-/// The server describes its types as [[EventType]]s in an [[EventStore]], reads events for each
-/// subscription through [[EventSource.check]] or feeds them with [[emit_event]], answers the
-/// `events/*` requests with [[events_request]], streams through [[EventHooks]], and delivers
-/// webhooks from [[run_event_workers]].
-namespace mcp.ext
+/// The server describes its types as [[EventType]]s in an [[Store]], reads events for each
+/// subscription through [[Source.check]] or feeds them with [[emit]], answers the
+/// `events/*` requests with [[request]], streams through [[Hooks]], and delivers
+/// webhooks from [[run_workers]].
+namespace mcp.ext.events
 
 /// The events extension's identifier.
-pub const EVENTS: str = "io.modelcontextprotocol/events"
+pub const EXTENSION: str = "io.modelcontextprotocol/events"
 
 /// `NotFound`: no such event type, or no such webhook subscription.
-pub const ERR_EVENTS_NOT_FOUND: i32 = -32023i32
+pub const ERR_NOT_FOUND: i32 = -32023i32
 /// `Forbidden`: the principal may not subscribe, or lost access.
-pub const ERR_EVENTS_FORBIDDEN: i32 = -32024i32
+pub const ERR_FORBIDDEN: i32 = -32024i32
 /// `ResourceExhausted`: a server limit was reached; `data.limit` names it.
-pub const ERR_EVENTS_RESOURCE_EXHAUSTED: i32 = -32025i32
+pub const ERR_RESOURCE_EXHAUSTED: i32 = -32025i32
 /// `Unsupported`: a well-formed request for something not offered, such as a delivery mode.
-pub const ERR_EVENTS_UNSUPPORTED: i32 = -32026i32
+pub const ERR_UNSUPPORTED: i32 = -32026i32
 /// `CallbackEndpointError`: a webhook callback failed verification or could not be reached.
-pub const ERR_EVENTS_CALLBACK_ENDPOINT: i32 = -32027i32
+pub const ERR_CALLBACK_ENDPOINT: i32 = -32027i32
 
 /// An events error with `code` and `data`, a JSON object (empty for none).
-pub fn events_error(code: i32, message: str, data: str = "") -> jsonrpc.RpcError {
+pub fn error(code: i32, message: str, data: str = "") -> jsonrpc.RpcError {
     jsonrpc.RpcError { code, message: message.clone(), data: if data.is_empty() { .None } else { .Some(data.clone()) } }
 }
 
-/// Whether an error from [[EventSource.check]] ends the subscription rather than being reported
+/// Whether an error from [[Source.check]] ends the subscription rather than being reported
 /// and retried: `NotFound`, `Forbidden` and `Unsupported`.
 pub fn ends_subscription(e: jsonrpc.RpcError) -> bool {
-    e.code == ERR_EVENTS_NOT_FOUND || e.code == ERR_EVENTS_FORBIDDEN || e.code == ERR_EVENTS_UNSUPPORTED
+    e.code == ERR_NOT_FOUND || e.code == ERR_FORBIDDEN || e.code == ERR_UNSUPPORTED
 }
 
 /// One event type the server offers.
@@ -42,8 +42,8 @@ pub struct EventType {
     pub input_schema: str = "{\"type\":\"object\"}"
     /// JSON Schema for each event's `data`, an object.
     pub payload_schema: str = "{\"type\":\"object\"}"
-    /// Events come from [[emit_event]] and are kept in a buffer, instead of being read
-    /// through [[EventSource.check]].
+    /// Events come from [[emit]] and are kept in a buffer, instead of being read
+    /// through [[Source.check]].
     pub emit_only: bool = false
     /// For an emit-only type: whether its cursors replay the buffer. Without replay every
     /// cursor is `null` and a subscription only sees events emitted after it started.
@@ -56,7 +56,7 @@ pub struct EventType {
     pub meta: str = ""
 }
 
-/// One event, as [[EventSource.check]] returns it or [[emit_event]] takes it.
+/// One event, as [[Source.check]] returns it or [[emit]] takes it.
 @derive(Eq, Show)
 pub struct Event {
     /// The upstream event's stable ID. A checked event needs one; an emitted event without one
@@ -70,9 +70,9 @@ pub struct Event {
     pub meta: str = ""
 }
 
-/// What one [[EventSource.check]] read found.
+/// What one [[Source.check]] read found.
 @derive(Eq, Show)
-pub struct EventBatch {
+pub struct Batch {
     pub events: Vec<Event> = []
     /// The position after these events; `.None` for a type without replay.
     pub cursor: Option<str> = .None
@@ -84,7 +84,7 @@ pub struct EventBatch {
     pub next_poll_ms: Option<u64> = .None
 }
 
-/// One subscription, as the hooks of [[EventSource]] see it.
+/// One subscription, as the hooks of [[Source]] see it.
 @derive(Eq, Show)
 pub struct Subscriber {
     pub name: str
@@ -103,14 +103,14 @@ pub struct Subscriber {
 }
 
 /// Where events come from. Implement it in a layer; a server with only emit-only types can use
-/// [[EventSource.None]]. A layer may only use `shareable` services.
-pub shareable service EventSource {
+/// [[Source.None]]. A layer may only use `shareable` services.
+pub shareable service Source {
     /// The events of `sub.name` after `cursor` for this subscription. With `cursor` `.None`,
     /// return the current position and no events. Fail with an `ERR_EVENTS_*` error to refuse
     /// or end the subscription ([[ends_subscription]]); any other error is reported to the
     /// subscriber and the read is tried again later.
-    fn check(_sub: Subscriber, _cursor: Option<str>) -> EventBatch fails { jsonrpc.RpcError } {
-        EventBatch {}
+    fn check(_sub: Subscriber, _cursor: Option<str>) -> Batch fails { jsonrpc.RpcError } {
+        Batch {}
     }
     /// For emit-only types: whether the subscription receives `event`.
     fn matches(_sub: Subscriber, _event: Event) -> bool { true }
@@ -122,11 +122,11 @@ pub shareable service EventSource {
     fn on_unsubscribe(_sub: Subscriber) {}
 }
 
-pub layer EventSource.None: EventSource {}
+pub layer Source.None: Source {}
 
-/// How an [[EventStore]] serves events.
+/// How an [[Store]] serves events.
 @derive(Eq, Show)
-pub struct EventsOptions {
+pub struct Options {
     /// Announce `notifications/events/list_changed` on `subscriptions/listen` streams.
     pub list_changed: bool = true
     /// Event types per `events/list` page.

@@ -1,32 +1,32 @@
-/// The skills extension (SEP-2640): a server publishes Agent Skills, folders holding a
+/// The skills extension (SEP-2640): a server publishes Agent Catalog, folders holding a
 /// `SKILL.md` and supporting files, through `skills/list`, `skills/get`, `resources/read` and
 /// `resources/directory/read`.
-namespace mcp.ext
+namespace mcp.ext.skills
 
 /// The skills extension's identifier.
-pub const SKILLS: str = "io.modelcontextprotocol/skills"
+pub const EXTENSION: str = "io.modelcontextprotocol/skills"
 
 /// The most files one skill may hold, and their total size in bytes.
-pub const SKILL_MAX_FILES: u64 = 512
-pub const SKILL_MAX_BYTES: u64 = 16 << 20
+pub const MAX_FILES: u64 = 512
+pub const MAX_BYTES: u64 = 16 << 20
 
 /// One file of a skill tree, by its path relative to the tree's root, such as
 /// `pdf-processing/references/FORMS.md`.
 @derive(Eq, Show)
-pub struct SkillFile {
+pub struct File {
     pub path: str
     pub bytes: Vec<u8>
 }
 
 /// A text file at `path`.
-pub fn SkillFile.text(path: str, text: str) -> SkillFile {
-    SkillFile { path: path.clone(), bytes: std.bytes.of_str(text) }
+pub fn File.text(path: str, text: str) -> File {
+    File { path: path.clone(), bytes: std.bytes.of_str(text) }
 }
 
 /// Skills served from a fixed set of files. Every folder holding a `SKILL.md` is a skill; a
 /// file belongs to the deepest skill folder that contains it.
-pub struct Skills {
-    priv files: Vec<SkillFile>
+pub struct Catalog {
+    priv files: Vec<File>
     /// Each skill's root path and its `skills/list` entry as JSON.
     priv entries: Vec<(str, str)>
     priv dirs: Vec<str>
@@ -38,9 +38,9 @@ pub struct Skills {
 /// frontmatter, a `name` that isn't 1-64 lowercase letters, digits and hyphens or doesn't match
 /// its folder, no `description`, or a skill over the size limits. Lists and directories return
 /// `page_size` items at a time.
-pub fn Skills.new(files: Vec<SkillFile>, page_size: u64 = 50) -> Result<Skills, str> {
-    let sorted: Vec<SkillFile> = files.clone()
-    sorted.sort_by(|a: SkillFile, b: SkillFile| -> std.Ordering { a.path.cmp(b.path) })
+pub fn Catalog.new(files: Vec<File>, page_size: u64 = 50) -> Result<Catalog, str> {
+    let sorted: Vec<File> = files.clone()
+    sorted.sort_by(|a: File, b: File| -> std.Ordering { a.path.cmp(b.path) })
     let roots: Vec<str> = []
     for f in sorted {
         if f.path == "SKILL.md" { return .Err("a SKILL.md must sit in a folder named after its skill") }
@@ -48,7 +48,7 @@ pub fn Skills.new(files: Vec<SkillFile>, page_size: u64 = 50) -> Result<Skills, 
     }
     let entries: Vec<(str, str)> = []
     for root in roots {
-        let owned: Vec<SkillFile> = []
+        let owned: Vec<File> = []
         for f in sorted {
             if owner(roots, f.path) == .Some(root.clone()) { owned.push(f.clone()) }
         }
@@ -69,17 +69,17 @@ pub fn Skills.new(files: Vec<SkillFile>, page_size: u64 = 50) -> Result<Skills, 
             at += 1
         }
     }
-    .Ok(Skills { files: sorted, entries, dirs, page_size: if page_size == 0 { 50 } else { page_size }, cache: ",\"ttlMs\":0,\"cacheScope\":\"private\"" })
+    .Ok(Catalog { files: sorted, entries, dirs, page_size: if page_size == 0 { 50 } else { page_size }, cache: ",\"ttlMs\":0,\"cacheScope\":\"private\"" })
 }
 
 /// The extension's settings for `capabilities.extensions`.
-pub fn Skills.capability(s: Skills) -> str {
+pub fn Catalog.capability(s: Catalog) -> str {
     "{\"directoryRead\":true}"
 }
 
 /// Answers `skills/list`, `skills/get` and `resources/directory/read`; `.None` for any other
 /// method. Call it from [[mcp.Handler.extension_request]].
-pub fn Skills.request(s: Skills, method: str, params: str) -> Option<str> fails { jsonrpc.RpcError } {
+pub fn Catalog.request(s: Catalog, method: str, params: str) -> Option<str> fails { jsonrpc.RpcError } {
     match method {
         "skills/list" => {
             let (start, end): (u64, u64) = s.page(params, s.entries.len())?
@@ -124,7 +124,7 @@ pub fn Skills.request(s: Skills, method: str, params: str) -> Option<str> fails 
 
 /// Each skill's `SKILL.md` as a resource named and described by its frontmatter, for
 /// `resources/list`.
-pub fn Skills.resources(s: Skills) -> Vec<mcp.Resource> {
+pub fn Catalog.resources(s: Catalog) -> Vec<mcp.Resource> {
     let out: Vec<mcp.Resource> = []
     for e in s.entries {
         let size: u64 = 0
@@ -147,7 +147,7 @@ priv fn frontmatter_field(entry: str, key: str) -> Option<str> {
 }
 
 /// The contents of the skill file at `uri`, for `resources/read`; `.None` when there is none.
-pub fn Skills.read(s: Skills, uri: str) -> Option<mcp.ReadResourceResult> {
+pub fn Catalog.read(s: Catalog, uri: str) -> Option<mcp.ReadResourceResult> {
     let .Some(path) = skill_path(uri) else { return .None }
     for f in s.files {
         if f.path != path { continue }
@@ -163,7 +163,7 @@ pub fn Skills.read(s: Skills, uri: str) -> Option<mcp.ReadResourceResult> {
 }
 
 /// The direct children of directory `path` as `resources/directory/read` entries.
-priv fn Skills.children(s: Skills, path: str) -> Vec<str> {
+priv fn Catalog.children(s: Catalog, path: str) -> Vec<str> {
     let prefix: str = "$path/"
     let out: Vec<str> = []
     let seen: Vec<str> = []
@@ -181,7 +181,7 @@ priv fn Skills.children(s: Skills, path: str) -> Vec<str> {
 }
 
 /// The `[start, end)` range of the page `params.cursor` names, over `total` items.
-priv fn Skills.page(s: Skills, params: str, total: u64) -> (u64, u64) fails { jsonrpc.RpcError } {
+priv fn Catalog.page(s: Catalog, params: str, total: u64) -> (u64, u64) fails { jsonrpc.RpcError } {
     let start: u64 = match string_param(params, "cursor") {
         .None => 0,
         .Some(c) => try { std.num.parse_u64(c)? } catch { _ => fail jsonrpc.RpcError.invalid_params("Invalid params: unknown cursor") },
@@ -201,11 +201,11 @@ priv fn owner(roots: Vec<str>, path: str) -> Option<str> {
 }
 
 /// The `skills/list` entry for the skill at `root` holding `files`.
-priv fn entry_json(root: str, files: Vec<SkillFile>) -> Result<str, str> {
-    if files.len() > SKILL_MAX_FILES { return .Err("more than $SKILL_MAX_FILES files") }
+priv fn entry_json(root: str, files: Vec<File>) -> Result<str, str> {
+    if files.len() > MAX_FILES { return .Err("more than $MAX_FILES files") }
     let total: u64 = 0
     for f in files { total += f.bytes.len() }
-    if total > SKILL_MAX_BYTES { return .Err("over $SKILL_MAX_BYTES bytes") }
+    if total > MAX_BYTES { return .Err("over $MAX_BYTES bytes") }
     let skill_md: str = "$root/SKILL.md"
     let text: str = ""
     for f in files {
@@ -228,7 +228,7 @@ priv fn entry_json(root: str, files: Vec<SkillFile>) -> Result<str, str> {
     .Ok("{\"uri\":${std.json.encode("skill://$skill_md")},\"frontmatter\":$frontmatter,\"resources\":[${join(manifest, ",")}]}")
 }
 
-priv fn manifest_item(f: SkillFile) -> str {
+priv fn manifest_item(f: File) -> str {
     "{\"uri\":${std.json.encode("skill://${f.path}")},\"digest\":\"sha256:${hex(std.crypto.sha256(f.bytes.view_of()))}\",\"size\":${f.bytes.len()}}"
 }
 

@@ -1,16 +1,16 @@
-namespace mcp.ext
+namespace mcp.ext.tasks
 
 test "a task is invisible to every principal but its owner" {
-    provide { std.sys.Clock.Test, std.sys.Random.Fixed, TaskStore.Memory(.None, 100) } {
-        let task: str = TaskStore.create("job", "{}", "alice\ntoken-a", "{}") ?? ""
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, Store.Memory(.None, 100) } {
+        let task: str = Store.create("job", "{}", "alice\ntoken-a", "{}") ?? ""
         let id: str = std.json.Cursor.new(task).field("taskId")?.as_str()?
-        assert TaskStore.get(id, "alice\ntoken-a").is_some()
+        assert Store.get(id, "alice\ntoken-a").is_some()
         for other in ["mallory\ntoken-m", "", "alice\ntoken-b", "alice"] {
-            assert TaskStore.get(id, other).is_none()
-            assert !TaskStore.update(id, other, "{}")
-            assert !TaskStore.cancel(id, other)
+            assert Store.get(id, other).is_none()
+            assert !Store.update(id, other, "{}")
+            assert !Store.cancel(id, other)
         }
-        assert TaskStore.cancel(id, "alice\ntoken-a")
+        assert Store.cancel(id, "alice\ntoken-a")
     }
 }
 
@@ -40,32 +40,32 @@ test "requests reach only the tasks of their token's owner" {
         owners.push(principal(ctx))
         ctx.close()
     }
-    provide { std.sys.Clock.Test, std.sys.Random.Fixed, TaskStore.Memory(.None, 100) } {
-        let task: str = TaskStore.create("job", "{}", owners[0], "{}") ?? ""
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, Store.Memory(.None, 100) } {
+        let task: str = Store.create("job", "{}", owners[0], "{}") ?? ""
         let id: str = std.json.Cursor.new(task).field("taskId")?.as_str()?
-        assert TaskStore.get(id, owners[1]).is_some()
-        assert TaskStore.get(id, owners[2]).is_none()
-        assert TaskStore.get(id, owners[3]).is_none()
+        assert Store.get(id, owners[1]).is_some()
+        assert Store.get(id, owners[2]).is_none()
+        assert Store.get(id, owners[3]).is_none()
     }
 }
 
-test "one owner can't keep more than MAX_TASKS_PER_OWNER tasks" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, TaskStore.Memory(.None, 100) } {
-        for _ in 0u64..MAX_TASKS_PER_OWNER {
-            assert TaskStore.create("job", "{}", "alice", "{}").is_some()
+test "one owner can't keep more than MAX_PER_OWNER tasks" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, Store.Memory(.None, 100) } {
+        for _ in 0u64..MAX_PER_OWNER {
+            assert Store.create("job", "{}", "alice", "{}").is_some()
         }
-        assert TaskStore.create("job", "{}", "alice", "{}").is_none()
-        assert TaskStore.create("job", "{}", "bob", "{}").is_some()
+        assert Store.create("job", "{}", "alice", "{}").is_none()
+        assert Store.create("job", "{}", "bob", "{}").is_some()
     }
 }
 
 test "a task is dropped ttl_ms after it was created" {
-    provide { std.sys.Clock.Test, std.sys.Random.Fixed, TaskStore.Memory(.Some(1000), 100) } {
-        let task: str = TaskStore.create("job", "{}", "alice", "{}") ?? ""
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, Store.Memory(.Some(1000), 100) } {
+        let task: str = Store.create("job", "{}", "alice", "{}") ?? ""
         let id: str = std.json.Cursor.new(task).field("taskId")?.as_str()?
         std.sys.Clock.Test.advance(std.time.Duration { ns: 999_000_000 })
-        assert TaskStore.get(id, "alice").is_some()
+        assert Store.get(id, "alice").is_some()
         std.sys.Clock.Test.advance(std.time.Duration { ns: 2_000_000 })
-        assert TaskStore.get(id, "alice").is_none()
+        assert Store.get(id, "alice").is_none()
     }
 }

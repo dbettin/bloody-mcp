@@ -47,7 +47,7 @@ priv fn tool(name: str, description: str, schema: str) -> mcp.Tool {
     mcp.Tool.new(name, description, schema)
 }
 
-priv layer Conformance(key: mcp.StateKey, skills: mcp.ext.Skills): mcp.Handler needs { std.sys.Clock, std.sys.Random, mcp.ext.TaskStore, mcp.ext.EventStore, mcp.ext.EventSource, Upstream } {
+priv layer Conformance(key: mcp.StateKey, skills: mcp.ext.skills.Catalog): mcp.Handler needs { std.sys.Clock, std.sys.Random, mcp.ext.tasks.Store, mcp.ext.events.Store, mcp.ext.events.Source, Upstream } {
     let flags: std.sync.Mutex<u64> = std.sync.Mutex.new(0)
     let minted: std.sync.Mutex<Minted> = std.sync.Mutex.new(Minted {})
 
@@ -60,7 +60,7 @@ priv layer Conformance(key: mcp.StateKey, skills: mcp.ext.Skills): mcp.Handler n
                 resources: .Some(mcp.ResourcesCapability {}),
                 completions: "{}",
                 logging: "{}",
-                extensions: "{\"${mcp.ext.TASKS}\":{},\"${mcp.ext.SKILLS}\":${skills.capability()},\"${mcp.ext.EVENTS}\":${mcp.ext.events_capability()}}",
+                extensions: "{\"${mcp.ext.tasks.EXTENSION}\":{},\"${mcp.ext.skills.EXTENSION}\":${skills.capability()},\"${mcp.ext.events.EXTENSION}\":${mcp.ext.events.capability()}}",
             },
         }
     }
@@ -112,18 +112,18 @@ priv layer Conformance(key: mcp.StateKey, skills: mcp.ext.Skills): mcp.Handler n
             "test_simple_text" => mcp.CallToolResult.text("This is a simple text response for testing."),
             "greet" => mcp.CallToolResult.text("Hello, ${string_arg(params.arguments, "name") ?? "world"}!"),
             "slow_compute" => {
-                if mcp.ext.wants_tasks(ctx) { return mcp.ext.start_task(mut ctx, "slow_compute", params.arguments)? }
+                if mcp.ext.tasks.wanted(ctx) { return mcp.ext.tasks.start(mut ctx, "slow_compute", params.arguments)? }
                 let seconds: f64 = number_arg(params.arguments, "seconds")
                 std.time.sleep(std.time.millis((if seconds > 5.0 { 5.0 } else { seconds } * 1000.0).to_i64()))
                 mcp.CallToolResult.text("computed ${string_arg(params.arguments, "label") ?? "result"} after ${seconds}s")
             },
-            "failing_job" | "protocol_error_job" | "confirm_delete" | "multi_input" => mcp.ext.start_task(mut ctx, params.name, params.arguments)?,
+            "failing_job" | "protocol_error_job" | "confirm_delete" | "multi_input" => mcp.ext.tasks.start(mut ctx, params.name, params.arguments)?,
             "test_tool_with_task" => {
                 let .Some(name) = accepted(ctx, "user_name", "name") else {
                     let _ = ctx.ask("user_name", mcp.InputRequest.elicit("What is your name?", NAME_SCHEMA))
                     return mcp.CallToolResult {}
                 }
-                mcp.ext.start_task(mut ctx, "greet_later", std.json.encode(name))?
+                mcp.ext.tasks.start(mut ctx, "greet_later", std.json.encode(name))?
             },
             "test_image_content" => mcp.CallToolResult { content: [mcp.Content.Image { data: PNG, mime_type: "image/png" }] },
             "test_audio_content" => mcp.CallToolResult { content: [mcp.Content.Audio { data: WAV, mime_type: "audio/wav" }] },
@@ -338,8 +338,8 @@ priv layer Conformance(key: mcp.StateKey, skills: mcp.ext.Skills): mcp.Handler n
     }
 
     fn extension_request(method: str, params: str, mut ctx: mcp.Context) -> Option<str> fails { jsonrpc.RpcError } {
-        if mcp.ext.tasks_request(method, params, ctx)? is .Some(r) { return .Some(r) }
-        if mcp.ext.events_request(method, params, mut ctx)? is .Some(r) { return .Some(r) }
+        if mcp.ext.tasks.request(method, params, ctx)? is .Some(r) { return .Some(r) }
+        if mcp.ext.events.request(method, params, mut ctx)? is .Some(r) { return .Some(r) }
         skills.request(method, params)?
     }
 
@@ -355,39 +355,39 @@ priv layer Conformance(key: mcp.StateKey, skills: mcp.ext.Skills): mcp.Handler n
 }
 
 /// The work behind the task fixtures.
-priv layer Work: mcp.ext.TaskWork needs { mcp.ext.TaskStore, std.sys.Clock } {
-    fn run(job: mcp.ext.Job) {
+priv layer Work: mcp.ext.tasks.Work needs { mcp.ext.tasks.Store, std.sys.Clock } {
+    fn run(job: mcp.ext.tasks.Job) {
         let id: str = job.task_id.clone()
         match job.kind {
             "slow_compute" => {
                 let label: str = string_arg(job.input, "label") ?? "result"
                 let seconds: f64 = number_arg(job.input, "seconds")
-                mcp.ext.task_status(id, "computing $label")
-                if mcp.ext.task_sleep(id, (seconds * 1000.0).to_u64()) {
-                    mcp.ext.task_complete(id, mcp.CallToolResult.text("computed $label after ${seconds}s"))
+                mcp.ext.tasks.status(id, "computing $label")
+                if mcp.ext.tasks.sleep(id, (seconds * 1000.0).to_u64()) {
+                    mcp.ext.tasks.complete(id, mcp.CallToolResult.text("computed $label after ${seconds}s"))
                 }
             },
             "failing_job" => {
-                if mcp.ext.task_sleep(id, 1000) { mcp.ext.task_complete(id, mcp.CallToolResult.error("the job failed")) }
+                if mcp.ext.tasks.sleep(id, 1000) { mcp.ext.tasks.complete(id, mcp.CallToolResult.error("the job failed")) }
             },
             "protocol_error_job" => {
-                if mcp.ext.task_sleep(id, 200) { mcp.ext.task_error(id, jsonrpc.RpcError.internal_error("internal failure while running the job")) }
+                if mcp.ext.tasks.sleep(id, 200) { mcp.ext.tasks.error(id, jsonrpc.RpcError.internal_error("internal failure while running the job")) }
             },
             "confirm_delete" => {
                 let file: str = string_arg(job.input, "filename") ?? ""
-                let .Some(answers) = mcp.ext.task_input(id, [("confirm", mcp.InputRequest.elicit("Delete $file?", CONFIRM_SCHEMA))]) else { return }
+                let .Some(answers) = mcp.ext.tasks.input(id, [("confirm", mcp.InputRequest.elicit("Delete $file?", CONFIRM_SCHEMA))]) else { return }
                 let yes: bool = confirmed(answers, "confirm")
-                mcp.ext.task_complete(id, mcp.CallToolResult.text(if yes { "deleted $file" } else { "kept $file" }))
+                mcp.ext.tasks.complete(id, mcp.CallToolResult.text(if yes { "deleted $file" } else { "kept $file" }))
             },
             "multi_input" => {
                 let asks: Vec<(str, mcp.InputRequest)> = [("first", mcp.InputRequest.elicit("First question?", CONFIRM_SCHEMA)), ("second", mcp.InputRequest.elicit("Second question?", CONFIRM_SCHEMA))]
-                if mcp.ext.task_input(id, asks).is_some() { mcp.ext.task_complete(id, mcp.CallToolResult.text("answered first, second")) }
+                if mcp.ext.tasks.input(id, asks).is_some() { mcp.ext.tasks.complete(id, mcp.CallToolResult.text("answered first, second")) }
             },
             "greet_later" => {
                 let name: str = (try std.json.decode<str>(job.input)).ok() ?? ""
-                if mcp.ext.task_sleep(id, 100) { mcp.ext.task_complete(id, mcp.CallToolResult.text("Hello, $name!")) }
+                if mcp.ext.tasks.sleep(id, 100) { mcp.ext.tasks.complete(id, mcp.CallToolResult.text("Hello, $name!")) }
             },
-            _ => mcp.ext.task_error(id, jsonrpc.RpcError.internal_error("unknown job ${job.kind}")),
+            _ => mcp.ext.tasks.error(id, jsonrpc.RpcError.internal_error("unknown job ${job.kind}")),
         }
     }
 }
@@ -417,13 +417,13 @@ priv fn confirmed(answers: str, key: str) -> bool {
 }
 
 /// The skills the suite reads, the same files the TypeScript SDK's conformance server serves.
-priv fn skill_files() -> Vec<mcp.ext.SkillFile> {
+priv fn skill_files() -> Vec<mcp.ext.skills.File> {
     [
-        mcp.ext.SkillFile.text("pdf-processing/SKILL.md", "---\nname: pdf-processing\ndescription: Extract, fill, and assemble PDF documents.\nmetadata:\n  author: mcp-conformance\n---\n# PDF processing\n\nRead references/FORMS.md before filling a form.\n"),
-        mcp.ext.SkillFile.text("pdf-processing/references/FORMS.md", "# Forms\n\nFill the fields from top to bottom.\n"),
-        mcp.ext.SkillFile.text("pdf-processing/scripts/extract.py", "print(\"extract\")\n"),
-        mcp.ext.SkillFile.text("acme/billing/refunds/SKILL.md", "---\nname: refunds\ndescription: Process customer refunds.\n---\n# Refunds\n"),
-        mcp.ext.SkillFile.text("acme/billing/refunds/templates/refund-email.md", "Your refund is on its way.\n"),
+        mcp.ext.skills.File.text("pdf-processing/SKILL.md", "---\nname: pdf-processing\ndescription: Extract, fill, and assemble PDF documents.\nmetadata:\n  author: mcp-conformance\n---\n# PDF processing\n\nRead references/FORMS.md before filling a form.\n"),
+        mcp.ext.skills.File.text("pdf-processing/references/FORMS.md", "# Forms\n\nFill the fields from top to bottom.\n"),
+        mcp.ext.skills.File.text("pdf-processing/scripts/extract.py", "print(\"extract\")\n"),
+        mcp.ext.skills.File.text("acme/billing/refunds/SKILL.md", "---\nname: refunds\ndescription: Process customer refunds.\n---\n# Refunds\n"),
+        mcp.ext.skills.File.text("acme/billing/refunds/templates/refund-email.md", "Your refund is on its way.\n"),
     ]
 }
 
@@ -436,25 +436,25 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Pol
     let served: Result<(), str> = try {
         let port: u16 = std.num.parse_u64(args[1])?.to_u16()
         let key: mcp.StateKey = mcp.StateKey.random()?
-        let skills: mcp.ext.Skills = match mcp.ext.Skills.new(skill_files(), 1) {
+        let skills: mcp.ext.skills.Catalog = match mcp.ext.skills.Catalog.new(skill_files(), 1) {
             .Ok(s) => s,
             .Err(why) => {
                 std.sys.Stdio.eprintln("conformance_server: $why")
                 return 1
             },
         }
-        provide { std.tasks.PoolTasks, mcp.ext.TaskStore.Memory(.Some(600_000), 100), Work, mcp.ext.EventStore.Memory(events_options()), UpstreamMemory, Source, mcp.ext.EventHooks, Conformance(key, skills) } {
+        provide { std.tasks.PoolTasks, mcp.ext.tasks.Store.Memory(.Some(600_000), 100), Work, mcp.ext.events.Store.Memory(events_options()), UpstreamMemory, Source, mcp.ext.events.Hooks, Conformance(key, skills) } {
             register_events()
             std.sys.Stdio.eprintln("conformance_server: serving MCP at http://localhost:$port/mcp")
             scope {
-                let workers = fork { mcp.ext.run_task_workers(8) }
+                let workers = fork { mcp.ext.tasks.run_workers(8) }
                 let deliveries = fork {
-                    provide { mcp.http.Plain, Sender } { mcp.ext.run_event_workers() }
+                    provide { mcp.http.Plain, Sender } { mcp.ext.events.run_workers() }
                 }
                 let alerts = fork { emit_alerts() }
                 defer {
-                    mcp.ext.TaskStore.close()
-                    mcp.ext.EventStore.close()
+                    mcp.ext.tasks.Store.close()
+                    mcp.ext.events.Store.close()
                     workers.join_ok()
                     deliveries.join_ok()
                     alerts.join_ok()

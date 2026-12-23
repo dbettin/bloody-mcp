@@ -1,12 +1,12 @@
 /// The client side of the events extension: listing event types, a poll loop step, a push
 /// stream reader, webhook subscriptions kept alive by refreshing, and a receiver check for
 /// webhook POSTs.
-namespace mcp.ext
+namespace mcp.ext.events
 
 /// One event type as `events/list` describes it.
 @derive(std.Json, Eq, Show)
 @std.Json(rename_all: "camelCase")
-pub struct EventDescriptor {
+pub struct Descriptor {
     pub name: str
     @std.Json(omit_empty: true)
     pub description: str = ""
@@ -21,8 +21,8 @@ pub struct EventDescriptor {
 /// A page of `events/list`.
 @derive(std.Json, Eq, Show)
 @std.Json(rename_all: "camelCase")
-pub struct ListEventsResult {
-    pub events: Vec<EventDescriptor> = []
+pub struct ListResult {
+    pub events: Vec<Descriptor> = []
     @std.Json(omit_empty: true)
     pub next_cursor: Option<str> = .None
 }
@@ -30,7 +30,7 @@ pub struct ListEventsResult {
 /// One delivered event.
 @derive(std.Json, Eq, Show)
 @std.Json(rename_all: "camelCase")
-pub struct EventOccurrence {
+pub struct Occurrence {
     pub event_id: str = ""
     pub name: str = ""
     pub timestamp: str = ""
@@ -43,8 +43,8 @@ pub struct EventOccurrence {
 /// The answer to `events/poll`.
 @derive(std.Json, Eq, Show)
 @std.Json(rename_all: "camelCase")
-pub struct PollEventsResult {
-    pub events: Vec<EventOccurrence> = []
+pub struct PollResult {
+    pub events: Vec<Occurrence> = []
     pub cursor: Option<str> = .None
     pub truncated: bool = false
     pub has_more: bool = false
@@ -54,7 +54,7 @@ pub struct PollEventsResult {
 /// The answer to `events/subscribe`.
 @derive(std.Json, Eq, Show)
 @std.Json(rename_all: "camelCase")
-pub struct SubscribeEventsResult {
+pub struct SubscribeResult {
     pub id: str = ""
     /// RFC 3339; `.None` for a subscription without expiry.
     pub refresh_before: Option<str> = .None
@@ -64,23 +64,23 @@ pub struct SubscribeEventsResult {
 
 /// Whether the server's capabilities declare the events extension. A client must not send
 /// `events/*` requests otherwise.
-pub fn offers_events(capabilities: mcp.ServerCapabilities) -> bool {
-    member_raw(capabilities.extensions, EVENTS).is_some()
+pub fn offered(capabilities: mcp.ServerCapabilities) -> bool {
+    member_raw(capabilities.extensions, EXTENSION).is_some()
 }
 
 /// Whether the server announces `notifications/events/list_changed`.
-pub fn announces_event_changes(capabilities: mcp.ServerCapabilities) -> bool {
-    let .Some(settings) = member_raw(capabilities.extensions, EVENTS) else { return false }
+pub fn announces_changes(capabilities: mcp.ServerCapabilities) -> bool {
+    let .Some(settings) = member_raw(capabilities.extensions, EXTENSION) else { return false }
     member_raw(settings, "listChanged") == .Some("true")
 }
 
 /// Every event type the server lists, following the cursor.
-pub fn list_events(mut c: mcp.http.Client) -> Vec<EventDescriptor> needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
-    let out: Vec<EventDescriptor> = []
+pub fn list(mut c: mcp.http.Client) -> Vec<Descriptor> needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
+    let out: Vec<Descriptor> = []
     let cursor: Option<str> = .None
     for _ in 0u64..100 {
         let params: str = if cursor is .Some(at) { "{\"cursor\":${std.json.encode(at)}}" } else { "{}" }
-        let page: ListEventsResult = c.request<ListEventsResult>("events/list", params)?
+        let page: ListResult = c.request<ListResult>("events/list", params)?
         for e in page.events { out.push(e.clone()) }
         if page.next_cursor is .None { break }
         cursor = page.next_cursor
@@ -98,7 +98,7 @@ priv fn event_params(name: str, arguments: str, cursor: Option<str>, extra: str)
 
 /// A poll subscription: the cursor to send next, kept across polls.
 @derive(Eq, Show)
-pub struct EventPoller {
+pub struct Poller {
     pub name: str
     /// A JSON object.
     pub arguments: str = "{}"
@@ -108,10 +108,10 @@ pub struct EventPoller {
     pub max_age_ms: Option<u64> = .None
 }
 
-/// What one [[EventPoller.poll]] found.
+/// What one [[Poller.poll]] found.
 @derive(Eq, Show)
 pub struct PollStep {
-    pub events: Vec<EventOccurrence> = []
+    pub events: Vec<Occurrence> = []
     /// Events may have been missed before these.
     pub truncated: bool = false
     /// How long to wait before polling again.
@@ -120,9 +120,9 @@ pub struct PollStep {
 
 /// Polls once and keeps the returned cursor, `null` included. The wait is `0` when more events
 /// wait and the poll made progress, else `nextPollMs`, never below `floor_ms`.
-pub fn EventPoller.poll(mut p: EventPoller, mut c: mcp.http.Client) -> PollStep needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
+pub fn Poller.poll(mut p: Poller, mut c: mcp.http.Client) -> PollStep needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
     let extra: str = if p.max_age_ms is .Some(ms) { "\"maxAgeMs\":$ms" } else { "" }
-    let r: PollEventsResult = c.request<PollEventsResult>("events/poll", event_params(p.name, p.arguments, p.cursor, extra))?
+    let r: PollResult = c.request<PollResult>("events/poll", event_params(p.name, p.arguments, p.cursor, extra))?
     let progressed: bool = !r.events.is_empty() || (r.cursor.is_some() && r.cursor != p.cursor)
     p.cursor = r.cursor.clone()
     let asked: u64 = r.next_poll_ms ?? p.floor_ms
@@ -132,7 +132,7 @@ pub fn EventPoller.poll(mut p: EventPoller, mut c: mcp.http.Client) -> PollStep 
 
 /// A push subscription: the cursor to reopen `events/stream` from, kept across streams.
 @derive(Eq, Show)
-pub struct EventStreamer {
+pub struct Streamer {
     pub name: str
     /// A JSON object.
     pub arguments: str = "{}"
@@ -142,12 +142,12 @@ pub struct EventStreamer {
     pub max_age_ms: Option<u64> = .None
 }
 
-/// One message on an `events/stream`, as [[EventStreamer.stream]] passes it on.
+/// One message on an `events/stream`, as [[Streamer.stream]] passes it on.
 @derive(Eq, Show)
 pub enum StreamMessage {
     /// The stream is open; `truncated` reports a gap before the cursor.
     Active { truncated: bool },
-    Event { event: EventOccurrence },
+    Event { event: Occurrence },
     /// Nothing to deliver; the cursor moved to the heartbeat's.
     Heartbeat,
     /// A recoverable failure; the subscription stays open.
@@ -165,7 +165,7 @@ priv const MAX_HEARTBEAT_MS: u64 = 86_400_000
 /// heartbeat intervals: the server's grant, or, without one, the observed spacing of its
 /// heartbeats. Keeps the cursor from every frame, so calling it again resumes. A
 /// `notifications/events/terminated` fails with its error.
-pub fn EventStreamer.stream(mut p: EventStreamer, mut c: mcp.http.Client, on_message: StreamMessage -> bool) -> mcp.http.StreamEnd needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, mcp.ClientHandler, std.tasks.Tasks } fails { jsonrpc.Error, http.ClientError } {
+pub fn Streamer.stream(mut p: Streamer, mut c: mcp.http.Client, on_message: StreamMessage -> bool) -> mcp.http.StreamEnd needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, mcp.ClientHandler, std.tasks.Tasks } fails { jsonrpc.Error, http.ClientError } {
     let extra: str = ""
     if p.heartbeat_ms is .Some(ms) { extra.push("\"heartbeatMs\":$ms") }
     if p.max_age_ms is .Some(ms) { extra.push("${if extra.is_empty() { "" } else { "," }}\"maxAgeMs\":$ms") }
@@ -186,7 +186,7 @@ pub fn EventStreamer.stream(mut p: EventStreamer, mut c: mcp.http.Client, on_mes
                 if on_message(.Active { truncated: member_raw(body, "truncated") == .Some("true") }) { .Some(3 * interval) } else { .None }
             },
             "notifications/events/event" => {
-                let event: EventOccurrence = (try std.json.decode<EventOccurrence>(body)).ok() ?? EventOccurrence {}
+                let event: Occurrence = (try std.json.decode<Occurrence>(body)).ok() ?? Occurrence {}
                 p.cursor = event.cursor.clone()
                 if on_message(.Event { event }) { .Some(3 * interval) } else { .None }
             },
@@ -236,7 +236,7 @@ pub struct WebhookSubscription {
 pub fn WebhookSubscription.subscribe(mut w: WebhookSubscription, mut c: mcp.http.Client) -> u64 needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
     let ttl: str = if w.ttl_ms is .Some(ms) { "$ms" } else { "null" }
     let delivery: str = "\"delivery\":{\"mode\":\"webhook\",\"url\":${std.json.encode(w.url)},\"secret\":${std.json.encode(w.secret)}},\"ttlMs\":$ttl"
-    let r: SubscribeEventsResult = c.request<SubscribeEventsResult>("events/subscribe", event_params(w.name, w.arguments, w.cursor, delivery))?
+    let r: SubscribeResult = c.request<SubscribeResult>("events/subscribe", event_params(w.name, w.arguments, w.cursor, delivery))?
     w.id = r.id.clone()
     w.cursor = r.cursor.clone()
     let .Some(at) = r.refresh_before.clone() else {
@@ -316,5 +316,5 @@ priv fn string_member(json: str, key: str) -> Option<str> {
 priv fn rpc_error_of(json: str) -> jsonrpc.RpcError {
     let found: Option<Option<i64>> = (try std.json.Cursor.new(json).opt_i64("code")).ok()
     let code: i64 = if found is .Some(.Some(n)) { n } else { -32603 }
-    events_error(code.to_i32(), string_member(json, "message") ?? "terminated", member_raw(json, "data") ?? "")
+    error(code.to_i32(), string_member(json, "message") ?? "terminated", member_raw(json, "data") ?? "")
 }

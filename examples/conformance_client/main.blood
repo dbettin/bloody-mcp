@@ -92,7 +92,7 @@ priv const EVENTS_WEBHOOK_URL: str = "https://conformance-test.local/mcp-events"
 /// A client declaring the events extension.
 priv fn events_client(url: str) -> mcp.http.Client {
     let info: mcp.Implementation = mcp.Implementation { name: "blood-conformance-client", version: "0.1.0" }
-    mcp.http.Client.new(url, info).with_capabilities("{\"extensions\":{\"${mcp.ext.EVENTS}\":{}}}")
+    mcp.http.Client.new(url, info).with_capabilities("{\"extensions\":{\"${mcp.ext.events.EXTENSION}\":{}}}")
 }
 
 /// Subscribes to every event type the server lists, in the first mode each offers, and keeps
@@ -103,9 +103,9 @@ priv fn run_events(url: str, context: str) needs { std.sys.Stdio, http.Tls, std.
     let until: u64 = std.sys.Clock.now() + (duration * 1_000_000).to_u64()
     let c: mcp.http.Client = events_client(url)
     let found: mcp.DiscoverResult = provide { mcp.ClientHandler.Refuse } { c.discover()? }
-    if !mcp.ext.offers_events(found.capabilities) { return }
-    let types: Vec<mcp.ext.EventDescriptor> = provide { mcp.ClientHandler.Refuse } { mcp.ext.list_events(mut c)? }
-    let relist: bool = mcp.ext.announces_event_changes(found.capabilities)
+    if !mcp.ext.events.offered(found.capabilities) { return }
+    let types: Vec<mcp.ext.events.Descriptor> = provide { mcp.ClientHandler.Refuse } { mcp.ext.events.list(mut c)? }
+    let relist: bool = mcp.ext.events.announces_changes(found.capabilities)
     scope {
         let listener = fork {
             provide { mcp.ClientHandler.Refuse } { if relist { watch_event_types(url, until) } }
@@ -116,7 +116,7 @@ priv fn run_events(url: str, context: str) needs { std.sys.Stdio, http.Tls, std.
 }
 
 /// Runs [[follow]] for `types[i..]`, each on its own task.
-priv fn follow_all(url: str, types: Vec<mcp.ext.EventDescriptor>, i: u64, until: u64) needs { std.sys.Stdio, http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, std.tasks.Tasks } {
+priv fn follow_all(url: str, types: Vec<mcp.ext.events.Descriptor>, i: u64, until: u64) needs { std.sys.Stdio, http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, std.tasks.Tasks } {
     if i >= types.len() { return }
     scope {
         let task = fork {
@@ -148,27 +148,27 @@ priv fn watch_event_types(url: str, until: u64) needs { std.sys.Stdio, http.Tls,
         }
         if changed {
             changed = false
-            let listed: Result<Vec<mcp.ext.EventDescriptor>, str> = try { .Ok(mcp.ext.list_events(mut c)?) } catch { _ => .Err("events/list failed") }
+            let listed: Result<Vec<mcp.ext.events.Descriptor>, str> = try { .Ok(mcp.ext.events.list(mut c)?) } catch { _ => .Err("events/list failed") }
             if listed is .Err(why) { std.sys.Stdio.eprintln(why) }
         }
     }
 }
 
 /// Runs one subscription to `t` until `until`: poll, push or webhook, as its descriptor offers.
-priv fn follow(url: str, t: mcp.ext.EventDescriptor, until: u64) needs { std.sys.Stdio, http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, mcp.ClientHandler, std.tasks.Tasks } {
+priv fn follow(url: str, t: mcp.ext.events.Descriptor, until: u64) needs { std.sys.Stdio, http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, mcp.ClientHandler, std.tasks.Tasks } {
     let c: mcp.http.Client = events_client(url)
     let mode: str = t.delivery.get_cloned(0) ?? "poll"
     let ran: Result<(), str> = try {
         match mode {
             "push" => {
-                let s: mcp.ext.EventStreamer = mcp.ext.EventStreamer { name: t.name.clone() }
+                let s: mcp.ext.events.Streamer = mcp.ext.events.Streamer { name: t.name.clone() }
                 while std.sys.Clock.now() < until {
                     let _ = s.stream(mut c) { _ => std.sys.Clock.now() < until }?
                     pause(100, until)
                 }
             },
             "webhook" => {
-                let w: mcp.ext.WebhookSubscription = mcp.ext.WebhookSubscription { name: t.name.clone(), url: EVENTS_WEBHOOK_URL, secret: mcp.ext.new_webhook_secret(), ttl_ms: .Some(60_000) }
+                let w: mcp.ext.events.WebhookSubscription = mcp.ext.events.WebhookSubscription { name: t.name.clone(), url: EVENTS_WEBHOOK_URL, secret: mcp.ext.events.new_webhook_secret(), ttl_ms: .Some(60_000) }
                 while std.sys.Clock.now() < until {
                     let wait: u64 = w.subscribe(mut c)?
                     if wait == 0 { break }
@@ -177,9 +177,9 @@ priv fn follow(url: str, t: mcp.ext.EventDescriptor, until: u64) needs { std.sys
                 w.unsubscribe(mut c)?
             },
             _ => {
-                let p: mcp.ext.EventPoller = mcp.ext.EventPoller { name: t.name.clone() }
+                let p: mcp.ext.events.Poller = mcp.ext.events.Poller { name: t.name.clone() }
                 while std.sys.Clock.now() < until {
-                    let step: mcp.ext.PollStep = p.poll(mut c)?
+                    let step: mcp.ext.events.PollStep = p.poll(mut c)?
                     pause(step.wait_ms, until)
                 }
             },
@@ -204,12 +204,12 @@ priv fn pause(ms: u64, until: u64) needs { std.sys.Clock } {
 }
 
 /// Every skill the server lists, following the cursor.
-priv fn list_skills(mut c: mcp.http.Client) -> Vec<mcp.ext.SkillEntry> needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
-    let out: Vec<mcp.ext.SkillEntry> = []
+priv fn list_skills(mut c: mcp.http.Client) -> Vec<mcp.ext.skills.Entry> needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
+    let out: Vec<mcp.ext.skills.Entry> = []
     let cursor: Option<str> = .None
     for _ in 0u64..100 {
         let params: str = if cursor is .Some(at) { "{\"cursor\":${std.json.encode(at)}}" } else { "{}" }
-        let page: mcp.ext.ListSkillsResult = c.request<mcp.ext.ListSkillsResult>("skills/list", params)?
+        let page: mcp.ext.skills.ListResult = c.request<mcp.ext.skills.ListResult>("skills/list", params)?
         for e in page.skills { out.push(e.clone()) }
         if page.next_cursor is .None { break }
         cursor = page.next_cursor

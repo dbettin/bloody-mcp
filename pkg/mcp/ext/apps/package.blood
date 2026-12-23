@@ -1,0 +1,10 @@
+/// `mcp.ext.apps`: MCP Apps (unofficial, from a draft SEP that may change). Tools that show an
+/// HTML view in the client.
+Package {
+    name: "mcp.ext.apps"
+    version: "0.3.0"
+    deps: [
+        Dep { name: "mcp", caps: [.Clock, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "jsonrpc", source: .Blood }
+    ]
+}

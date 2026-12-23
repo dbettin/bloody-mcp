@@ -1,4 +1,4 @@
-namespace mcp.ext
+namespace mcp.ext.apps
 
 /// `json` without the spaces between tokens.
 priv fn compact(json: str) -> str {
@@ -8,8 +8,8 @@ priv fn compact(json: str) -> str {
     }
 }
 
-priv fn weather() -> AppView {
-    AppView {
+priv fn weather() -> View {
+    View {
         uri: "ui://weather-server/dashboard-template",
         name: "weather_dashboard",
         description: .Some("Interactive weather dashboard view"),
@@ -33,9 +33,9 @@ test "a view's contents match the spec's example" {
 }
 
 test "a view with no settings has no _meta, and permissions are listed once" {
-    let plain: AppView = AppView { uri: "ui://a/b", name: "b", html: "<p>hi</p>" }
+    let plain: View = View { uri: "ui://a/b", name: "b", html: "<p>hi</p>" }
     assert std.json.encode(plain.contents()) == r#"{"uri":"ui://a/b","mimeType":"text/html;profile=mcp-app","text":"<p>hi</p>"}"#
-    let asks: AppView = AppView { uri: "ui://a/b", name: "b", html: "", permissions: [.Microphone, .ClipboardWrite, .Microphone], frame: ["https://x.test"], base_uris: ["https://y.test"], domain: .Some("abc.example.com"), border: .Some(false) }
+    let asks: View = View { uri: "ui://a/b", name: "b", html: "", permissions: [.Microphone, .ClipboardWrite, .Microphone], frame: ["https://x.test"], base_uris: ["https://y.test"], domain: .Some("abc.example.com"), border: .Some(false) }
     assert asks.contents().meta == r#"{"ui":{"csp":{"frameDomains":["https://x.test"],"baseUriDomains":["https://y.test"]},"permissions":{"microphone":{},"clipboardWrite":{}},"domain":"abc.example.com","prefersBorder":false}}"#
 }
 
@@ -55,7 +55,7 @@ test "tools point at their view, keeping other _meta" {
     assert with_view(move kept, "ui://new").meta == r#"{"ui":{"resourceUri":"ui://new"},"com.example/x":[1,2]}"#
 }
 
-test "shows_apps reads the client's ui extension" {
+test "supported reads the client's ui extension" {
     provide { Viewer } {
         assert asked(r#"{"extensions":{"io.modelcontextprotocol/ui":{"mimeTypes":["text/html;profile=mcp-app"]}}}"#) == "view"
         assert asked(r#"{"extensions":{"io.modelcontextprotocol/ui":{"mimeTypes":["text/html"]}}}"#) == "text"
@@ -80,6 +80,6 @@ priv layer Viewer: mcp.Handler {
     }
 
     fn call_tool(_params: mcp.CallToolParams, mut ctx: mcp.Context) -> mcp.CallToolResult fails { jsonrpc.RpcError } {
-        mcp.CallToolResult.text(if shows_apps(ctx) { "view" } else { "text" })
+        mcp.CallToolResult.text(if supported(ctx) { "view" } else { "text" })
     }
 }
