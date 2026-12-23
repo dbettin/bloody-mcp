@@ -1,0 +1,144 @@
+namespace mcp.http
+
+priv fn test_key() -> SigningKey {
+    let d: [u8; 32] = [0; 32]
+    for i in 0u64..32 { d[i] = (i + 1).to_u8() }
+    SigningKey { d: std.slice.to_vec(d) }
+}
+
+/// The decoded header and claims of a compact JWS, and whether its ES256 signature verifies
+/// with `k`'s public key.
+priv fn open_jwt(jwt: str, k: SigningKey) -> (str, str, bool) {
+    let parts: Vec<str> = jwt.split(".")
+    if parts.len() != 3 { return ("", "", false) }
+    let raw: Vec<u8> = (try std.enc.base64_decode_vec(std.bytes.of_str(parts[2]), .UrlNoPad)).ok() ?? []
+    if raw.len() != 64 { return (unbase64(parts[0]), unbase64(parts[1]), false) }
+    let point: std.bytes.Bytes = std.bytes.Bytes.new()
+    tls.p256_public(scalar(k.d), mut point)
+    let signed: str = "${parts[0]}.${parts[1]}"
+    let ok: bool = try {
+        tls.ecdsa_verify(tls.Curve.P256, point.into_vec(), std.crypto.sha256(std.bytes.of_str(signed)), der_of(raw))?
+        true
+    } catch {
+        tls.BadSignature { .. } => false,
+    }
+    (unbase64(parts[0]), unbase64(parts[1]), ok)
+}
+
+priv fn unbase64(part: str) -> str {
+    std.text.from_utf8_lossy((try std.enc.base64_decode_vec(std.bytes.of_str(part), .UrlNoPad)).ok() ?? [])
+}
+
+/// `r || s` as a DER `ECDSA-Sig-Value`.
+priv fn der_of(raw: Vec<u8>) -> Vec<u8> {
+    let body: Vec<u8> = []
+    for half in 0u64..2 {
+        let n: Vec<u8> = []
+        let start: u64 = half * 32
+        let at: u64 = start
+        while at < start + 31 && raw[at] == 0 { at += 1 }
+        if raw[at] >= 0x80 { n.push(0) }
+        for i in at..start + 32 { n.push(raw[i]) }
+        body.push(0x02)
+        body.push(n.len().to_u8())
+        for b in n { body.push(b) }
+    }
+    let out: Vec<u8> = [0x30, body.len().to_u8()]
+    for b in body { out.push(b) }
+    out
+}
+
+priv fn claim(json: str, name: str) -> Option<str> {
+    try { std.json.Cursor.new(json).opt_str(name)? } catch { std.json.Bad { .. } => .None }
+}
+
+test "a DPoP proof is signed by the key it embeds and binds method, URL, token and nonce" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live } {
+        let k: SigningKey = test_key()
+        let proof: str = dpop_proof(k, "POST", "https://mcp.example.com/mcp?x=1#frag", .Some("tok-123"), .Some("n-1"))?
+        let (header, claims, verified): (str, str, bool) = open_jwt(proof, k)
+        assert verified
+        assert claim(header, "typ") == .Some("dpop+jwt") && claim(header, "alg") == .Some("ES256")
+        assert header.contains(k.public_jwk()) && !header.contains("\"d\"")
+        assert claim(claims, "htm") == .Some("POST")
+        assert claim(claims, "htu") == .Some("https://mcp.example.com/mcp")
+        assert claim(claims, "ath") == .Some(std.enc.base64_str(std.crypto.sha256(std.bytes.of_str("tok-123")), .UrlNoPad))
+        assert claim(claims, "nonce") == .Some("n-1")
+        let bare: str = dpop_proof(k, "POST", "https://as.example.com/token", .None, .None)?
+        let (_, plain, _): (str, str, bool) = open_jwt(bare, k)
+        assert claim(plain, "ath").is_none() && claim(plain, "nonce").is_none()
+        assert claim(plain, "jti") != claim(claims, "jti")
+    }
+}
+
+test "a client assertion names the client as issuer and subject and the server as audience" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let k: SigningKey = test_key()
+        let (_, claims, verified): (str, str, bool) = open_jwt(client_assertion(k, "my-client", "https://as.example.com")?, k)
+        assert verified
+        assert claim(claims, "iss") == .Some("my-client") && claim(claims, "sub") == .Some("my-client")
+        assert claim(claims, "aud") == .Some("https://as.example.com")
+        let iat: i64 = std.json.Cursor.new(claims).field("iat")?.as_i64()?
+        let exp: i64 = std.json.Cursor.new(claims).field("exp")?.as_i64()?
+        assert exp - iat == 300
+    }
+}
+
+test "a signature whose r or s has leading zero bytes still converts to 64 bytes" {
+    let short: Vec<u8> = [0x30, 0x44, 0x02, 0x1f]
+    for i in 0u64..31 { short.push((i + 1).to_u8()) }
+    short.push(0x02)
+    short.push(0x21)
+    short.push(0x00)
+    for i in 0u64..32 { short.push((0x80 + i).to_u8()) }
+    let raw: Vec<u8> = raw_signature(short)
+    assert raw.len() == 64
+    assert raw[0] == 0 && raw[1] == 1 && raw[31] == 31
+    assert raw[32] == 0x80 && raw[63] == 0x9f
+}
+
+test "a DPoP-bound token goes out with the DPoP scheme and a proof, any other as Bearer" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let bearer: OAuth = OAuth { redirect_uri: "", client_name: "", access_token: .Some("t") }
+        assert bearer.credentials("POST", "https://mcp.example.com/mcp")? == [("Authorization", "Bearer t")]
+        let bound: OAuth = OAuth { redirect_uri: "", client_name: "", access_token: .Some("t"), token_type: "DPoP", dpop: .Some(test_key()) }
+        let sent: Vec<(str, str)> = bound.credentials("POST", "https://mcp.example.com/mcp")?
+        assert sent.len() == 2 && sent[0] == ("Authorization", "DPoP t") && sent[1].0 == "DPoP"
+        let keyless: OAuth = OAuth { redirect_uri: "", client_name: "", access_token: .Some("t"), token_type: "DPoP" }
+        assert keyless.credentials("POST", "https://mcp.example.com/mcp")? == [("Authorization", "Bearer t")]
+        let none: OAuth = OAuth { redirect_uri: "", client_name: "" }
+        assert none.credentials("POST", "https://mcp.example.com/mcp")?.is_empty()
+    }
+}
+
+test "a client retries with a server nonce once per nonce, and only when asked to" {
+    let o: OAuth = OAuth { redirect_uri: "", client_name: "", dpop: .Some(test_key()) }
+    let asked: Option<str> = .Some("DPoP error=\"use_dpop_nonce\"")
+    assert o.take_resource_nonce(asked, .Some("n1"))
+    assert !o.take_resource_nonce(asked, .Some("n1"))
+    assert o.take_resource_nonce(asked, .Some("n2"))
+    assert !o.take_resource_nonce(.Some("DPoP error=\"invalid_token\""), .Some("n3"))
+    assert !o.take_resource_nonce(asked, .None)
+    let plain: OAuth = OAuth { redirect_uri: "", client_name: "" }
+    assert !plain.take_resource_nonce(asked, .Some("n1"))
+}
+
+test "challenge parameters are read by whole name, quoted or not" {
+    let h: str = "Bearer realm=\"mcp\", error=insufficient_scope, scope=\"files:read files:write\", resource_metadata=\"https://m.example.com/.well-known/oauth-protected-resource\""
+    assert challenge_param(h, "scope") == .Some("files:read files:write")
+    assert challenge_param(h, "ERROR") == .Some("insufficient_scope")
+    assert challenge_param(h, "resource_metadata") == .Some("https://m.example.com/.well-known/oauth-protected-resource")
+    assert challenge_param("Bearer xscope=\"a\"", "scope").is_none()
+    assert challenge_param("Bearer realm=\"a \\\"q\\\" b\"", "realm") == .Some("a \"q\" b")
+    assert challenge_param("", "scope").is_none()
+}
+
+test "a token for a resource goes only to that origin and paths under it" {
+    assert resource_allowed("https://mcp.example.com/mcp", "https://mcp.example.com/mcp")
+    assert resource_allowed("https://mcp.example.com/mcp/v2", "https://mcp.example.com/mcp")
+    assert resource_allowed("https://MCP.example.com/mcp", "https://mcp.example.com")
+    assert !resource_allowed("https://mcp.example.com/mcpx", "https://mcp.example.com/mcp")
+    assert !resource_allowed("https://mcp.example.com/mcp", "https://other.example.com/mcp")
+    assert !resource_allowed("https://mcp.example.com/mcp", "http://mcp.example.com/mcp")
+    assert !resource_allowed("https://mcp.example.com/mcp", "")
+}

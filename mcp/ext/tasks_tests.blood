@@ -1,0 +1,15 @@
+namespace mcp.ext
+
+test "a task is invisible to every principal but its owner" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, TaskStore.Memory(.None, 100) } {
+        let task: str = TaskStore.create("job", "{}", "alice\ntoken-a", "{}")
+        let id: str = std.json.Cursor.new(task).field("taskId")?.as_str()?
+        assert TaskStore.get(id, "alice\ntoken-a").is_some()
+        for other in ["mallory\ntoken-m", "", "alice\ntoken-b", "alice"] {
+            assert TaskStore.get(id, other).is_none()
+            assert !TaskStore.update(id, other, "{}")
+            assert !TaskStore.cancel(id, other)
+        }
+        assert TaskStore.cancel(id, "alice\ntoken-a")
+    }
+}
