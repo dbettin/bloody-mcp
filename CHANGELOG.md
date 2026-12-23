@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- `mcp.http.Tokens.Jwt` verifies JWT access tokens against an authorization server's JWK Set.
+- `mcp.http.Options.allowed_hosts`: requests whose `Host` isn't loopback or listed are refused.
+- `mcp.AuthInfo.subject`: tasks and event subscriptions stay with their owner across token refreshes.
+- CI runs the extension scenarios.
+
 ## 0.3.0
 
 - Extensions in the new opt-in `mcp.ext` package: tasks, skills (server and client) and events (poll, push and webhooks).

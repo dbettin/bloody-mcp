@@ -99,6 +99,21 @@ priv layer CheckTokens: mcp.http.Tokens {
 
 The default layer, `mcp.http.Tokens.None`, refuses every token. A handler reads the verified token with `ctx.auth_info()`.
 
+If your authorization server issues JWT access tokens (RFC 9068), `mcp.http.Tokens.Jwt` checks them against the keys it publishes:
+
+```rust
+let trust = mcp.http.Trust {
+    issuer: "https://auth.example.com",
+    audience: "https://notes.example.com/mcp",
+    keys: mcp.http.KeySet.fetch("https://auth.example.com/.well-known/jwks.json")?,
+}
+provide { Notes, mcp.http.Tokens.Jwt(trust) } {
+    mcp.http.serve_authorized(8000, mcp.http.Options { auth: .Some(auth) })?
+}
+```
+
+It accepts ES256, ES384, RS256 to RS512 and PS256 to PS512 signatures, and refuses `none`, shared-secret algorithms and a key used with an algorithm it wasn't published for. `iss` must equal `issuer` and `aud` must hold `audience`. `exp` is required, and `exp`, `nbf` and `iat` allow `leeway_s` seconds of clock skew (60 by default). Scopes come from `scope` or `scp`, the client from `client_id` or `azp`, and the subject from `sub`. The keys are fetched once; build a new `Trust` when the authorization server rotates them. `KeySet.parse` reads a JWK Set you already have.
+
 Set `subject` to the user the token stands for, such as the JWT's `sub` claim. Tasks and event subscriptions belong to the client and subject, so they survive a token refresh. Without a subject they belong to the exact token, and a refreshed token can't see them.
 
 The SDK doesn't include an authorization server. For the client side, see [Clients](clients.md#authorization).
