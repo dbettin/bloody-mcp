@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Breaking: the SDK builds with Blood 0.0.20. Projects pinned to 0.0.19 move with `blood toolchain use 0.0.20` and `blood pkg update`.
 - `mcp.audit_tools` and `mcp.http.audit_tools` list problems in a tool list, for use in tests.
 - MCP Apps in `mcp.ext`: `AppView` serves an HTML view as a `ui://` resource, `with_view` and `for_view_only` point tools at it, and `shows_apps(ctx)` says whether the client can show it.
 - `mcp.Tool`, `mcp.Resource` and `mcp.ResourceContents` have a `meta` field for `_meta`.
