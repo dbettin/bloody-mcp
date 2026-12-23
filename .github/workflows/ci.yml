@@ -101,6 +101,9 @@ jobs:
       - name: TypeScript SDK interop
         run: bash interop/run.sh
 
+      - name: HTTP streaming, cancellation and header checks
+        run: bash scripts/check-http.sh
+
       - name: Install from Git as the README says
         run: bash scripts/check-install.sh
 

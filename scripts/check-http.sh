@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Checks the demo server on one thread over HTTP: a slow tool call doesn't hold up other
+# requests, progress arrives while the tool runs, a client that hangs up cancels its call, and a
+# checked header sent twice is refused.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+bin=$(mktemp -d)/demo-server
+blood build demo_server.main -o "$bin" >/dev/null
+port=18977
+DEMO_THREADS=1 "$bin" --http $port >/dev/null 2>&1 &
+pid=$!
+trap 'kill $pid 2>/dev/null' EXIT
+until curl -s -o /dev/null http://127.0.0.1:$port/mcp; do sleep 0.1; done
+
+meta='"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}'
+# post METHOD NAME PARAMS [curl options...]
+post() {
+  local method=$1 name=$2 params=$3; shift 3
+  curl -sN "$@" http://127.0.0.1:$port/mcp -H 'Content-Type: application/json' \
+    -H 'Accept: application/json, text/event-stream' -H 'MCP-Protocol-Version: 2026-07-28' \
+    -H "Mcp-Method: $method" ${name:+-H "Mcp-Name: $name"} \
+    -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$method\",\"params\":$params}"
+}
+ms() { echo $(( $(date +%s%N) / 1000000 )); }
+fail() { echo "http: $1" >&2; exit 1; }
+
+# A 3 s tool call without a progress token, and tools/list half a second in.
+post tools/call countdown "{\"name\":\"countdown\",\"arguments\":{\"n\":3,\"delay_ms\":1000},\"_meta\":{$meta}}" >/dev/null &
+slow=$!
+sleep 0.5
+start=$(ms)
+post tools/list "" "{\"_meta\":{$meta}}" | grep -q '"tools"' || fail "tools/list failed"
+took=$(( $(ms) - start ))
+[ $took -lt 500 ] || fail "tools/list took $took ms during a slow call"
+wait $slow
+
+# Progress 300 ms apart must arrive 300 ms apart.
+times=()
+while IFS= read -r line; do
+  case $line in data:*progress*) times+=("$(ms)") ;; esac
+done < <(post tools/call countdown "{\"name\":\"countdown\",\"arguments\":{\"n\":3,\"delay_ms\":300},\"_meta\":{\"progressToken\":1,$meta}}")
+[ ${#times[@]} -eq 3 ] || fail "expected 3 progress events, got ${#times[@]}"
+gap=$(( times[2] - times[0] ))
+[ $gap -ge 450 ] || fail "progress arrived together ($gap ms apart), not as the tool ran"
+
+# Fill every worker with 50 s calls, hang up after 1 s, then call again.
+callers=()
+for _ in $(seq 1 16); do
+  post tools/call countdown "{\"name\":\"countdown\",\"arguments\":{\"n\":50,\"delay_ms\":1000},\"_meta\":{$meta}}" --max-time 1 >/dev/null &
+  callers+=($!)
+done
+wait "${callers[@]}" || true
+sleep 1.2
+start=$(ms)
+post tools/call add "{\"name\":\"add\",\"arguments\":{\"a\":2,\"b\":3},\"_meta\":{$meta}}" --max-time 20 | grep -q '"sum\\":5' || fail "add failed after the hang-ups"
+took=$(( $(ms) - start ))
+[ $took -lt 1000 ] || fail "add took $took ms: hung-up calls were not cancelled"
+
+# Two Mcp-Name headers: a proxy could route on one while the server checks the other.
+status=$(post tools/call echo "{\"name\":\"echo\",\"arguments\":{\"text\":\"hi\"},\"_meta\":{$meta}}" -H 'Mcp-Name: add' -o /dev/null -w '%{http_code}')
+[ "$status" = 400 ] || fail "a repeated Mcp-Name header got $status, not 400"
+
+echo "http: slow calls don't block, progress streams, hang-ups cancel, repeated headers are refused"

@@ -28,7 +28,7 @@ mcp.http.serve(8000, mcp.http.Options { address: "0.0.0.0", allowed_hosts: ["mcp
 
 The HTTP client is stricter about where it connects: it allows plain `http://` and private addresses only for a loopback URL ([Clients](clients.md#over-http)).
 
-`serve` accepts connections on one thread and runs tool calls on up to `mcp.http.HTTP_WORKERS` (16) worker tasks, so the caller provides `std.tasks.PoolTasks`. To use every core, call `serve_parallel` with a thread count:
+`serve` accepts connections on one thread and runs requests on up to `mcp.http.HTTP_WORKERS` (16) worker tasks, so the caller provides `std.tasks.PoolTasks`. A slow handler holds up only its own request. When the client accepts `text/event-stream`, a request that reports progress or log messages is answered with an SSE stream as soon as it does; otherwise the answer is a single JSON object once the handler returns. A client that closes the connection cancels its request: `ctx.cancelled()` turns true. To use every core, call `serve_parallel` with a thread count:
 
 ```rust
 provide { std.tasks.PoolTasks, Notes } { mcp.http.serve_parallel(8000, std.tasks.Tasks.width())? }
@@ -36,7 +36,7 @@ provide { std.tasks.PoolTasks, Notes } { mcp.http.serve_parallel(8000, std.tasks
 
 Each thread accepts its own connections on the same port (`SO_REUSEPORT`), and all of them call the same handler, so a handler layer may keep state only in `std.sync` types such as `Mutex`. A change notification reaches listen streams on the same thread at once and those on other threads within 20 ms. `serve_parallel_authorized` is the version that checks tokens.
 
-To mount the endpoint in a larger `http` server, provide the `mcp.http.Endpoint(options)` layer as its `http.Exchange`, with `mcp.http.Fanout.None` and `mcp.http.Listeners.Local` next to it. `mcp.http.answer` answers a single request body without a server, which is how the tests drive it.
+To mount the endpoint in a larger `http` server, provide the `mcp.http.Endpoint(options)` layer as its `http.Exchange`, with `mcp.http.Runner.Pool`, `mcp.http.Lane(options)`, `mcp.http.Fanout.None` and `mcp.http.Listeners.Local` next to it, and fork `mcp.http.run_requests(mcp.http.HTTP_WORKERS)` in the same scope as the server. `mcp.http.answer` answers a single request body without a server, which is how the tests drive it.
 
 ## What the endpoint checks
 

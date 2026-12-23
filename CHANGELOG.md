@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Over HTTP, every request runs on a worker task, so a slow handler no longer holds up the server thread. Any request that reports progress or log messages streams them while it runs, and closing the connection cancels it. Before, a `tools/call` that asked for SSE held the server thread until its first progress message.
+- Fixed: a request that sends a checked header (`MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name` or a declared `Mcp-Param-*`) more than once is refused with `400`; only the first copy used to be checked.
+- `mcp.http.Lane` and `mcp.http.run_requests` for mounting the endpoint in your own `http` server.
 - Fixed: a `maxAgeMs` too large to convert to nanoseconds crashed an events server, and a heartbeat grant too large crashed an events client.
 - Fixed: expired poll leases are unsubscribed even without the webhook worker, and late webhook verification results no longer pile up.
 - Breaking: `TaskStore.create` returns `Option<str>`. `TaskStore.Memory` keeps at most 1,000 tasks per owner and refuses new ones past that.

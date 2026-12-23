@@ -1,13 +1,18 @@
-/// Tool calls the endpoint runs on worker tasks, so their progress streams to the client while
-/// they run and a client that closes the stream cancels them.
+/// Requests the endpoint runs on worker tasks, so a slow handler never holds up the server
+/// thread. The answer is decided off that thread too: a plain reply once the handler returns, or
+/// an SSE stream as soon as it sends progress to a client that accepts one. A client that closes
+/// its connection cancels its request.
 namespace mcp.http
 
-/// How many tool calls a server runs in the background at once, on each of its threads. Later
-/// ones wait for a worker.
+/// How many requests a server runs at once, on each of its threads. Later ones wait for a
+/// worker.
 pub const HTTP_WORKERS: u64 = 16
 
-/// Flight IDs of background tool calls have this bit set; extension streams don't.
+/// Flight IDs of requests run here have this bit set; extension streams don't.
 priv const LIVE_FLIGHT: u64 = 1u64 << 63
+
+/// The largest reply the server thread takes from a worker.
+priv const MAX_REPLY_BYTES: u64 = 32 << 20
 
 /// What a request produced once its handler returned.
 @derive(Eq, Show)
@@ -23,7 +28,7 @@ priv struct Finished {
     held: Vec<str> = []
 }
 
-/// A tool call waiting for a worker.
+/// A request waiting for a worker.
 priv linear struct Call {
     flight: u64
     body: str
@@ -32,78 +37,145 @@ priv linear struct Call {
     stop: std.tasks.CancelSource
 }
 
-/// A tool call a worker has or had, and what it sent so far.
+/// A request a worker has or had, and what it sent so far.
 priv linear struct Flight {
     id: u64
-    conn: u64
+    conn: http.ConnId
+    /// The request's headers, for the reply.
+    headers: Headers
     messages: std.sync.Channel<str>
     stop: std.tasks.CancelSource
     finished: Option<Finished> = .None
+    /// The endpoint answered with a stream that reads this flight.
+    streaming: bool = false
     /// The client went away.
     gone: bool = false
+}
+
+/// An answer decided without running the handler.
+priv enum Early {
+    Answer(Reply)
+    Listen(mcp.Subscription)
+}
+
+/// What the endpoint sends next on a connection.
+priv enum Next {
+    Answer(Reply)
+    Listen(mcp.Subscription)
+    /// Stream flight `id`, which has progress to send.
+    Stream(u64)
+    /// The handler returned before anything was streamed.
+    Done(Finished, Headers)
 }
 
 priv linear struct Flights {
     all: Vec<Flight>
     next: u64 = 0
+    early: Vec<(http.ConnId, Early)> = []
+    /// Listen streams waiting for their response head.
+    listening: Vec<(http.ConnId, mcp.Subscription)> = []
+    /// Extension streams, ended when their connection closes.
+    streams: Vec<(http.ConnId, u64)> = []
+    /// Wakes the server thread when an answer is ready.
+    wake: Option<http.OffloadWake> = .None
+    /// Workers waiting for a request, and requests waiting for a worker.
+    idle: Vec<u64> = []
+    backlog: Vec<Call>
+    closed: bool = false
 }
 
-/// The messages a background call has ready, and its answer once it has one.
+/// The messages a streamed request has ready, and its answer once it has one.
 priv struct Polled {
     messages: Vec<str> = []
     finished: Option<Finished> = .None
 }
 
-/// How far a background call has got.
-@derive(Copy)
-priv enum Progressed {
-    Waiting
-    Streaming
-    Finished
-}
-
 priv shareable service Runner {
-    /// Queues the tool call `body` from connection `conn`. Returns its flight ID.
-    fn start(conn: u64, body: str, auth: Option<mcp.AuthInfo>) -> u64
-    /// The next queued call, or `.None` once the endpoint has stopped.
-    fn take() -> Option<Call>
+    /// Queues the request `body` from `conn` for a worker. Returns its flight ID.
+    fn start(conn: http.ConnId, body: str, auth: Option<mcp.AuthInfo>, headers: Headers) -> u64
+    /// Answers `conn` without running the handler.
+    fn answer(conn: http.ConnId, early: Early)
+    /// The next request for `worker`, or `.None` once the endpoint has stopped.
+    fn take(worker: u64) -> Option<Call>
     fn finish(flight: u64, done: Finished)
-    fn progressed(flight: u64) -> Progressed
-    /// Takes the call's ready messages, and its answer once it has one, after which the flight
-    /// is gone.
+    /// What to send next on each connection that has something.
+    fn ready() -> Vec<(http.ConnId, Next)>
+    /// Takes a streamed request's ready messages, and its answer once it has one, after which
+    /// the flight is gone.
     fn poll(flight: u64) -> Polled
-    /// Cancels the calls of a connection that closed.
-    fn disconnect(conn: u64)
+    /// The listen stream `conn` is about to open, taken.
+    fn listening(conn: http.ConnId) -> Option<mcp.Subscription>
+    /// Notes that `conn` reads extension stream `stream`.
+    fn track(conn: http.ConnId, stream: u64)
+    /// Cancels the requests of a connection that closed. Returns its extension streams.
+    fn disconnect(conn: http.ConnId) -> Vec<u64>
+    /// Wakes the server thread when a request has progress it hasn't sent.
+    fn nudge()
+    fn attach(move wake: http.OffloadWake)
+    fn detach()
+    fn count() -> u64
+    fn closed() -> bool
     fn close()
 }
 
 pub layer Runner.Pool: Runner {
-    let calls: std.sync.Channel<Call> = std.sync.Channel.unbounded<Call>()
-    defer drop_calls(move calls)
-    let flights: std.sync.Mutex<Flights> = std.sync.Mutex.new(Flights { all: Vec.new_linear<Flight>() })
+    // One mailbox per worker, so a request wakes only the worker it goes to.
+    let boxes: Vec<std.sync.Channel<Call>> = mailboxes(HTTP_WORKERS)
+    defer drop_mailboxes(move boxes)
+    let flights: std.sync.Mutex<Flights> = std.sync.Mutex.new(Flights { all: Vec.new_linear<Flight>(), backlog: Vec.new_linear<Call>() })
     defer drop_flights(move flights)
 
-    fn start(conn: u64, body: str, auth: Option<mcp.AuthInfo>) -> u64 {
-        let call: Call = std.sync.Mutex.with<Flights, Call>(flights, |mut f: Flights| -> Call {
+    fn start(conn: http.ConnId, body: str, auth: Option<mcp.AuthInfo>, headers: Headers) -> u64 {
+        let handed: Handed = std.sync.Mutex.with<Flights, Handed>(flights, |mut f: Flights| -> Handed {
             f.next += 1
             let id: u64 = LIVE_FLIGHT | f.next
             let messages: std.sync.Channel<str> = std.sync.Channel.unbounded<str>()
             let stop: std.tasks.CancelSource = std.tasks.CancelSource.new()
             let call: Call = Call { flight: id, body: body.clone(), auth: auth.clone(), outbox: messages.sink(), stop: stop.share() }
-            f.all.push_linear(Flight { id, conn, messages, stop })
-            call
+            f.all.push_linear(Flight { id, conn, headers: headers.clone(), messages, stop })
+            if f.closed { return Handed { id, call: .Some(move call) } }
+            let worker: Result<u64, std.NotFound> = try f.idle.pop()
+            match worker {
+                .Ok(w) => Handed { id, call: .Some(move call), worker: .Some(w) },
+                .Err(_) => {
+                    f.backlog.push_linear(move call)
+                    Handed { id }
+                },
+            }
         })
-        let id: u64 = call.flight
-        match move calls.send(move call) {
-            .Ok(_) => {},
-            .Err(.Full { item }) => drop_call(move item),
-            .Err(.Closed { item }) => drop_call(move item),
+        let Handed { id, call, worker } = move handed
+        match move call {
+            .Some(c) => {
+                if worker is .Some(w) {
+                    match move boxes.view_linear()[w].send(move c) {
+                        .Ok(_) => {},
+                        .Err(.Full { item }) => drop_call(move item),
+                        .Err(.Closed { item }) => drop_call(move item),
+                    }
+                } else {
+                    drop_call(move c)
+                }
+            },
+            .None => {},
         }
         id
     }
 
-    fn take() -> Option<Call> {
-        try { .Some(calls.recv()?) } catch { std.sync.ChannelClosed { .. } => .None }
+    fn answer(conn: http.ConnId, early: Early) {
+        std.sync.Mutex.with<Flights, ()>(flights, |mut f: Flights| { f.early.push((conn, early.clone())) })
+        wake_up(flights)
+    }
+
+    fn take(worker: u64) -> Option<Call> {
+        let queued: Option<Call> = std.sync.Mutex.with<Flights, Option<Call>>(flights, |mut f: Flights| -> Option<Call> {
+            if f.backlog.len_linear() > 0 { return (try f.backlog.swap_remove(0)).ok() }
+            if !f.closed { f.idle.push(worker) }
+            .None
+        })
+        match move queued {
+            .Some(c) => .Some(move c),
+            .None => try { .Some(boxes.view_linear()[worker].recv()?) } catch { std.sync.ChannelClosed { .. } => .None },
+        }
     }
 
     fn finish(flight: u64, done: Finished) {
@@ -115,13 +187,48 @@ pub layer Runner.Pool: Runner {
                 f.all[i].finished = .Some(done.clone())
             }
         })
+        wake_up(flights)
     }
 
-    fn progressed(flight: u64) -> Progressed {
-        std.sync.Mutex.with<Flights, Progressed>(flights, |mut f: Flights| -> Progressed {
-            let .Some(i) = flight_index(f.all, flight) else { return .Finished }
-            let fl: [Flight] = f.all.view_linear()
-            if fl[i].messages.len() > 0 { .Streaming } else if fl[i].finished.is_some() { .Finished } else { .Waiting }
+    fn ready() -> Vec<(http.ConnId, Next)> {
+        std.sync.Mutex.with<Flights, Vec<(http.ConnId, Next)>>(flights, |mut f: Flights| -> Vec<(http.ConnId, Next)> {
+            let out: Vec<(http.ConnId, Next)> = []
+            for e in f.early {
+                match e.1 {
+                    .Answer(r) => out.push((e.0, Next.Answer(r.clone()))),
+                    .Listen(sub) => {
+                        f.listening.push((e.0, sub.clone()))
+                        out.push((e.0, Next.Listen(sub.clone())))
+                    },
+                }
+            }
+            f.early = []
+            let i: u64 = 0
+            while i < f.all.len_linear() {
+                let fl: [Flight] = f.all.view_linear()
+                if fl[i].streaming {
+                    i += 1
+                    continue
+                }
+                if fl[i].finished is .Some(done) {
+                    // Progress the client hasn't been sent yet goes out ahead of the result.
+                    let sent: Vec<str> = []
+                    loop {
+                        let .Ok(m) = fl[i].messages.try_recv() else { break }
+                        sent.push(m)
+                    }
+                    for h in done.held { sent.push(h.clone()) }
+                    out.push((fl[i].conn, Next.Done(Finished { held: sent, ..done.clone() }, fl[i].headers.clone())))
+                    remove_flight(mut f.all, i)
+                    continue
+                }
+                if fl[i].messages.len() > 0 && accepts_sse(fl[i].headers) {
+                    out.push((fl[i].conn, Next.Stream(fl[i].id)))
+                    f.all[i].streaming = true
+                }
+                i += 1
+            }
+            out
         })
     }
 
@@ -142,12 +249,27 @@ pub layer Runner.Pool: Runner {
         })
     }
 
-    fn disconnect(conn: u64) {
-        std.sync.Mutex.with<Flights, ()>(flights, |mut f: Flights| {
+    fn listening(conn: http.ConnId) -> Option<mcp.Subscription> {
+        std.sync.Mutex.with<Flights, Option<mcp.Subscription>>(flights, |mut f: Flights| -> Option<mcp.Subscription> {
+            let found: Option<mcp.Subscription> = .None
+            for l in f.listening {
+                if found.is_none() && l.0.raw() == conn.raw() { found = .Some(l.1.clone()) }
+            }
+            f.listening.retain(|l: (http.ConnId, mcp.Subscription)| -> bool { l.0.raw() != conn.raw() })
+            found
+        })
+    }
+
+    fn track(conn: http.ConnId, stream: u64) {
+        std.sync.Mutex.with<Flights, ()>(flights, |mut f: Flights| { f.streams.push((conn, stream)) })
+    }
+
+    fn disconnect(conn: http.ConnId) -> Vec<u64> {
+        std.sync.Mutex.with<Flights, Vec<u64>>(flights, |mut f: Flights| -> Vec<u64> {
             let i: u64 = 0
             while i < f.all.len_linear() {
                 let fl: [Flight] = f.all.view_linear()
-                if fl[i].conn != conn {
+                if fl[i].conn.raw() != conn.raw() {
                     i += 1
                     continue
                 }
@@ -159,11 +281,74 @@ pub layer Runner.Pool: Runner {
                     i += 1
                 }
             }
+            f.early.retain(|e: (http.ConnId, Early)| -> bool { e.0.raw() != conn.raw() })
+            f.listening.retain(|l: (http.ConnId, mcp.Subscription)| -> bool { l.0.raw() != conn.raw() })
+            let ended: Vec<u64> = []
+            for s in f.streams {
+                if s.0.raw() == conn.raw() { ended.push(s.1) }
+            }
+            f.streams.retain(|s: (http.ConnId, u64)| -> bool { s.0.raw() != conn.raw() })
+            ended
         })
     }
 
+    fn nudge() {
+        let news: bool = std.sync.Mutex.with<Flights, bool>(flights, |mut f: Flights| -> bool {
+            for fl in f.all.view_linear() {
+                if fl.finished.is_none() && fl.messages.len() > 0 { return true }
+            }
+            false
+        })
+        if news { wake_up(flights) }
+    }
+
+    fn attach(move wake: http.OffloadWake) {
+        let pending: Option<http.OffloadWake> = .Some(move wake)
+        let old: Option<http.OffloadWake> = std.sync.Mutex.with<Flights, Option<http.OffloadWake>>(flights, |mut f: Flights| -> Option<http.OffloadWake> {
+            std.mem.replace<Option<http.OffloadWake>>(mut f.wake, std.mem.replace<Option<http.OffloadWake>>(mut pending, .None))
+        })
+        release_wake(move pending)
+        release_wake(move old)
+    }
+
+    fn detach() {
+        let old: Option<http.OffloadWake> = std.sync.Mutex.with<Flights, Option<http.OffloadWake>>(flights, |mut f: Flights| -> Option<http.OffloadWake> {
+            std.mem.replace<Option<http.OffloadWake>>(mut f.wake, .None)
+        })
+        release_wake(move old)
+    }
+
+    fn count() -> u64 {
+        std.sync.Mutex.with<Flights, u64>(flights, |mut f: Flights| -> u64 { f.all.len_linear() + f.early.len() })
+    }
+
+    fn closed() -> bool {
+        std.sync.Mutex.with<Flights, bool>(flights, |mut f: Flights| -> bool { f.closed })
+    }
+
     fn close() {
-        calls.close()
+        std.sync.Mutex.with<Flights, ()>(flights, |mut f: Flights| { f.closed = true })
+        for b in boxes.view_linear() { b.close() }
+        wake_up(flights)
+    }
+}
+
+/// Signals the server thread, outside the lock as `OffloadWake` asks.
+priv fn wake_up(flights: std.sync.Mutex<Flights>) {
+    let w: http.OffloadWake = std.sync.Mutex.with<Flights, http.OffloadWake>(flights, |mut f: Flights| -> http.OffloadWake {
+        match f.wake {
+            .Some(w) => w.share(),
+            .None => http.OffloadWake.none(),
+        }
+    })
+    w.signal()
+    w.release()
+}
+
+priv fn release_wake(move w: Option<http.OffloadWake>) {
+    match move w {
+        .Some(old) => old.release(),
+        .None => {},
     }
 }
 
@@ -177,7 +362,11 @@ priv fn flight_index(all: Vec<Flight>, id: u64) -> Option<u64> {
 
 priv fn remove_flight(mut all: Vec<Flight>, i: u64) {
     let f: Flight = try { all.swap_remove(i)? } catch { std.NotFound { .. } => return }
-    let Flight { id: _, conn: _, messages, stop, finished: _, gone: _ } = move f
+    release_flight(move f)
+}
+
+priv fn release_flight(move f: Flight) {
+    let Flight { id: _, conn: _, headers: _, messages, stop, finished: _, streaming: _, gone: _ } = move f
     messages.release()
     stop.close()
 }
@@ -188,39 +377,65 @@ priv fn drop_call(move c: Call) {
     stop.close()
 }
 
-priv fn drop_calls(move calls: std.sync.Channel<Call>) {
-    std.sync.Channel.close_drain<Call>(move calls, |move c: Call| { drop_call(move c) })
+/// A request on its way to a worker: to `worker` if one was idle, else queued.
+priv linear struct Handed {
+    id: u64
+    call: Option<Call> = .None
+    worker: Option<u64> = .None
 }
 
-priv fn drop_flights(move flights: std.sync.Mutex<Flights>) {
-    let Flights { all, next: _ } = std.sync.Mutex.into_inner(move flights)
-    all.drain_with(|move f: Flight| {
-        let Flight { id: _, conn: _, messages, stop, finished: _, gone: _ } = move f
-        messages.release()
-        stop.close()
+priv fn mailboxes(n: u64) -> Vec<std.sync.Channel<Call>> {
+    let out: Vec<std.sync.Channel<Call>> = Vec.new_linear<std.sync.Channel<Call>>()
+    for _ in 0u64..n { out.push_linear(std.sync.Channel.unbounded<Call>()) }
+    out
+}
+
+priv fn drop_mailboxes(move boxes: Vec<std.sync.Channel<Call>>) {
+    boxes.drain_with(|move b: std.sync.Channel<Call>| {
+        std.sync.Channel.close_drain<Call>(move b, |move c: Call| { drop_call(move c) })
     })
 }
 
-/// Runs queued tool calls on `workers` tasks until the endpoint stops.
-priv fn run_calls(workers: u64) needs { mcp.Handler, Runner, std.tasks.Tasks } {
+priv fn drop_flights(move flights: std.sync.Mutex<Flights>) {
+    let Flights { all, next: _, early: _, listening: _, streams: _, wake, idle: _, backlog, closed: _ } = std.sync.Mutex.into_inner(move flights)
+    all.drain_with(|move f: Flight| { release_flight(move f) })
+    backlog.drain_with(|move c: Call| { drop_call(move c) })
+    release_wake(move wake)
+}
+
+/// Runs the endpoint's requests on `workers` tasks until it stops.
+pub fn run_requests(workers: u64) needs { mcp.Handler, Runner, std.tasks.Tasks } {
     scope {
         let running: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        for _ in 0u64..workers {
-            let t = fork { work_calls() }
+        for i in 0u64..workers {
+            let t = fork { work_calls(i) }
             running.push_linear(move t)
         }
+        let nudger = fork { nudge_while_open() }
         for t in move running { t.join_ok() }
+        nudger.join_ok()
     }
 }
 
-priv fn work_calls() needs { mcp.Handler, Runner } {
+/// How often, in milliseconds, the server thread is woken to send progress.
+priv const NUDGE_MS: i64 = 5
+
+priv fn nudge_while_open() needs { Runner, std.tasks.Tasks } {
+    while !Runner.closed() {
+        let slept: Result<(), std.tasks.Cancelled> = try std.tasks.sleep(std.time.millis(NUDGE_MS))
+        if slept.is_err() { return }
+        Runner.nudge()
+    }
+}
+
+priv fn work_calls(worker: u64) needs { mcp.Handler, Runner } {
     loop {
-        let .Some(call) = Runner.take() else { return }
+        let .Some(call) = Runner.take(worker) else { return }
         let Call { flight, body, auth, outbox, stop } = move call
         let ctx: mcp.Context = mcp.Context.new()
         if auth is .Some(a) { ctx = ctx.with_auth(a) }
         ctx = ctx.live(move outbox, move stop)
-        let done: Finished = run_request(std.bytes.of_str(body), mut ctx)
+        let done: Finished = if ctx.cancelled() { Finished { status: 0, body: "" } } else { run_request(std.bytes.of_str(body), mut ctx) }
         ctx.close()
         Runner.finish(flight, done)
     }
@@ -245,4 +460,74 @@ priv fn run_request(body: [u8], mut ctx: mcp.Context) -> Finished needs { mcp.Ha
         streamed: ctx.streamed(),
         held: ctx.notifications(),
     }
+}
+
+/// The [[http.WorkerLane]] that hands the endpoint's requests to [[Runner]]: the server thread
+/// checks a request's headers and token, a worker runs its handler, and the server thread sends
+/// the answer when it's ready.
+pub layer Lane(options: Options): http.WorkerLane needs { mcp.Handler, Tokens, Hooks, Listeners, Runner, std.sys.Clock } {
+    fn is_active() -> bool { true }
+
+    fn is_closed() -> bool { Runner.closed() }
+
+    fn max_response_bytes() -> u64 { MAX_REPLY_BYTES }
+
+    fn claim_reactor(_reactor_id: u64, move wake: http.OffloadWake) -> bool {
+        Runner.attach(move wake)
+        true
+    }
+
+    fn release_reactor(_reactor_id: u64) { Runner.detach() }
+
+    fn try_submit(_reactor_id: u64, conn: http.ConnId, _meta: http.RequestMeta, move req: http.Request, move _body: http.CompletedBody) -> Result<(), (http.Overloaded, http.Request)> {
+        let ctx: mcp.Context = mcp.Context.new()
+        match prepare(req, options, mut ctx) {
+            .Early(e) => Runner.answer(conn, e),
+            .Run(headers) => {
+                let _ = Runner.start(conn, std.text.from_utf8_slice(req.body_bytes()) ?? "", ctx.auth_info(), headers)
+            },
+        }
+        ctx.close()
+        .Ok(())
+    }
+
+    fn drain_into(_reactor_id: u64, mut out: Vec<http.OffloadResult<http.Outcome>>) -> u64 {
+        let n: u64 = 0
+        for item in Runner.ready() {
+            out.push(http.OffloadResult { conn: item.0, value: outcome_of(item.0, item.1, options) })
+            n += 1
+        }
+        n
+    }
+
+    fn in_flight() -> u64 { Runner.count() }
+}
+
+/// The HTTP outcome for what a request produced.
+priv fn outcome_of(conn: http.ConnId, next: Next, options: Options) -> http.Outcome needs { Listeners, Runner } {
+    match next {
+        .Answer(r) => http.Outcome.Reply(r.response()),
+        .Listen(_) => http.Outcome.Sse { head: sse_head(), config: http.SseConfig { heartbeat_ms: 15_000 } },
+        .Stream(id) => http.Outcome.Pull { head: sse_head(), flight: http.FlightId.new(id) },
+        .Done(done, headers) => finished_outcome(conn, done, headers, options),
+    }
+}
+
+/// The answer to a request whose handler has returned: a step-up challenge for missing
+/// scopes, an extension's stream, or the reply.
+priv fn finished_outcome(conn: http.ConnId, done: Finished, headers: Headers, options: Options) -> http.Outcome needs { Listeners, Runner } {
+    if options.auth is .Some(a) && !done.missing_scopes.is_empty() {
+        return http.Outcome.Reply(scope_challenge(a, done.auth, done.missing_scopes).response())
+    }
+    if !done.changes.is_empty() { Listeners.publish(done.changes) }
+    let reply: Reply = reply_of(done, headers)
+    if reply.status == 200 && done.streamed is .Some(stream) {
+        Runner.track(conn, stream)
+        return http.Outcome.Pull { head: sse_head(), flight: http.FlightId.new(stream) }
+    }
+    http.Outcome.Reply(reply.response())
+}
+
+priv fn sse_head() -> http.ResponseHead {
+    (try http.ResponseHead.sse().with_header("X-Accel-Buffering", "no")).ok() ?? http.ResponseHead.sse()
 }

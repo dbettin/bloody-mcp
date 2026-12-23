@@ -58,4 +58,6 @@ The TypeScript client starts with `initialize` unless told otherwise, so set `ve
 
 ## Installing
 
+`bash scripts/check-http.sh` runs the demo server on one thread and checks that a slow tool call doesn't hold up other requests, that progress arrives while a tool runs, that hanging up cancels a call, and that a checked header sent twice is refused. CI runs it.
+
 `bash scripts/check-install.sh` makes a new project, runs the README's `blood pkg add` commands against the current commit, and checks the README's quick start in it. Inside this repository's workspace Blood doesn't check the capabilities packages grant each other, so this is the test that catches a missing one. CI runs it.
