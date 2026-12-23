@@ -147,7 +147,7 @@ A tool that needs more than the endpoint's `required_scopes` asks for them itsel
 },
 ```
 
-When the token lacks one, the endpoint answers `403` with an `insufficient_scope` challenge. Its `scope` lists the endpoint's required scopes, the token's current scopes and the missing ones, so a client that asks for a new token keeps the access it had. The Blood OAuth client handles this and retries once. Over stdio, where there is no token, `require_scopes` always passes.
+When the token lacks one, the endpoint answers `403` with an `insufficient_scope` challenge. Its `scope` lists the endpoint's required scopes, the token's current scopes and the missing ones, so a client that asks for a new token keeps the access it had. The Blood OAuth client handles this and retries once. Check scopes before the tool reports progress: once progress has gone out on an SSE stream, the client gets the error in the stream instead of a `403`. Over stdio, where there is no token, `require_scopes` always passes.
 
 Set `subject` to the user the token stands for, such as the JWT's `sub` claim. Tasks and event subscriptions belong to the client and subject, so they survive a token refresh. Without a subject they belong to the exact token, and a refreshed token can't see them.
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Checks the demo server on one thread over HTTP: a slow tool call doesn't hold up other
-# requests, progress arrives while the tool runs, a client that hangs up cancels its call, a
+# requests, a full queue answers 503, progress arrives while the tool runs, a client that hangs up cancels its call, a
 # checked header sent twice is refused, and changes announced outside a request reach listeners.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -56,6 +56,22 @@ post tools/call add "{\"name\":\"add\",\"arguments\":{\"a\":2,\"b\":3},\"_meta\"
 took=$(( $(ms) - start ))
 [ $took -lt 1000 ] || fail "add took $took ms: hung-up calls were not cancelled"
 
+# With every worker busy, 64 requests wait their turn and the rest get 503.
+busy=()
+for _ in $(seq 1 16); do
+  post tools/call countdown "{\"name\":\"countdown\",\"arguments\":{\"n\":2,\"delay_ms\":1000},\"_meta\":{$meta}}" -o /dev/null &
+  busy+=($!)
+done
+sleep 0.3
+codes=$(mktemp)
+for _ in $(seq 1 80); do
+  post tools/call add "{\"name\":\"add\",\"arguments\":{\"a\":2,\"b\":3},\"_meta\":{$meta}}" -o /dev/null -w '%{http_code}\n' >> "$codes" &
+  busy+=($!)
+done
+wait "${busy[@]}"
+ok=$(grep -c '^200$' "$codes" || true); refused=$(grep -c '^503$' "$codes" || true)
+[ "$ok" -eq 64 ] && [ "$refused" -eq 16 ] || fail "a full queue answered $ok with 200 and $refused with 503, not 64 and 16"
+
 # Two Mcp-Name headers: a proxy could route on one while the server checks the other.
 status=$(post tools/call echo "{\"name\":\"echo\",\"arguments\":{\"text\":\"hi\"},\"_meta\":{$meta}}" -H 'Mcp-Name: add' -o /dev/null -w '%{http_code}')
 [ "$status" = 400 ] || fail "a repeated Mcp-Name header got $status, not 400"
@@ -75,4 +91,4 @@ events=$(post tools/call countdown "{\"name\":\"countdown\",\"arguments\":{\"n\"
 status=$(post tools/call echo "{\"name\":\"echo\",\"arguments\":{\"text\":\"hi\"},\"_meta\":{$meta}}" -H 'Mcp-Name: add' -o /dev/null -w '%{http_code}')
 [ "$status" = 400 ] || fail "workers: 0 let a repeated Mcp-Name header through ($status)"
 
-echo "http: slow calls don't block, progress streams, hang-ups cancel, repeated headers are refused, watched changes arrive, and workers: 0 serves too"
+echo "http: slow calls don't block, progress streams, hang-ups cancel, a full queue answers 503, repeated headers are refused, watched changes arrive, and workers: 0 serves too"

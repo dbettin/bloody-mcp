@@ -80,6 +80,8 @@ pub layer Endpoint(options: Options): http.Exchange needs { mcp.Handler, http.Ss
             for m in p.messages { http.sse_event(mut out, "message", "", m) }
             let .Some(done) = p.finished else { return http.PullStep.Wait }
             if !done.changes.is_empty() { Listeners.publish(done.changes) }
+            // A response already streaming can't become an extension's stream.
+            if done.streamed is .Some(stream) { Hooks.close(stream) }
             for n in done.held { http.sse_event(mut out, "message", "", n) }
             if !done.body.is_empty() { http.sse_event(mut out, "message", "", done.body) }
             return http.PullStep.Done
