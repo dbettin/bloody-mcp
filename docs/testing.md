@@ -45,3 +45,7 @@ The events scenarios exist only in an unreleased build of the suite (conformance
 `bash interop/run.sh` tests interop with the official TypeScript SDK (`@modelcontextprotocol/client` and `@modelcontextprotocol/server` 2.6.0, pinned in `interop/package.json`), and CI runs it after the conformance suite. It builds the Blood binaries, installs the SDK with `npm ci` and runs `node --test` in both directions. In one direction the TypeScript client, in `auto` mode and pinned to 2026-07-28, runs against the demo server over stdio and HTTP: discover, tools, a tool error, resources, prompts, progress and `subscriptions/listen`. Its `SkillsClient` also runs against the conformance server. In the other, `stdio_client` and `http_client` run against `interop/ts-server.mjs`, a TypeScript server with tools, a resource, a prompt and a tool that asks for elicitation. It needs `blood` and Node 22 on `PATH`.
 
 The TypeScript client starts with `initialize` unless told otherwise, so set `versionNegotiation: { mode: 'auto' }`. In rmcp (3.17.0), which works with the demo server too, set `ClientLifecycleMode::Discover`.
+
+## Installing
+
+`bash scripts/check-install.sh` makes a new project, runs the README's `blood pkg add` commands against the current commit, and checks the README's quick start in it. Inside this repository's workspace Blood doesn't check the capabilities packages grant each other, so this is the test that catches a missing one. CI runs it.
