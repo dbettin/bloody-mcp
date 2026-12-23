@@ -164,7 +164,10 @@ test "the client refuses authorization servers it shouldn't trust" {
     assert server_refused(sign_in, issuer, ServerDoc { code_challenge_methods_supported: ["plain"], ..as_doc() })
     assert server_refused(sign_in, issuer, ServerDoc { token_endpoint: "http://auth.example.com/token", ..as_doc() })
     assert server_refused(sign_in, issuer, ServerDoc { registration_endpoint: .Some("http://auth.example.com/register"), ..as_doc() })
-    assert !server_refused(sign_in, issuer, ServerDoc { token_endpoint: "http://127.0.0.1:9000/token", ..as_doc() })
+    // A loopback authorization server is trusted only for an MCP server on loopback too.
+    assert server_refused(sign_in, issuer, ServerDoc { token_endpoint: "http://127.0.0.1:9000/token", ..as_doc() })
+    let local: OAuth = OAuth { local_server: true, ..OAuth.new("http://localhost:3000/callback", "test") }
+    assert !server_refused(local, issuer, ServerDoc { token_endpoint: "http://127.0.0.1:9000/token", ..as_doc() })
     let bound: OAuth = sign_in.with_credentials(issuer, "app", .Some("secret"))
     assert !server_refused(bound, issuer, as_doc())
     let elsewhere: ServerDoc = ServerDoc { issuer: "https://evil.example.com", ..as_doc() }

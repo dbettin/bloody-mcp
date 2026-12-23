@@ -24,6 +24,8 @@ pub struct OAuth {
     priv access_token: Option<str> = .None
     priv refresh_token: Option<str> = .None
     priv scope: str = ""
+    /// The MCP server is on loopback, so its authorization server may be too.
+    priv local_server: bool = false
 }
 
 /// A client's identity at one authorization server.
@@ -118,7 +120,7 @@ priv fn check_server(o: OAuth, issuer: str, as_doc: ServerDoc) fails { jsonrpc.E
         fail failed("the authorization server doesn't support PKCE with S256")
     }
     for endpoint in [as_doc.authorization_endpoint.clone(), as_doc.token_endpoint.clone(), (as_doc.registration_endpoint ?? "https://").clone()] {
-        if !endpoint.starts_with("https://") && !is_loopback_url(endpoint) {
+        if !endpoint.starts_with("https://") && !(o.local_server && is_loopback_url(endpoint)) {
             fail failed("the authorization server endpoint `$endpoint` isn't HTTPS")
         }
     }
@@ -144,7 +146,8 @@ pub fn OAuth.authorize(
         fail failed("the server refused access with HTTP 403")
     }
 
-    let prm: ResourceDoc = resource_doc(server_url, challenge_param(header, "resource_metadata"))?
+    o.local_server = is_loopback_url(server_url)
+    let prm: ResourceDoc = resource_doc(server_url, challenge_param(header, "resource_metadata"), o.local_server)?
     if !resource_allowed(server_url, prm.resource) {
         fail failed("the server's metadata names resource `${prm.resource}`, not `$server_url`")
     }
@@ -157,7 +160,7 @@ pub fn OAuth.authorize(
     }
     o.issuer = .Some(issuer.clone())
 
-    let as_doc: ServerDoc = server_doc(issuer)?
+    let as_doc: ServerDoc = server_doc(issuer, o.local_server)?
     check_server(o, issuer, as_doc)?
 
     let scopes: Vec<str> = words(o.scope)
@@ -298,7 +301,7 @@ priv fn OAuth.post_token(o: OAuth, doc: ServerDoc, client: Registration, fields:
     }
     req = with(req.with_text_body(body), "Content-Type", "application/x-www-form-urlencoded")?
     req = with(req, "Accept", "application/json")?
-    fetch(doc.token_endpoint, req)?
+    fetch(doc.token_endpoint, req, o.local_server)?
 }
 
 /// Registers the client at the authorization server described by `doc`, or uses its client
@@ -314,7 +317,7 @@ priv fn register(o: OAuth, doc: ServerDoc) -> Registration needs { http.Tls, std
     let wanted: str = if methods.contains("none") { "none" } else if methods.contains("client_secret_basic") { "client_secret_basic" } else { "client_secret_post" }
     let request: RegisterRequest = RegisterRequest { client_name: o.client_name.clone(), redirect_uris: [o.redirect_uri.clone()], token_endpoint_auth_method: wanted.clone(), application_type: application_type(o.redirect_uri) }
     let req: http.ClientRequest = with(http.ClientRequest.post(endpoint).with_json(request), "Accept", "application/json")?
-    let reply: Fetched = fetch(endpoint, req)?
+    let reply: Fetched = fetch(endpoint, req, o.local_server)?
     if reply.status < 200 || reply.status >= 300 { fail failed("registration answered HTTP ${reply.status}: ${reply.body}") }
     let r: Registered = try {
         std.json.decode<Registered>(reply.body)?
@@ -327,7 +330,7 @@ priv fn register(o: OAuth, doc: ServerDoc) -> Registration needs { http.Tls, std
 
 /// The protected resource metadata, from `named` (the challenge's `resource_metadata`) or the
 /// well-known paths for `server_url`.
-priv fn resource_doc(server_url: str, named: Option<str>) -> ResourceDoc needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } fails { jsonrpc.Error, http.ClientError } {
+priv fn resource_doc(server_url: str, named: Option<str>, local: bool) -> ResourceDoc needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } fails { jsonrpc.Error, http.ClientError } {
     let candidates: Vec<str> = []
     if named is .Some(url) {
         candidates.push(url.clone())
@@ -337,7 +340,7 @@ priv fn resource_doc(server_url: str, named: Option<str>) -> ResourceDoc needs {
         candidates.push("$origin/.well-known/oauth-protected-resource")
     }
     for url in candidates {
-        if get_json(url)? is .Some(body) {
+        if get_json(url, local)? is .Some(body) {
             return try { std.json.decode<ResourceDoc>(body)? } catch { _ => fail failed("the protected resource metadata at $url is malformed") }
         }
     }
@@ -346,7 +349,7 @@ priv fn resource_doc(server_url: str, named: Option<str>) -> ResourceDoc needs {
 
 /// The authorization server's metadata, from the well-known paths for `issuer` in the order
 /// the spec gives.
-priv fn server_doc(issuer: str) -> ServerDoc needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } fails { jsonrpc.Error, http.ClientError } {
+priv fn server_doc(issuer: str, local: bool) -> ServerDoc needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } fails { jsonrpc.Error, http.ClientError } {
     let (origin, path): (str, str) = url_parts(issuer)
     let candidates: Vec<str> = if path == "/" {
         ["$origin/.well-known/oauth-authorization-server", "$origin/.well-known/openid-configuration"]
@@ -354,7 +357,7 @@ priv fn server_doc(issuer: str) -> ServerDoc needs { http.Tls, std.sys.Net, std.
         ["$origin/.well-known/oauth-authorization-server$path", "$origin/.well-known/openid-configuration$path", "$origin$path/.well-known/openid-configuration"]
     }
     for url in candidates {
-        if get_json(url)? is .Some(body) {
+        if get_json(url, local)? is .Some(body) {
             return try { std.json.decode<ServerDoc>(body)? } catch { _ => fail failed("the authorization server metadata at $url is malformed") }
         }
     }
@@ -380,10 +383,11 @@ priv struct Fetched {
 }
 
 /// Sends `req` to `url` once, without following redirects, and reads the whole answer, up to
-/// 1 MiB. Cleartext `http://` and private addresses are allowed only for a loopback `url`,
-/// whatever the MCP connection allows.
-priv fn fetch(url: str, move req: http.ClientRequest) -> Fetched needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } fails { http.ClientError } {
-    let local: bool = is_loopback_url(url)
+/// 1 MiB. Cleartext `http://` and private addresses are allowed only for a loopback `url`, and
+/// only when `local` says loopback is expected, so a remote server can't send the client to
+/// services on its own machine.
+priv fn fetch(url: str, move req: http.ClientRequest, local: bool) -> Fetched needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } fails { http.ClientError } {
+    let local: bool = local && is_loopback_url(url)
     let config: http.StreamConfig = http.StreamConfig { allow_http: local, allow_private_ips: local, max_body_bytes: .Some(1 << 20) }
     let s: http.HttpStream = http.HttpStream.open(req.with_timeout(http.ClientTimeout { connect_ms: 10_000, headers_ms: 30_000, total_ms: 60_000, idle_ms: 30_000 }), config)?
     defer http.HttpStream.close(move s)
@@ -396,8 +400,8 @@ priv fn fetch(url: str, move req: http.ClientRequest) -> Fetched needs { http.Tl
 }
 
 /// The body of a `GET` to `url` when it answers 2xx, and `.None` otherwise.
-priv fn get_json(url: str) -> Option<str> needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } fails { jsonrpc.Error, http.ClientError } {
-    let reply: Fetched = fetch(url, with(http.ClientRequest.get(url), "Accept", "application/json")?)?
+priv fn get_json(url: str, local: bool) -> Option<str> needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } fails { jsonrpc.Error, http.ClientError } {
+    let reply: Fetched = fetch(url, with(http.ClientRequest.get(url), "Accept", "application/json")?, local)?
     if reply.status >= 200 && reply.status < 300 { .Some(reply.body.clone()) } else { .None }
 }
 
@@ -405,7 +409,7 @@ priv fn get_json(url: str) -> Option<str> needs { http.Tls, std.sys.Net, std.sys
 /// server that approves without asking the user, such as a test server. Allows `http://` only
 /// for loopback hosts.
 pub fn authorization_redirect(url: str) -> str needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } fails { jsonrpc.Error, http.ClientError } {
-    let reply: Fetched = fetch(url, http.ClientRequest.get(url))?
+    let reply: Fetched = fetch(url, http.ClientRequest.get(url), true)?
     let .Some(location) = reply.location else { fail failed("the authorization server answered HTTP ${reply.status} without redirecting") }
     location.clone()
 }

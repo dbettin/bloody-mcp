@@ -216,13 +216,14 @@ pub fn Client.listen(
     filter: mcp.SubscriptionFilter,
     on_notification: jsonrpc.Notification -> bool,
 ) needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
-    c.listen_once(filter, false, on_notification)?
+    c.listen_once(filter, false, false, on_notification)?
 }
 
 priv fn Client.listen_once(
     mut c: Client,
     filter: mcp.SubscriptionFilter,
     retried: bool,
+    nonced: bool,
     on_notification: jsonrpc.Notification -> bool,
 ) needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
     let params: str = std.json.encode(mcp.ListenParams { notifications: filter.clone() })
@@ -230,10 +231,12 @@ priv fn Client.listen_once(
     let wait: http.ClientTimeout = http.ClientTimeout { connect_ms: 10_000, headers_ms: 120_000, total_ms: 0, idle_ms: 0 }
     let s: http.HttpStream = http.HttpStream.open(post(c.url, out.message, wait, c.with_token(c.headers)?)?, c.config)?
     defer http.HttpStream.close(move s)
-    if s.status() == 401 && c.take_dpop_nonce(s) { return c.listen_once(filter, retried, on_notification)? }
+    // One retry with a new DPoP nonce before and after reauthorizing; a server that sends a new
+    // nonce every time would otherwise keep the client retrying.
+    if s.status() == 401 && !nonced && c.take_dpop_nonce(s) { return c.listen_once(filter, retried, true, on_notification)? }
     if (s.status() == 401 || s.status() == 403) && c.oauth.is_some() && !retried {
         c.reauthorize(s.status(), s.header("WWW-Authenticate"))?
-        return c.listen_once(filter, true, on_notification)?
+        return c.listen_once(filter, true, false, on_notification)?
     }
     if s.status() == 401 || s.status() == 403 { fail auth_error("subscriptions/listen", s.status(), s.header("WWW-Authenticate")) }
     let reader: Reader = Reader.new(s.header("Content-Type") ?? "")
@@ -286,7 +289,7 @@ pub fn Client.stream(
     first_wait_ms: u64,
     on_notification: jsonrpc.Notification -> Option<u64>,
 ) -> StreamEnd needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, mcp.ClientHandler, std.tasks.Tasks } fails { jsonrpc.Error, http.ClientError } {
-    c.stream_once(method, params, first_wait_ms, false, on_notification)?
+    c.stream_once(method, params, first_wait_ms, false, false, on_notification)?
 }
 
 priv fn Client.stream_once(
@@ -295,16 +298,17 @@ priv fn Client.stream_once(
     params: str,
     first_wait_ms: u64,
     retried: bool,
+    nonced: bool,
     on_notification: jsonrpc.Notification -> Option<u64>,
 ) -> StreamEnd needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, mcp.ClientHandler, std.tasks.Tasks } fails { jsonrpc.Error, http.ClientError } {
     let out: mcp.Outgoing = c.caller.start(method, params)?
     let wait: http.ClientTimeout = http.ClientTimeout { connect_ms: 10_000, headers_ms: 120_000, total_ms: 0, idle_ms: 0 }
     let s: http.HttpStream = http.HttpStream.open(post(c.url, out.message, wait, c.with_token(c.headers)?)?, c.config)?
     defer http.HttpStream.close(move s)
-    if s.status() == 401 && c.take_dpop_nonce(s) { return c.stream_once(method, params, first_wait_ms, retried, on_notification)? }
+    if s.status() == 401 && !nonced && c.take_dpop_nonce(s) { return c.stream_once(method, params, first_wait_ms, retried, true, on_notification)? }
     if (s.status() == 401 || s.status() == 403) && c.oauth.is_some() && !retried {
         c.reauthorize(s.status(), s.header("WWW-Authenticate"))?
-        return c.stream_once(method, params, first_wait_ms, true, on_notification)?
+        return c.stream_once(method, params, first_wait_ms, true, false, on_notification)?
     }
     if s.status() == 401 || s.status() == 403 { fail auth_error(method, s.status(), s.header("WWW-Authenticate")) }
     let reader: Reader = Reader.new(s.header("Content-Type") ?? "")

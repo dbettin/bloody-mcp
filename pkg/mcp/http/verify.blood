@@ -66,7 +66,7 @@ pub fn KeySet.parse(jwks: str) -> Result<KeySet, str> {
 /// The keys published at `url`, the authorization server's `jwks_uri`. Requires HTTPS except
 /// for a loopback host.
 pub fn KeySet.fetch(url: str) -> KeySet needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } fails { jsonrpc.Error, http.ClientError } {
-    let .Some(body) = get_json(url)? else { fail failed("the JWK Set at $url could not be fetched") }
+    let .Some(body) = get_json(url, true)? else { fail failed("the JWK Set at $url could not be fetched") }
     match KeySet.parse(body) {
         .Ok(keys) => keys,
         .Err(why) => fail failed("$why ($url)"),
