@@ -134,6 +134,8 @@ provide { std.tasks.PoolTasks, mcp.ext.events.Store.Memory(mcp.ext.events.Option
 
 A webhook subscription belongs to the principal from the request's access token (or `default_principal`), and its ID is derived from the principal, callback URL, event name and arguments. Deliveries are signed as Standard Webhooks with the subscriber's `whsec_` secret and retried after the waits in `retry_delays_ms`. The callback must be `https` and resolve to a public address unless its origin is in `trusted_origins`. A new callback is verified first with a challenge it must echo.
 
+The worker sends up to 8 POSTs at once, one at a time per subscription, so a slow callback holds up only its own deliveries; once 256 are queued for a subscription, its events wait in the source until it catches up. Each principal holds at most `max_subscriptions_per_principal` (64) subscriptions across modes and has at most two callback verifications under way.
+
 On the client, declare the extension in the capabilities and check `mcp.ext.events.offered` before sending anything. `Poller`, `Streamer` and `WebhookSubscription` keep the cursor between calls:
 
 ```rust

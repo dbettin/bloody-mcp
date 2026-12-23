@@ -116,6 +116,8 @@ pub shareable service Store {
     fn terminate(name: str, error: jsonrpc.RpcError, id: Option<str>) -> Vec<Subscriber>
     /// How many subscriptions are held, across modes.
     fn count() -> u64
+    /// Subscriptions `principal` holds, across modes.
+    fn count_of(principal: str) -> u64
 
     fn append(name: str, event: Event)
     fn buffer_read(name: str, cursor: Option<str>, max_age_ms: Option<u64>) -> BufferRead
@@ -145,13 +147,13 @@ pub shareable service Store {
     fn hook_reads() -> Vec<StreamRead>
     /// Queues a read's bodies for the hook, and moves it on.
     fn hook_done(id: str, done: ReadDone)
-    /// Due webhook POSTs, taken.
-    fn sends() -> Vec<Send>
+    /// The next due webhook POST, taken; one at a time per subscription.
+    fn take_send() -> Option<Send>
     /// The answer to a POST: an HTTP status and body, or 0 with a failure category.
     fn sent(hook: str, webhook_id: str, status: u16, category: str, reply: str)
     /// Queues the verification POST for webhook subscription `hook`, which must echo
-    /// `challenge`.
-    fn verify(hook: str, url: str, secret: str, webhook_id: str, body: str, challenge: str)
+    /// `challenge`. Returns false when `principal` already has [[MAX_VERIFYING]] under way.
+    fn verify(principal: str, hook: str, url: str, secret: str, webhook_id: str, body: str, challenge: str) -> bool
     /// How the verification POST `webhook_id` went, once it went: empty for success, else
     /// the failure category. Taken.
     fn verdict(webhook_id: str) -> Option<str>
@@ -223,6 +225,8 @@ priv struct Delivery {
     event: bool
     /// The challenge a verification POST's answer must echo; empty for other POSTs.
     challenge: str = ""
+    /// Who asked for a verification POST.
+    principal: str = ""
     attempts: u64 = 0
     first_ns: i64
     next_ns: i64
@@ -325,6 +329,14 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
         })
     }
 
+    fn count_of(principal: str) -> u64 {
+        let now: i64 = std.time.wall_ns()
+        std.sync.Shared.with_mutex<EventsState, u64>(state, |mut s: EventsState| -> u64 {
+            expire(mut s, now)
+            held_by(s, principal)
+        })
+    }
+
     fn append(name: str, event: Event) {
         let now: i64 = std.time.wall_ns()
         let epoch: str = random_token(4)
@@ -393,6 +405,9 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
             }
             if s.leases.len() + s.streams.len() + s.hooks.len() >= options.max_subscriptions {
                 return Lease { sub: sub.clone(), refused: .Some(exhausted(options.max_subscriptions)) }
+            }
+            if held_by(s, sub.principal) >= options.max_subscriptions_per_principal {
+                return Lease { sub: sub.clone(), refused: .Some(exhausted(options.max_subscriptions_per_principal)) }
             }
             let made: Subscriber = Subscriber { id, ..sub.clone() }
             s.leases.push(PollLease { key: key.clone(), sub: made.clone(), expires_ns: now + ttl })
@@ -561,7 +576,13 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
     fn mark_verified(principal: str, url: str) {
         std.sync.Shared.with_mutex<EventsState, ()>(state, |mut s: EventsState| {
             let key: str = "$principal\n$url"
-            if !s.verified.contains(key) { s.verified.push(key) }
+            if s.verified.contains(key) { return }
+            let mine: Vec<u64> = []
+            for i in 0..s.verified.len() {
+                if s.verified[i].starts_with("$principal\n") { mine.push(i) }
+            }
+            if mine.len() >= MAX_VERIFIED_URLS { let _ = remove_at(mut s.verified, mine[0]) }
+            s.verified.push(key)
         })
     }
 
@@ -570,7 +591,14 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
         std.sync.Shared.with_mutex<EventsState, Vec<StreamRead>>(state, |mut s: EventsState| -> Vec<StreamRead> {
             expire(mut s, now)
             let out: Vec<StreamRead> = []
+            let backlog: Vec<str> = []
+            for d in s.deliveries {
+                if d.event { backlog.push(d.hook.clone()) }
+            }
             for h in mut s.hooks {
+                // A callback that falls behind isn't read until it catches up, so its queue stays
+                // bounded; its watermark keeps the events it hasn't had.
+                if backlog.count(|id: str| -> bool { id == h.info.id }) >= MAX_PENDING_DELIVERIES { continue }
                 if h.info.watched && !h.reading && now >= h.next_check_ns {
                     h.reading = true
                     out.push(h.read.clone())
@@ -619,10 +647,9 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
         })
     }
 
-    fn sends() -> Vec<Send> {
+    fn take_send() -> Option<Send> {
         let now: i64 = std.time.wall_ns()
-        std.sync.Shared.with_mutex<EventsState, Vec<Send>>(state, |mut s: EventsState| -> Vec<Send> {
-            let out: Vec<Send> = []
+        std.sync.Shared.with_mutex<EventsState, Option<Send>>(state, |mut s: EventsState| -> Option<Send> {
             let busy: Vec<str> = []
             for d in s.deliveries {
                 if d.sending { busy.push(d.hook.clone()) }
@@ -640,9 +667,9 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
                         if !h.old_secret.is_empty() && now < h.old_until_ns { secrets.push(h.old_secret.clone()) }
                     }
                 }
-                out.push(Send { hook: d.hook.clone(), url: d.url.clone(), secrets, webhook_id: d.webhook_id.clone(), body: d.body.clone(), attempt: d.attempts + 1 })
+                return .Some(Send { hook: d.hook.clone(), url: d.url.clone(), secrets, webhook_id: d.webhook_id.clone(), body: d.body.clone(), attempt: d.attempts + 1 })
             }
-            out
+            .None
         })
     }
 
@@ -693,13 +720,19 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
         })
     }
 
-    fn verify(hook: str, url: str, secret: str, webhook_id: str, body: str, challenge: str) {
+    fn verify(principal: str, hook: str, url: str, secret: str, webhook_id: str, body: str, challenge: str) -> bool {
         let now: i64 = std.time.wall_ns()
-        std.sync.Shared.with_mutex<EventsState, ()>(state, |mut s: EventsState| {
+        std.sync.Shared.with_mutex<EventsState, bool>(state, |mut s: EventsState| -> bool {
+            let under_way: u64 = 0
+            for d in s.deliveries {
+                if !d.challenge.is_empty() && d.principal == principal { under_way += 1 }
+            }
+            if under_way >= MAX_VERIFYING { return false }
             s.deliveries.push(Delivery {
                 hook: hook.clone(), url: url.clone(), secrets: [secret.clone()], webhook_id: webhook_id.clone(), body: body.clone(),
-                event: false, challenge: challenge.clone(), first_ns: now, next_ns: now,
+                event: false, challenge: challenge.clone(), principal: principal.clone(), first_ns: now, next_ns: now,
             })
+            true
         })
     }
 
@@ -901,6 +934,22 @@ priv fn body_cursor(body: str) -> Option<str> {
     try { std.json.Cursor.new(body).opt_str("cursor")? } catch { std.json.Bad { .. } => .None }
 }
 
+/// Subscriptions `principal` holds in `s`, across modes.
+priv fn held_by(s: EventsState, principal: str) -> u64 {
+    let n: u64 = 0
+    for l in s.leases { if l.sub.principal == principal { n += 1 } }
+    for t in s.streams { if t.read.sub.principal == principal { n += 1 } }
+    for h in s.hooks { if h.info.sub.principal == principal { n += 1 } }
+    n
+}
+
+/// Refuses a new subscription past the server's limit or the principal's.
+priv fn check_room(principal: str) needs { Store } fails { jsonrpc.RpcError } {
+    let options: Options = Store.options()
+    if Store.count() >= options.max_subscriptions { fail exhausted(options.max_subscriptions) }
+    if Store.count_of(principal) >= options.max_subscriptions_per_principal { fail exhausted(options.max_subscriptions_per_principal) }
+}
+
 priv fn exhausted(max: u64) -> jsonrpc.RpcError {
     error(ERR_RESOURCE_EXHAUSTED, "Subscription limit reached", "{\"limit\":\"subscriptions\",\"max\":$max}")
 }
@@ -956,6 +1005,14 @@ priv const MAX_ARGUMENTS_LENGTH: u64 = 65_536
 priv const MAX_CALLBACK_URL_LENGTH: u64 = 2_048
 /// How long `events/subscribe` waits for the verification POST.
 priv const VERIFY_WAIT_MS: u64 = 15_000
+/// Webhook verifications one principal may have under way at once.
+pub const MAX_VERIFYING: u64 = 2
+/// Event deliveries queued for one webhook subscription before its events stop being read.
+pub const MAX_PENDING_DELIVERIES: u64 = 256
+/// Verified callback URLs remembered per principal.
+priv const MAX_VERIFIED_URLS: u64 = 64
+/// How many webhook POSTs [[run_workers]] sends at once.
+pub const WEBHOOK_SENDERS: u64 = 8
 
 /// Answers `events/list`, `events/poll`, `events/stream`, `events/subscribe` and
 /// `events/unsubscribe`; `.None` for any other method. Call it from
@@ -1258,7 +1315,7 @@ priv fn open_push(params: str, principal: str, request_id: str) -> u64 needs { S
     let max_age: Option<u64> = max_age_of(params)?
     let suggested: Option<u64> = optional_count(params, "heartbeatMs")?
     let options: Options = Store.options()
-    if Store.count() >= options.max_subscriptions { fail exhausted(options.max_subscriptions) }
+    check_room(principal)?
     let longest: u64 = options.heartbeat_ms
     let asked: u64 = suggested ?? longest
     let floor_ms: u64 = if asked < HEARTBEAT_FLOOR_MS { HEARTBEAT_FLOOR_MS } else { asked }
@@ -1591,7 +1648,7 @@ priv fn subscribe(params: str, principal: str) -> str needs { Store, Source, std
         let status: str = if existing.status.is_empty() { "" } else { ",\"deliveryStatus\":${existing.status}" }
         return "{\"id\":${std.json.encode(id)},\"refreshBefore\":$refresh_before,\"cursor\":${cursor_json(info.watermark)},\"truncated\":$gap$status}"
     }
-    if Store.count() >= options.max_subscriptions { fail exhausted(options.max_subscriptions) }
+    check_room(principal)?
     verify_endpoint(proposed)?
     Source.on_subscribe(sub)?
     let started: Result<Start, jsonrpc.RpcError> = try start(t, StreamRead { sub: sub.clone(), position: cursor.clone(), floor_ns: floor }, max_age, true)
@@ -1622,7 +1679,9 @@ priv fn verify_endpoint(hook: HookInfo) needs { Store, std.sys.Clock, std.sys.Ra
     if Store.verified(hook.sub.principal, hook.url) { return }
     let challenge: str = random_token(32)
     let webhook_id: str = "msg_verification_${random_token(16)}"
-    Store.verify(hook.id, hook.url, hook.secret, webhook_id, "{\"type\":\"verification\",\"challenge\":\"$challenge\"}", challenge)
+    if !Store.verify(hook.sub.principal, hook.id, hook.url, hook.secret, webhook_id, "{\"type\":\"verification\",\"challenge\":\"$challenge\"}", challenge) {
+        fail error(ERR_RESOURCE_EXHAUSTED, "Too many webhook verifications under way; try again shortly", "{\"limit\":\"verifications\",\"max\":$MAX_VERIFYING}")
+    }
     let waited: u64 = 0
     let outcome: str = loop {
         if Store.verdict(webhook_id) is .Some(o) { break o }
@@ -1659,13 +1718,32 @@ priv fn unsubscribe(params: str, principal: str) -> str needs { Store, Source } 
 ///         defer { mcp.ext.events.Store.close(); worker.join_ok() }
 ///         mcp.http.serve(port)?
 ///     }
-pub fn run_workers() needs { Store, Source, WebhookSender, std.sys.Clock } {
+pub fn run_workers() needs { Store, Source, WebhookSender, std.sys.Clock, std.tasks.Tasks } {
+    scope {
+        let senders: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0u64..WEBHOOK_SENDERS {
+            let t = fork { send_webhooks() }
+            senders.push_linear(move t)
+        }
+        loop {
+            if Store.closed() { break }
+            for sub in Store.ended() { Source.on_unsubscribe(sub) }
+            for r in Store.hook_reads() { Store.hook_done(r.sub.id, read_due(r, true, 0)) }
+            std.time.sleep(std.time.millis(10))
+        }
+        for t in move senders { t.join_ok() }
+    }
+}
+
+/// POSTs due webhooks one by one until the store closes. [[run_workers]] runs several, so a
+/// slow callback holds up only its own subscription.
+priv fn send_webhooks() needs { Store, WebhookSender, std.sys.Clock } {
     loop {
         if Store.closed() { return }
-        for sub in Store.ended() { Source.on_unsubscribe(sub) }
-        for r in Store.hook_reads() { Store.hook_done(r.sub.id, read_due(r, true, 0)) }
-        for s in Store.sends() { post(s) }
-        std.time.sleep(std.time.millis(10))
+        match Store.take_send() {
+            .Some(s) => post(s),
+            .None => std.time.sleep(std.time.millis(10)),
+        }
     }
 }
 

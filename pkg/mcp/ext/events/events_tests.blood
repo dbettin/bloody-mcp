@@ -96,3 +96,16 @@ test "expired poll leases are unsubscribed without an event worker" {
         assert Store.ended().is_empty()
     }
 }
+
+test "one principal can't take every subscription or every verification slot" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, Store.Memory(Options { max_subscriptions_per_principal: 2 }), Source.None } {
+        let _ = Store.register(EventType { name: "t", input_schema: r#"{"type":"object"}"# })
+        assert !ev("events/poll", r#"{"name":"t","arguments":{"k":1}}"#).starts_with("err")
+        assert !ev("events/poll", r#"{"name":"t","arguments":{"k":2}}"#).starts_with("err")
+        assert ev("events/poll", r#"{"name":"t","arguments":{"k":3}}"#).starts_with("err $ERR_RESOURCE_EXHAUSTED")
+        assert !ev("events/poll", r#"{"name":"t","arguments":{"k":1}}"#).starts_with("err")
+        for i in 0u64..MAX_VERIFYING { assert Store.verify("alice", "h$i", "https://a.example/hook", "s", "w$i", "{}", "c") }
+        assert !Store.verify("alice", "hx", "https://a.example/hook", "s", "wx", "{}", "c")
+        assert Store.verify("bob", "hb", "https://b.example/hook", "s", "wb", "{}", "c")
+    }
+}

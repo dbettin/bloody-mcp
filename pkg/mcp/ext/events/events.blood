@@ -145,6 +145,8 @@ pub struct Options {
     pub retry_delays_ms: Vec<u64> = [5_000, 30_000, 120_000, 300_000]
     /// The most subscriptions held at once, across modes.
     pub max_subscriptions: u64 = 1024
+    /// The most subscriptions one principal holds at once, across modes.
+    pub max_subscriptions_per_principal: u64 = 64
     /// How many emitted events of each type, and for how long, the buffer keeps.
     pub buffer_events: u64 = 10_000
     pub buffer_ms: u64 = 600_000
