@@ -109,3 +109,19 @@ test "one principal can't take every subscription or every verification slot" {
         assert Store.verify("bob", "hb", "https://b.example/hook", "s", "wb", "{}", "c")
     }
 }
+
+test "one principal's webhook POSTs leave senders for the others" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, Store.Memory(Options {}) } {
+        for (id, who) in [("a1", "alice"), ("a2", "alice"), ("a3", "alice"), ("b1", "bob")] {
+            let sub: Subscriber = Subscriber { name: "t", id: id.clone(), principal: who.clone(), mode: "webhook" }
+            let _ = Store.put_hook(HookInfo { id: id.clone(), sub, url: "https://$who.example/$id", secret: "s", expires_ns: .None, watched: true }, .None, .None, false)
+            Store.hook_done(id, ReadDone { messages: ["{}"] })
+        }
+        let sending: Vec<str> = []
+        loop {
+            let .Some(s) = Store.take_send() else { break }
+            sending.push(s.hook.clone())
+        }
+        assert sending == ["a1", "a2", "b1"]
+    }
+}

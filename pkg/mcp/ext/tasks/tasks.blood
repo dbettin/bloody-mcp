@@ -122,7 +122,8 @@ pub layer Store.Memory(ttl_ms: Option<u64>, poll_interval_ms: u64): Store needs 
             }
             if owned >= MAX_PER_OWNER {
                 let .Some(i) = oldest_done else { return false }
-                let _ = try { t.records.remove(i)? } catch { std.NotFound { .. } => return false }
+                let old: Record = try { t.records.remove(i)? } catch { std.NotFound { .. } => return false }
+                t.jobs.retain { j => j.task_id != old.id }
             }
             t.records.push(r.clone())
             t.jobs.push(Job { task_id: id.clone(), kind: kind.clone(), input: input.clone() })
@@ -177,6 +178,7 @@ pub layer Store.Memory(ttl_ms: Option<u64>, poll_interval_ms: u64): Store needs 
             purge(mut t, now)
             for r in mut t.records {
                 if r.id != task_id || r.principal != principal { continue }
+                t.jobs.retain { j => j.task_id != task_id }
                 if !r.status.is_final() {
                     r.status = .Cancelled
                     r.requests = ""
@@ -282,9 +284,13 @@ pub layer Store.Memory(ttl_ms: Option<u64>, poll_interval_ms: u64): Store needs 
 
 /// Drops tasks whose TTL ran out.
 priv fn purge(mut t: Tables, now: i64) {
-    t.records.retain { r =>
-        r.ttl_ms is .None || r.ttl_ms is .Some(ms) && now < r.created_ns + (ms * 1_000_000).to_i64()
+    let gone: Vec<str> = []
+    for r in t.records {
+        if r.ttl_ms is .Some(ms) && now >= r.created_ns + (ms * 1_000_000).to_i64() { gone.push(r.id.clone()) }
     }
+    if gone.is_empty() { return }
+    t.records.retain { r => !gone.contains(r.id) }
+    t.jobs.retain { j => !gone.contains(j.task_id) }
 }
 
 priv fn new_task_id() -> str needs { std.sys.Random } {

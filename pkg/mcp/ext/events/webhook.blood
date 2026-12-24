@@ -12,6 +12,9 @@ pub const MAX_VERIFYING: u64 = 2
 pub const MAX_PENDING_DELIVERIES: u64 = 256
 /// Verified callback URLs remembered per principal.
 priv const MAX_VERIFIED_URLS: u64 = 64
+/// Webhook POSTs one principal may have under way at once, so slow callbacks can't take every
+/// sender.
+pub const MAX_SENDING: u64 = 2
 /// How many webhook POSTs [[run_workers]] sends at once.
 pub const WEBHOOK_SENDERS: u64 = 8
 

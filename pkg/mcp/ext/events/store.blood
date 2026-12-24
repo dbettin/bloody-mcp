@@ -225,7 +225,7 @@ priv struct Delivery {
     event: bool
     /// The challenge a verification POST's answer must echo; empty for other POSTs.
     challenge: str = ""
-    /// Who asked for a verification POST.
+    /// Whose subscription, or request for a verification POST, this is.
     principal: str = ""
     attempts: u64 = 0
     first_ns: i64
@@ -621,7 +621,7 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
                     s.deliveries.push(Delivery {
                         hook: id.clone(), url: h.info.url.clone(), secrets: [h.info.secret.clone()],
                         webhook_id: if gap { gap_id.clone() } else { ids[j].clone() }, body: body.clone(),
-                        cursor: body_cursor(body), event: !gap, first_ns: now, next_ns: now,
+                        cursor: body_cursor(body), event: !gap, principal: h.info.sub.principal.clone(), first_ns: now, next_ns: now,
                     })
                 }
                 let pending: bool = s.deliveries.any { d => d.hook == id && d.event }
@@ -629,7 +629,7 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
                 if done.ended is .Some(e) {
                     s.deliveries.push(Delivery {
                         hook: id.clone(), url: h.info.url.clone(), secrets: [h.info.secret.clone()], webhook_id: end_id.clone(),
-                        body: "{\"type\":\"terminated\",\"error\":${error_json(e)}}", event: false, first_ns: now, next_ns: now,
+                        body: "{\"type\":\"terminated\",\"error\":${error_json(e)}}", event: false, principal: h.info.sub.principal.clone(), first_ns: now, next_ns: now,
                     })
                     s.ended.push(h.info.sub.clone())
                     let _ = remove_at(mut s.hooks, i)
@@ -643,14 +643,19 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
         let now: i64 = std.time.wall_ns()
         state.with_mutex { s =>
             let busy: Vec<str> = []
+            let owners: Vec<str> = []
             for d in s.deliveries {
-                if d.sending { busy.push(d.hook.clone()) }
+                if d.sending {
+                    busy.push(d.hook.clone())
+                    owners.push(d.principal.clone())
+                }
             }
             for i in 0..s.deliveries.len() {
                 let d: Delivery = s.deliveries[i].clone()
                 if busy.contains(d.hook) { continue }
                 busy.push(d.hook.clone())
                 if d.sending || d.next_ns > now { continue }
+                if owners.count({ o => o == d.principal }) >= MAX_SENDING { continue }
                 s.deliveries[i].sending = true
                 let secrets: Vec<str> = d.secrets.clone()
                 for h in s.hooks {

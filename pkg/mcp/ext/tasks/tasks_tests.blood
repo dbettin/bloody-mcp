@@ -76,3 +76,16 @@ test "a task is dropped ttl_ms after it was created" {
         assert Store.get(id, "alice").is_none()
     }
 }
+
+test "a cancelled or expired task leaves no job behind" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, Store.Memory(.Some(1000), 100) } {
+        let task: str = Store.create("cancelled", "{}", "alice", "{}") ?? ""
+        assert Store.cancel(std.json.Cursor.new(task).field("taskId")?.as_str()?, "alice")
+        assert Store.take_job().is_none()
+        let _ = Store.create("expired", "{}", "alice", "{}")
+        std.sys.Clock.Test.advance(std.time.Duration { ns: 2_000_000_000 })
+        let _ = Store.create("live", "{}", "alice", "{}")
+        assert Store.take_job() is .Some(j) && j.kind == "live"
+        assert Store.take_job().is_none()
+    }
+}
