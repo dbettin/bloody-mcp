@@ -4,8 +4,21 @@
 
 ## Serving
 
+This serves the README's [`Weather` handler](../README.md#server) at `http://127.0.0.1:8000/mcp`:
+
 ```rust
-provide { std.tasks.PoolTasks, Notes } { mcp.http.serve(8000)? }
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, mcp.http.Hooks } {
+    try {
+        provide { std.tasks.PoolTasks, Weather } { mcp.http.serve(8000)? }
+        0
+    } catch {
+        std.sys.IoError { kind, path } => {
+            std.sys.Stdio.eprintln("weather: ${std.text.show(std.sys.IoError { kind, path })}")
+            1
+        },
+        _ => 1,
+    }
+}
 ```
 
 The function that calls `serve` lists `mcp.http.Hooks` in its `needs`; the program root fills it with `Hooks.None` unless an extension, such as events, provides its own.

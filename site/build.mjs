@@ -10,6 +10,7 @@ const out = join(here, 'dist');
 
 const pages = [
   { file: 'README.md', slug: 'index', title: 'Overview' },
+  { file: 'docs/installation.md', slug: 'installation', title: 'Installation' },
   { file: 'docs/servers.md', slug: 'servers', title: 'Servers' },
   { file: 'docs/clients.md', slug: 'clients', title: 'Clients' },
   { file: 'docs/http.md', slug: 'http', title: 'HTTP and authorization' },
@@ -72,7 +73,6 @@ function render(md) {
   const lines = md.split('\n');
   const html = [];
   const toc = [];
-  let title = '';
   for (let i = 0; i < lines.length; ) {
     const line = lines[i];
     if (line.startsWith('```')) {
@@ -84,8 +84,7 @@ function render(md) {
     } else if (/^#{1,3} /.test(line)) {
       const level = line.indexOf(' ');
       const text = line.slice(level + 1);
-      if (level === 1) title = text;
-      else {
+      if (level > 1) {
         const id = slugify(text);
         if (level === 2) toc.push({ id, text });
         html.push(`<h${level} id="${id}">${inline(text)}</h${level}>`);
@@ -115,7 +114,7 @@ function render(md) {
       html.push(`<p>${inline(para.join(' '))}</p>`);
     }
   }
-  return { title, toc, body: html.join('\n') };
+  return { toc, body: html.join('\n') };
 }
 
 const drop = '<svg viewBox="0 0 17 24" aria-hidden="true"><path d="M8.5 0C8.5 0 0 10.6 0 15.5a8.5 8.5 0 0 0 17 0C17 10.6 8.5 0 8.5 0z"/></svg>';
@@ -152,12 +151,15 @@ ${body}
 `;
 }
 
+// The README's own intro is HTML, which render() skips.
+const intro = '<p>Build <a href="https://modelcontextprotocol.io">Model Context Protocol</a> servers and clients in <a href="https://github.com/anomalyco/blood">Blood</a>.</p>\n';
+
 mkdirSync(out, { recursive: true });
 for (const p of pages) {
   const md = readFileSync(join(root, p.file), 'utf8');
-  const { title, toc, body } = render(md);
-  const full = p.slug === 'benchmarks' ? body.replace('<table>', `${bars(md)}\n<table>`) : body;
-  writeFileSync(join(out, `${p.slug}.html`), layout(p.slug, p.slug === 'index' ? title : p.title, toc, full));
+  const { toc, body } = render(md);
+  const full = p.slug === 'benchmarks' ? body.replace('<table>', `${bars(md)}\n<table>`) : p.slug === 'index' ? intro + body : body;
+  writeFileSync(join(out, `${p.slug}.html`), layout(p.slug, p.slug === 'index' ? 'A Bloody MCP SDK' : p.title, toc, full));
 }
 const tryBody = readFileSync(join(here, 'try.html'), 'utf8');
 writeFileSync(join(out, 'try.html'), layout('try', 'Try it', [], tryBody));

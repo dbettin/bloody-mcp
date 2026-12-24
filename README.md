@@ -1,8 +1,11 @@
-# A Bloody MCP SDK
+<p align="center">
+  <img src="docs/assets/hemo.png" width="170" alt="Hemo-chan, the blood drop character from Blood's website, waving">
+</p>
+
+<h1 align="center">A Bloody MCP SDK</h1>
 
 <p align="center">
-  <strong>A <a href="https://modelcontextprotocol.io">Model Context Protocol</a> SDK for <a href="https://github.com/anomalyco/blood">Blood</a>.</strong><br>
-  Servers and clients for the 2026-07-28 spec, over stdio and Streamable HTTP.
+  Build <a href="https://modelcontextprotocol.io">Model Context Protocol</a> servers and clients in <a href="https://github.com/anomalyco/blood">Blood</a>.
 </p>
 
 <p align="center">
@@ -14,95 +17,35 @@
 
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
-  <a href="docs/servers.md">Servers</a> ·
-  <a href="docs/clients.md">Clients</a> ·
-  <a href="docs/http.md">HTTP</a> ·
-  <a href="docs/extensions.md">Extensions</a> ·
-  <a href="docs/testing.md">Testing</a> ·
-  <a href="docs/benchmarks.md">Benchmarks</a>
+  <a href="#packages">Packages</a> ·
+  <a href="#documentation">Documentation</a> ·
+  <a href="#development">Development</a>
 </p>
 
-Bloody MCP follows the design of the official [TypeScript](https://github.com/modelcontextprotocol/typescript-sdk), [C#](https://github.com/modelcontextprotocol/csharp-sdk) and [Rust](https://github.com/modelcontextprotocol/rust-sdk) SDKs. It is a community project, not affiliated with the Blood language project.
+- **Servers and clients** over stdio and Streamable HTTP, with OAuth 2.1 on both sides.
+- **Tested against the spec.** The [official conformance suite](docs/testing.md#conformance-suite) passes at 2026-07-28, and CI runs it with interop tests against the TypeScript SDK.
+- **Fast and small.** 58,724 requests per second on four cores, against 43,105 for Rust's rmcp, in under 10 MB of memory ([benchmarks](docs/benchmarks.md)).
+- **Opt-in extensions:** tasks, skills, events, apps and more.
 
-## Why use it
+Only the 2026-07-28 spec is supported. Clients that open with `initialize` by default, such as the official TypeScript and Rust ones, need [their 2026-07-28 mode](docs/testing.md#against-the-official-sdks).
 
-- **The whole spec, tested.** Every check in the official conformance suite passes, for servers and clients, including all 25 authorization scenarios.
-- **Fast and small.** On the four cores of the test machine it answers more requests than Rust's rmcp, and about twice as many with handlers on the server threads. It stays under 10 MB of memory. See [Benchmarks](docs/benchmarks.md).
-- **Authorization built in.** OAuth 2.1 with PKCE for clients, bearer tokens and protected resource metadata for servers.
-- **Extensions when you want them.** Tasks, skills, events, client credentials, workload identity, enterprise-managed authorization and DPoP, in an opt-in package.
+## Quick start
 
-| Throughput, 32 connections | req/s |
-|---|---:|
-| Bloody MCP, 4 threads, handlers on the server threads | 94,926 |
-| Bloody MCP, 4 threads | 58,724 |
-| Bloody MCP, 1 server thread | 52,889 |
-| Rust rmcp 3.17.0 | 43,105 |
-| TypeScript SDK 2.6.0 | 2,021 |
-
-## Packages
-
-| Package | What it has |
-|---|---|
-| `mcp` | Protocol types, servers (`mcp.Handler`) and clients (`mcp.Client`), with no transport. |
-| `mcp.stdio` | stdio: `mcp.stdio.serve` for a server a client starts, and `mcp.stdio.with_client` to start one. |
-| `mcp.http` | Streamable HTTP: `serve`, `serve_parallel` and `mcp.http.Client`, with OAuth on both sides. |
-| `mcp.ext.tasks`, `mcp.ext.skills`, `mcp.ext.events`, `mcp.ext.apps` | Opt-in extensions, one package each. The authorization extensions live in `mcp.http`. |
-
-Only 2026-07-28 is supported. There is no `initialize` handshake: every request carries its protocol version, client capabilities and client info in `_meta`. Requests at older versions get Unsupported protocol version (`-32022`).
-
-## Installation
-
-Blood has no package registry; packages install from Git.
+Add the SDK and its stdio transport to your project:
 
 ```sh
 blood pkg add github:dbettin/blood-mcp-sdk --branch=main --path=pkg/mcp --name=mcp \
   --caps=.Clock --caps=.Random --caps=.Scheduler
 blood pkg add jsonrpc
-```
-
-Handlers name `jsonrpc.RpcError`, which is why `jsonrpc` is there too. For stdio, add `mcp.stdio`, the one package that reads stdin and starts processes:
-
-```sh
 blood pkg add github:dbettin/blood-mcp-sdk --branch=main --path=pkg/mcp/stdio --name=mcp.stdio \
   --caps=.Clock --caps=.Process --caps=.Random --caps=.Scheduler --caps=.Stdio
 ```
 
-For HTTP, add `mcp.http`. The first time, `blood pkg add` stops and prints the `grants` that Blood's `http` package needs. Paste them into `package.blood` and run the same command again:
+For HTTP and the extensions, see [Installation](docs/installation.md).
 
-```sh
-blood pkg add github:dbettin/blood-mcp-sdk --branch=main --path=pkg/mcp/http --name=mcp.http \
-  --caps=.Clock --caps=.Fs --caps=.Net --caps=.Process --caps=.Random --caps=.Scheduler
-```
+### Server
 
-The grants go inside `Package { ... }`, next to `deps`:
-
-```rust
-grants: [
-    Grant { via: ["mcp.http", "http"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
-    Grant { via: ["mcp.http", "http", "schedule"], caps: [.Clock] }
-    Grant { via: ["mcp.http", "tls"], caps: [.Fs] }
-    Grant { via: ["mcp.http", "http", "tls.io"], caps: [.Fs, .Net] }
-]
-```
-
-Each extension is its own package, so add only the ones you use. Events works over HTTP and needs `mcp.http`; the others need only `mcp`:
-
-```sh
-blood pkg add github:dbettin/blood-mcp-sdk --branch=main --path=pkg/mcp/ext/tasks --name=mcp.ext.tasks \
-  --caps=.Clock --caps=.Random --caps=.Scheduler
-blood pkg add github:dbettin/blood-mcp-sdk --branch=main --path=pkg/mcp/ext/skills --name=mcp.ext.skills \
-  --caps=.Clock --caps=.Random --caps=.Scheduler
-blood pkg add github:dbettin/blood-mcp-sdk --branch=main --path=pkg/mcp/ext/apps --name=mcp.ext.apps \
-  --caps=.Clock --caps=.Random --caps=.Scheduler
-blood pkg add github:dbettin/blood-mcp-sdk --branch=main --path=pkg/mcp/ext/events --name=mcp.ext.events \
-  --caps=.Clock --caps=.Fs --caps=.Net --caps=.Process --caps=.Random --caps=.Scheduler
-```
-
-## Quick start
-
-### A server
-
-A server is a layer implementing the `mcp.Handler` service. Override the methods for the features you offer and list them in `capabilities`.
+Implement `mcp.Handler` and serve it:
 
 ```rust
 namespace weather
@@ -136,87 +79,53 @@ priv layer Weather: mcp.Handler {
     }
 }
 
-pub fn main() -> u8 needs { std.sys.Stdio } {
-    try {
-        provide { std.tasks.PoolTasks, Weather } { mcp.stdio.serve()? }
-        0
-    } catch {
-        std.sys.IoError { kind, path } => {
-            std.sys.Stdio.eprintln("weather: ${std.text.show(std.sys.IoError { kind, path })}")
-            1
-        },
-    }
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    provide { std.tasks.PoolTasks, Weather } { mcp.stdio.serve()? }
 }
 ```
 
-`mcp.Args` writes the tool's input schema from `ForecastArgs`, and `params.input` answers bad arguments with a tool error the model can read ([Tool arguments](docs/servers.md#tool-arguments)).
+`mcp.Args` writes the tool's input schema from `ForecastArgs`. To serve the same handler over HTTP, see [Serving](docs/http.md#serving).
 
-To serve the same layer over HTTP, call `mcp.http.serve`. It listens on loopback at `http://127.0.0.1:8000/mcp`; `mcp.http.serve_parallel` uses every core ([HTTP](docs/http.md)).
+### Client
 
-```rust
-pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, mcp.http.Hooks } {
-    try {
-        provide { std.tasks.PoolTasks, Weather } { mcp.http.serve(8000)? }
-        0
-    } catch {
-        std.sys.IoError { kind, path } => {
-            std.sys.Stdio.eprintln("weather: ${std.text.show(std.sys.IoError { kind, path })}")
-            1
-        },
-        _ => 1,
-    }
-}
-```
-
-### A client
+Start a server and call its tool:
 
 ```rust
 let info = mcp.Implementation { name: "my-client", version: "1.0.0" }
 provide { mcp.ClientHandler.Refuse } {
-    let text: str = mcp.stdio.with_client(std.sys.command("/path/to/server"), info) { c =>
-        let result = c.call_tool("forecast", r#"{"city":"Oslo"}"#)?
-        result.text_content()
+    let forecast: str = mcp.stdio.with_client(std.sys.command("/path/to/server"), info) { c =>
+        c.call_tool("forecast", r#"{"city":"Oslo"}"#)?.text_content()
     }?
 }
 ```
 
-Over HTTP:
+## Packages
 
-```rust
-let c = mcp.http.Client.new("http://127.0.0.1:8000/mcp", info)
-provide { mcp.http.Plain, mcp.ClientHandler.Refuse } {
-    let result = c.call_tool("forecast", r#"{"city":"Oslo"}"#)?
-    std.sys.Stdio.println(result.text_content())
-}
-```
+| Package | What it has |
+|---|---|
+| `mcp` | Protocol types, `mcp.Handler` for servers and `mcp.Client` for clients |
+| `mcp.stdio` | The stdio transport |
+| `mcp.http` | Streamable HTTP server and client, OAuth and the authorization extensions |
+| `mcp.ext.tasks` | Tool calls that finish later |
+| `mcp.ext.skills` | Skill folders a server offers to the client's model |
+| `mcp.ext.events` | Events by polling, push stream or webhook |
+| `mcp.ext.apps` | Tools with a user interface |
 
 ## Documentation
 
-- [Servers](docs/servers.md): tools, resources, prompts, completions, progress, logging, change notifications, and asking the client for input.
-- [Clients](docs/clients.md): calling servers, progress, subscriptions, and answering input requests.
-- [HTTP and authorization](docs/http.md): the Streamable HTTP transport, headers, origins, multi-core serving, and OAuth for servers and clients.
-- [Extensions](docs/extensions.md): tasks, skills, events, client credentials, workload identity, enterprise-managed authorization and DPoP, all opt-in and unofficial.
-- [Testing](docs/testing.md): unit tests, the conformance suite and the official SDKs.
-- [Benchmarks](docs/benchmarks.md): throughput, latency and memory next to the TypeScript and Rust SDKs.
-
-The same pages build into a website with a page for sending requests to the demo server: `node site/build.mjs && node site/serve.mjs`.
-
-## Conformance
-
-Checked with the official [conformance suite](https://github.com/modelcontextprotocol/conformance) at 2026-07-28:
-
-| Suite | Result |
+| Guide | What it covers |
 |---|---|
-| Server | all 120 checks pass |
-| Client | all 33 scenarios pass: 8 protocol and 25 `auth/*` |
-| Extensions | all 13 server and 10 client scenarios pass |
-| Events (draft suite, conformance #541) | all 9 scenarios pass |
-
-CI also runs 48 interop tests against the official TypeScript SDK 2.6.0, in both directions over stdio and HTTP, and the demo server works with the Rust client (rmcp 3.17.0). Both official clients open with `initialize` by default, so they need their 2026-07-28 mode: `versionNegotiation: { mode: 'auto' }` in TypeScript, `ClientLifecycleMode::Discover` in rmcp.
+| [Installation](docs/installation.md) | Every package, with the capabilities it needs |
+| [Servers](docs/servers.md) | Tools, resources, prompts, progress, and asking the client for input |
+| [Clients](docs/clients.md) | Calling servers, subscriptions, and answering input requests |
+| [HTTP and authorization](docs/http.md) | Serving on every core, allowed hosts and origins, and OAuth |
+| [Extensions](docs/extensions.md) | Tasks, skills, events, apps and the authorization extensions |
+| [Testing](docs/testing.md) | Unit tests, conformance results and interop |
+| [Benchmarks](docs/benchmarks.md) | Speed and memory next to the TypeScript and Rust SDKs |
 
 ## Development
 
-Install Blood 0.0.21 (it needs Clang 16+), then:
+With Blood 0.0.21 and Clang 16 or later:
 
 ```sh
 blood test
@@ -224,6 +133,8 @@ blood build demo_server.main -o /tmp/demo-server
 /tmp/demo-server --http 8000
 ```
 
+`node site/build.mjs && node site/serve.mjs` builds and serves the docs as a website. To report a vulnerability, see [SECURITY.md](SECURITY.md).
+
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). This is a community project, not affiliated with the Blood language project. Hemo-chan is from [Blood's website](https://github.com/anomalyco/blood), © 2026 Anomaly, [MIT](docs/assets/LICENSE).

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Installs the SDK into a new project with the README's `blood pkg add` commands, pointed at
-# this checkout, and checks the README's quick start against it. Inside this workspace Blood
-# doesn't check the capabilities packages grant each other; here it does.
+# Installs the SDK into a new project with the `blood pkg add` commands in the README and
+# docs/installation.md, pointed at this checkout, and checks the README's server against it.
+# Inside this workspace Blood doesn't check the capabilities packages grant each other; here it
+# does.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -14,19 +15,18 @@ cd "$work"
 blood new app >/dev/null
 cd app
 
-# The README's install commands, with the GitHub tag replaced by this checkout.
-python3 - "$root/README.md" "file://$root" "$rev" > add.sh <<'EOF'
+# The documented install commands, with the GitHub branch replaced by this checkout.
+python3 - "file://$root" "$rev" "$root/README.md" "$root/docs/installation.md" > add.sh <<'EOF'
 import re, shlex, sys
-readme, url, rev = sys.argv[1:]
-text = open(readme).read().replace("\\\n", " ")
-for line in text.splitlines():
-    line = line.strip()
+url, rev, *files = sys.argv[1:]
+lines = [l for f in files for l in open(f).read().replace("\\\n", " ").splitlines()]
+for line in dict.fromkeys(l.strip() for l in lines):
     if not line.startswith("blood pkg add"):
         continue
     line = re.sub(r"github:dbettin/blood-mcp-sdk(@\S+| --branch=\S+)", f"{shlex.quote(url)} --rev={rev}", line)
     print(line)
 EOF
-echo "README install commands:"
+echo "Install commands:"
 sed 's/^/  /' add.sh
 
 # The first add of a package with transitive capabilities prints the grants to paste.
@@ -53,16 +53,16 @@ EOF
   fi
 done < add.sh
 
-# The quick start's server, with its stdio main and then its HTTP main.
+# The README's server, with its stdio main and then the HTTP main in docs/http.md.
 for transport in "mcp.stdio.serve(" "mcp.http.serve("; do
-  python3 - "$root/README.md" "$transport" > main.blood <<'EOF'
+  python3 - "$transport" "$root/README.md" "$root/docs/http.md" > main.blood <<'EOF'
 import re, sys
-blocks = re.findall(r"```rust\n(.*?)```", open(sys.argv[1]).read(), re.S)
+blocks = [b for f in sys.argv[2:] for b in re.findall(r"```rust\n(.*?)```", open(f).read(), re.S)]
 server = next(b for b in blocks if "pub fn main" in b and "mcp.stdio.serve(" in b)
-main = next(b for b in blocks if "pub fn main" in b and sys.argv[2] in b)
+main = next(b for b in blocks if "pub fn main" in b and sys.argv[1] in b)
 server = re.sub(r"^namespace \w+\n", "", server)
 print("namespace app\n\n" + server[:server.index("pub fn main")] + main[main.index("pub fn main"):])
 EOF
   blood check
 done
-echo "install: the README's install commands and quick start check against $rev"
+echo "install: the documented install commands and server check against $rev"

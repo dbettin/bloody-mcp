@@ -37,7 +37,7 @@ A JSON-RPC error from the server fails with `jsonrpc.Error`, whose `code` and `m
 ```rust
 let c = mcp.http.Client.new("http://127.0.0.1:8000/mcp", info)
 provide { mcp.http.Plain, mcp.ClientHandler.Refuse } {
-    for t in c.list_tools()?.tools { std.sys.Stdio.println(t.name) }
+    for t in c.list_tools()?.tools { std.sys.Stdio.write_out("${t.name}\n")? }
 }
 ```
 

@@ -104,7 +104,7 @@ jobs:
       - name: HTTP streaming, cancellation and header checks
         run: bash scripts/check-http.sh
 
-      - name: Install from Git as the README says
+      - name: Install from Git as the docs say
         run: bash scripts/check-install.sh
 
       - name: Upload conformance results
