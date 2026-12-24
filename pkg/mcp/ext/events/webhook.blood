@@ -157,10 +157,10 @@ priv fn subscribe(params: str, principal: str) -> str needs { Store, Source, std
     let keyed: Subscriber = Subscriber { name: t.name.clone(), id: "", principal: principal.clone(), mode: "webhook", arguments: args.clone() }
     let id: str = webhook_subscription_id(keyed, url)
     let now: i64 = std.time.wall_ns()
-    let expires: i64 = now + (ttl * 1_000_000).to_i64()
+    let expires: i64 = now + ms_to_ns(ttl)
     let refresh_before: str = std.json.encode(std.time.format_rfc3339(std.time.Timestamp { ns: expires }))
     let sub: Subscriber = Subscriber { id: id.clone(), ..keyed }
-    let floor: Option<i64> = if cursor.is_some() && !t.emit_only && max_age is .Some(ms) { .Some(now - (ms * 1_000_000).to_i64()) } else { .None }
+    let floor: Option<i64> = replay_floor(t, cursor, max_age)
     let proposed: HookInfo = HookInfo { id: id.clone(), sub: sub.clone(), url: url.clone(), secret: secret.clone(), expires_ns: .Some(expires), watched: true }
     if Store.hook(id) is .Some(existing) {
         let gap: bool = !existing.watched && t.emit_only && t.replay && cursor.is_some() && Store.buffer_read(t.name, cursor, .None).truncated

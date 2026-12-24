@@ -16,7 +16,7 @@ priv fn open_push(params: str, principal: str, request_id: str) -> u64 needs { S
     let grant: u64 = std.num.min(std.num.max(asked, HEARTBEAT_FLOOR_MS), longest)
     let sub: Subscriber = Subscriber { name: t.name.clone(), id: "str_${random_token(16)}", principal: principal.clone(), mode: "push", arguments: args.clone() }
     Source.on_subscribe(sub)?
-    let floor: Option<i64> = if cursor.is_some() && !t.emit_only && max_age is .Some(ms) { .Some(std.time.wall_ns() - (ms * 1_000_000).to_i64()) } else { .None }
+    let floor: Option<i64> = replay_floor(t, cursor, max_age)
     let read: StreamRead = StreamRead { sub: sub.clone(), request_id: request_id.clone(), position: cursor.clone(), floor_ns: floor }
     let started: Result<Start, jsonrpc.RpcError> = try start(t, read, max_age, false)
     let begun: Start = match started {
@@ -61,6 +61,12 @@ priv fn start(t: EventType, read: StreamRead, max_age: Option<u64>, webhook: boo
     let batch: Batch = Source.check(sub, read.position)?
     let paged: Paged = paged(t, read.position, batch, age_since(read.floor_ns), read, webhook)
     Start { cursor: paged.cursor, truncated: paged.truncated, done: paged.done }
+}
+
+/// The oldest event time (ns) a replay from `cursor` may include under `maxAgeMs`; `.None`
+/// without a cursor, an age limit, or a buffer to replay from.
+priv fn replay_floor(t: EventType, cursor: Option<str>, max_age: Option<u64>) -> Option<i64> needs { std.sys.Clock } {
+    if cursor.is_some() && !t.emit_only && max_age is .Some(ms) { .Some(std.time.wall_ns() - ms_to_ns(ms)) } else { .None }
 }
 
 /// The time since `floor`, in milliseconds.

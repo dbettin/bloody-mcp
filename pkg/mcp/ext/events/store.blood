@@ -282,13 +282,9 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
 
     fn update(t: EventType) -> bool {
         state.with_mutex { s =>
-            for i in 0..s.types.len() {
-                if s.types[i].name == t.name {
-                    s.types[i] = t.clone()
-                    return true
-                }
-            }
-            false
+            let .Some(i) = s.types.find_index { x => x.name == t.name } else { return false }
+            s.types[i] = t.clone()
+            true
         }
     }
 
@@ -366,7 +362,7 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
             let index: u64 = if valid && parsed is .Some(p) { p - r.evicted } else { 0 }
             let truncated: bool = dropped
             if max_age_ms is .Some(ms) {
-                let floor: i64 = now - (ms * 1_000_000).to_i64()
+                let floor: i64 = now - ms_to_ns(ms)
                 while index < r.entries.len() && r.entries[index].at_ns < floor {
                     index += 1
                     truncated = true
@@ -390,7 +386,7 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
     fn lease(key: str, sub: Subscriber) -> Lease {
         let now: i64 = std.time.wall_ns()
         let id: str = random_token(16)
-        let ttl: i64 = (options.poll_lease_ms * 1_000_000).to_i64()
+        let ttl: i64 = ms_to_ns(options.poll_lease_ms)
         state.with_mutex { s =>
             expire(mut s, now)
             for i in 0..s.leases.len() {
@@ -431,7 +427,7 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
 
     fn open_stream(read: StreamRead, grant_ms: u64, messages: Vec<str>) -> u64 {
         let now: i64 = std.time.wall_ns()
-        let interval: i64 = (options.check_interval_ms * 1_000_000).to_i64()
+        let interval: i64 = ms_to_ns(options.check_interval_ms)
         state.with_mutex { s =>
             let id: u64 = s.next_stream
             s.next_stream += 1
@@ -454,7 +450,7 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
                     return StreamTurn { messages, done: true }
                 }
                 let st: Stream = s.streams[i].clone()
-                if messages.is_empty() && now - st.last_sent_ns >= (st.grant_ms * 1_000_000).to_i64() {
+                if messages.is_empty() && now - st.last_sent_ns >= ms_to_ns(st.grant_ms) {
                     let cursor: str = cursor_json(exposed(s.types, st.read.sub.name, st.read.position))
                     messages.push(notification("notifications/events/heartbeat", "{\"cursor\":$cursor}", .None, st.read.request_id))
                 }
@@ -473,7 +469,7 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
 
     fn stream_done(id: u64, done: ReadDone) {
         let now: i64 = std.time.wall_ns()
-        let interval: i64 = (options.check_interval_ms * 1_000_000).to_i64()
+        let interval: i64 = ms_to_ns(options.check_interval_ms)
         state.with_mutex { s =>
             for st in mut s.streams {
                 if st.id != id { continue }
@@ -492,15 +488,11 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
 
     fn close_stream(id: u64) -> Option<Subscriber> {
         state.with_mutex { s =>
-            for i in 0..s.streams.len() {
-                if s.streams[i].id == id {
-                    let sub: Subscriber = s.streams[i].read.sub.clone()
-                    let ending: bool = s.streams[i].ending
-                    let _ = remove_at(mut s.streams, i)
-                    return if ending { .None } else { .Some(sub) }
-                }
-            }
-            .None
+            let .Some(i) = s.streams.find_index { st => st.id == id } else { return .None }
+            let sub: Subscriber = s.streams[i].read.sub.clone()
+            let ending: bool = s.streams[i].ending
+            let _ = remove_at(mut s.streams, i)
+            if ending { .None } else { .Some(sub) }
         }
     }
 
@@ -542,7 +534,7 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
                 info: HookInfo { watched: true, watermark: position.clone(), ..info.clone() },
                 created_ns: now,
                 read: StreamRead { sub: info.sub.clone(), position: position.clone(), floor_ns },
-                next_check_ns: now + (options.check_interval_ms * 1_000_000).to_i64(),
+                next_check_ns: now + ms_to_ns(options.check_interval_ms),
             }
             s.hooks.push(made.clone())
             hook_info(made)
@@ -610,7 +602,7 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
 
     fn hook_done(id: str, done: ReadDone) {
         let now: i64 = std.time.wall_ns()
-        let interval: i64 = (options.check_interval_ms * 1_000_000).to_i64()
+        let interval: i64 = ms_to_ns(options.check_interval_ms)
         let ids: Vec<str> = []
         for _ in done.messages { ids.push("msg_${random_token(16)}") }
         let gap_id: str = "msg_gap_${random_token(16)}"
@@ -682,7 +674,7 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
                 let ok: bool = status >= 200 && status < 300
                 if !d.challenge.is_empty() {
                     let outcome: str = if !category.is_empty() { category.clone() } else if ok && echoes(reply, d.challenge) { "" } else { "challenge_failed" }
-                    let late: i64 = now - (VERIFY_WAIT_MS * 1_000_000).to_i64()
+                    let late: i64 = now - ms_to_ns(VERIFY_WAIT_MS)
                     s.verdicts.retain { v => v.2 >= late }
                     s.verdicts.push((webhook_id.clone(), outcome, now))
                     let _ = remove_at(mut s.deliveries, i)
@@ -713,7 +705,7 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
                 } else {
                     s.deliveries[i].attempts = attempts
                     s.deliveries[i].sending = false
-                    s.deliveries[i].next_ns = now + (options.retry_delays_ms[attempts - 1] * 1_000_000).to_i64()
+                    s.deliveries[i].next_ns = now + ms_to_ns(options.retry_delays_ms[attempts - 1])
                 }
                 return
             }
@@ -738,14 +730,10 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
 
     fn verdict(webhook_id: str) -> Option<str> {
         state.with_mutex { s =>
-            for i in 0..s.verdicts.len() {
-                if s.verdicts[i].0 == webhook_id {
-                    let outcome: str = s.verdicts[i].1.clone()
-                    let _ = remove_at(mut s.verdicts, i)
-                    return .Some(outcome)
-                }
-            }
-            .None
+            let .Some(i) = s.verdicts.find_index { v => v.0 == webhook_id } else { return .None }
+            let outcome: str = s.verdicts[i].1.clone()
+            let _ = remove_at(mut s.verdicts, i)
+            .Some(outcome)
         }
     }
 
@@ -875,16 +863,14 @@ priv fn drop_events(mut s: EventsState, name: str) {
 }
 
 priv fn ring_of(mut s: EventsState, name: str) -> u64 {
-    for i in 0..s.rings.len() {
-        if s.rings[i].name == name { return i }
-    }
+    if s.rings.find_index({ r => r.name == name }) is .Some(i) { return i }
     s.rings.push(Ring { name: name.clone() })
     s.rings.len() - 1
 }
 
 /// Drops events past the buffer's count and age limits.
 priv fn evict(mut r: Ring, now: i64, max_events: u64, max_ms: u64) {
-    let floor: i64 = now - (max_ms * 1_000_000).to_i64()
+    let floor: i64 = now - ms_to_ns(max_ms)
     let drop: u64 = 0
     while drop < r.entries.len() && (r.entries.len() - drop > max_events || r.entries[drop].at_ns < floor) { drop += 1 }
     if drop == 0 { return }
@@ -979,4 +965,9 @@ priv fn notification(method: str, params: str, meta: Option<str>, request_id: st
     let inner: str = if meta is .Some(m) && m.len() > 2 { "${m[1..m.len() - 1]}," } else { "" }
     let body: str = if params == "{}" { "{" } else { "${params[0..params.len() - 1]}," }
     "{\"jsonrpc\":\"2.0\",\"method\":\"$method\",\"params\":$body\"_meta\":{$inner\"${mcp.META_SUBSCRIPTION_ID}\":$request_id}}}"
+}
+
+/// `ms` milliseconds in nanoseconds, the unit of the store's clock.
+priv fn ms_to_ns(ms: u64) -> i64 {
+    (ms * 1_000_000).to_i64()
 }
