@@ -14,7 +14,7 @@ priv layer Notes: mcp.Handler {
 }
 ```
 
-Run it with `provide { std.tasks.PoolTasks, Notes } { mcp.serve_stdio()? }`, or `mcp.http.serve(port)` for HTTP. Both run requests at once on `std.tasks`, so answers can come back in a different order than the requests. A layer can declare `needs`, such as `std.sys.Fs` or your own database service, and tests can swap those out with `provide`.
+Run it with `provide { std.tasks.PoolTasks, Notes } { mcp.stdio.serve()? }`, or `mcp.http.serve(port)` for HTTP. Both run requests at once on `std.tasks`, so answers can come back in a different order than the requests. A layer can declare `needs`, such as `std.sys.Fs` or your own database service, and tests can swap those out with `provide`.
 
 There is no `initialize` handshake. Every request names its protocol version and the client's capabilities in `_meta`, and a request without them is refused. To try a stdio server by hand, send it one line:
 

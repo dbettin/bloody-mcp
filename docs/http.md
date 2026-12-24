@@ -69,7 +69,7 @@ Header values must be printable ASCII; anything else arrives base64-encoded as `
 
 | Limit | Value | What happens past it |
 |---|---|---|
-| `mcp.MAX_LINE_BYTES`, one stdio line, both sides | 16 MiB | the connection ends with an `Invalid` I/O error |
+| `mcp.stdio.MAX_LINE_BYTES`, one stdio line, both sides | 16 MiB | the connection ends with an `Invalid` I/O error |
 | `mcp.http.MAX_JSON_BODY`, a JSON response the HTTP client reads | 16 MiB | the request fails with `PayloadTooLarge` |
 | A response from an authorization server | 1 MiB | authorization fails |
 | `mcp.MAX_ARGUMENTS`, arguments to `prompts/get` or `completion/complete` | 256 | `-32602` Invalid params |

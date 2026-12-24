@@ -2,5 +2,8 @@ Package {
     name: "stdio_client"
     version: "0.1.0"
     entry: "stdio_client.main"
-    deps: [Dep { name: "mcp" }]
+    deps: [
+        Dep { name: "mcp" }
+        Dep { name: "mcp.stdio", caps: [.Clock, .Process, .Random, .Scheduler, .Stdio] }
+    ]
 }

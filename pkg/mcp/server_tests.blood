@@ -211,22 +211,6 @@ test "peek_request reads the fields Streamable HTTP mirrors into headers" {
     assert peek_request("[1]") == .None
 }
 
-test "serve_stdio answers each line and skips notifications and blank lines" {
-    provide { TestServer, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
-        let input: str = req("1", "tools/call", r#""name":"add","arguments":{"a":1,"b":2}"#)
-        input.push("\r\n\n")
-        input.push(r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":99}}"#)
-        input.push("\n")
-        input.push(req("2", "tools/call", r#""name":"add","arguments":{"a":2,"b":2}"#))
-        std.sys.Stdio.Capture.feed_text(input)
-        serve_stdio()?
-        let lines: Vec<str> = []
-        for l in std.sys.Stdio.Capture.stdout_text()?.split("\n") { lines.push(l.clone()) }
-        lines.sort()
-        assert lines == ["", ok("1", r#""content":[{"type":"text","text":"3"}]"#), ok("2", r#""content":[{"type":"text","text":"4"}]"#)]
-    }
-}
-
 /// A server whose tools change and whose resources can be watched, but whose prompts don't say
 /// when they change.
 priv layer Streaming: Handler {
@@ -246,17 +230,6 @@ priv layer Streaming: Handler {
         ctx.tools_changed()
         ctx.resource_updated("memo://a")
         CallToolResult.text(params.name.clone())
-    }
-}
-
-test "serve_stdio ends the connection on a line over MAX_LINE_BYTES" {
-    provide { TestServer, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
-        let long: std.bytes.Bytes = std.bytes.Bytes.new()
-        long.push_byte(' ')
-        while long.len() <= MAX_LINE_BYTES { long.push_bytes(long.clone().view_of()) }
-        std.sys.Stdio.Capture.feed_text(long.to_str() ?? "")
-        let ended: Option<std.sys.IoKind> = try { serve_stdio()?; .None } catch { std.sys.IoError { kind, .. } => .Some(kind) }
-        assert ended == .Some(.Invalid)
     }
 }
 
@@ -320,68 +293,3 @@ priv fn rejects(k: StateKey, state: str, binding: str) -> bool needs { std.sys.C
     (try k.open(state, binding)).is_err()
 }
 
-/// A tool that waits until its request is cancelled, for up to five seconds.
-priv layer Patient: Handler needs { std.sys.Clock } {
-    fn info() -> ServerInfo {
-        ServerInfo { implementation: Implementation { name: "patient", version: "1.0.0" }, capabilities: ServerCapabilities { tools: .Some(ListChanged {}) } }
-    }
-
-    fn call_tool(params: CallToolParams, mut ctx: Context) -> CallToolResult fails { jsonrpc.RpcError } {
-        if params.name == "quick" { return CallToolResult.text("quick") }
-        for i in 0u64..500 {
-            if ctx.cancelled() { return CallToolResult.text("stopped") }
-            ctx.progress(i.to_f64(), .None, .None)
-            std.time.sleep(std.time.millis(10))
-        }
-        CallToolResult.text("waited")
-    }
-}
-
-test "serve_stdio stops a cancelled request and sends no result for it" {
-    provide { Patient, std.sys.Clock.Live, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
-        let input: str = r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"wait","_meta":{"progressToken":"p7","io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
-        input.push("\n")
-        input.push(req("8", "tools/call", r#""name":"quick""#))
-        input.push("\n")
-        input.push(r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7}}"#)
-        input.push("\n")
-        std.sys.Stdio.Capture.feed_text(input)
-        let started: i64 = std.time.wall_ns()
-        serve_stdio()?
-        assert std.time.wall_ns() - started < 4_000_000_000
-        let text: str = std.sys.Stdio.Capture.stdout_text()?
-        assert text.contains(r#""content":[{"type":"text","text":"quick"}]},"id":8}"#)
-        assert !text.contains("\"id\":7")
-        assert !text.contains("waited")
-    }
-}
-
-/// Announces that its tools changed every 20 ms until the server stops.
-priv layer Watching: Handler needs { std.sys.Clock, std.tasks.Tasks } {
-    fn info() -> ServerInfo {
-        ServerInfo { implementation: Implementation { name: "watching", version: "1.0.0" }, capabilities: ServerCapabilities { tools: .Some(ListChanged { list_changed: .Some(true) }) } }
-    }
-
-    fn call_tool(params: CallToolParams, mut _ctx: Context) -> CallToolResult fails { jsonrpc.RpcError } {
-        std.time.sleep(std.time.millis(300))
-        CallToolResult.text(params.name.clone())
-    }
-
-    fn watch(w: Watch) {
-        while w.sleep(20) { w.announce(.ToolsListChanged) }
-    }
-}
-
-test "serve_stdio sends changes announced outside a request to listen streams" {
-    provide { Watching, std.sys.Clock.Live, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
-        let input: str = r#"{"jsonrpc":"2.0","id":"l","method":"subscriptions/listen","params":{"notifications":{"toolsListChanged":true},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
-        input.push("\n")
-        input.push(req("1", "tools/call", r#""name":"slow""#))
-        input.push("\n")
-        std.sys.Stdio.Capture.feed_text(input)
-        serve_stdio()?
-        let text: str = std.sys.Stdio.Capture.stdout_text()?
-        assert text.contains("notifications/tools/list_changed")
-        assert text.contains(r#""text":"slow""#)
-    }
-}

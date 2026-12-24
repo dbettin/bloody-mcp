@@ -1,6 +1,6 @@
 /// Newline-delimited messages from a byte stream that arrives in pieces, for both ends of a
 /// stdio connection.
-namespace mcp
+namespace mcp.stdio
 
 struct Lines {
     pending: std.bytes.Bytes = std.bytes.Bytes.new()

@@ -4,10 +4,10 @@ Package {
     entry: "conformance_server.main"
     deps: [
         Dep { name: "mcp" }
-        Dep { name: "mcp.ext.tasks", caps: [.Clock, .Process, .Random, .Scheduler, .Stdio] }
-        Dep { name: "mcp.ext.skills", caps: [.Clock, .Process, .Random, .Scheduler, .Stdio] }
-        Dep { name: "mcp.ext.events", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
-        Dep { name: "mcp.ext.apps", caps: [.Clock, .Process, .Random, .Scheduler, .Stdio] }
-        Dep { name: "mcp.http", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "mcp.ext.tasks", caps: [.Clock, .Random, .Scheduler] }
+        Dep { name: "mcp.ext.skills", caps: [.Clock, .Random, .Scheduler] }
+        Dep { name: "mcp.ext.events", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "mcp.ext.apps", caps: [.Clock, .Random, .Scheduler] }
+        Dep { name: "mcp.http", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]
 }

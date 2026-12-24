@@ -1,4 +1,4 @@
-namespace mcp
+namespace mcp.stdio
 
 /// A stream with CRLF endings, blank lines, multi-byte UTF-8 and no final newline.
 priv const STREAM: str = "{\"a\":1}\n\r\n{\"é\":\"日本\"}\r\n\n{\"b\":\"x😀\"}\n{\"tail\":true}"

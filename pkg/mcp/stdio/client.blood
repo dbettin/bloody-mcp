@@ -1,0 +1,74 @@
+namespace mcp.stdio
+
+/// A server running as a child process, spoken to over its stdin and stdout, one message per
+/// line. The server's stderr goes to this process's stderr.
+pub linear struct ChildProcess {
+    priv child: std.sys.IoChild
+    priv lines: Lines = Lines {}
+    priv chunk: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+/// Starts `cmd` as an MCP server.
+pub fn ChildProcess.spawn(cmd: std.sys.Command) -> ChildProcess needs { std.sys.Process } fails { std.sys.IoError } {
+    let options: std.sys.SpawnOptions = std.sys.SpawnOptions {
+        stdin: std.sys.StdinMode.Pipe,
+        stdout: std.sys.Stream.Capture,
+        stderr: std.sys.Stream.Inherit,
+        own_group: true,
+        reset_sigpipe: true,
+    }
+    ChildProcess { child: std.sys.spawn_io(cmd, options)? }
+}
+
+/// Closes the server's stdin, which asks it to exit, and waits up to `grace_ms` for it before
+/// killing it.
+pub fn ChildProcess.close(move p: ChildProcess, grace_ms: u64 = 2_000) needs { std.sys.Process } fails { std.sys.IoError } {
+    let ChildProcess { child, .. } = move p
+    child.close_stdin()
+    let exited: Option<std.sys.Exit> = try { child.wait_within(grace_ms * 1_000_000)? } catch { std.sys.IoError { .. } => .None }
+    if exited.is_some() {
+        let _ = child.close_exit()?
+    } else {
+        child.abort()
+    }
+}
+
+impl mcp.Transport for ChildProcess {
+    fn send(mut t: ChildProcess, message: str) fails { std.sys.IoError } {
+        let line: std.bytes.Bytes = std.bytes.Bytes.with_capacity(message.len() + 1)
+        line.push_str(message)
+        line.push_byte('\n')
+        t.child.write_all(line.view_of())?
+    }
+
+    fn receive(mut t: ChildProcess) -> Option<str> fails { std.sys.IoError } {
+        loop {
+            if t.lines.next()? is .Some(bytes) {
+                let line: str = std.text.from_utf8(bytes) ?? ""
+                if line.trim().is_empty() { continue }
+                return .Some(line)
+            }
+            t.chunk.clear()
+            if t.child.read_stdout_some(mut t.chunk)? == 0 { return .None }
+            t.lines.push(t.chunk.view_of())
+        }
+    }
+}
+
+/// Starts `cmd` as an MCP server, runs `body` with a client for it that identifies itself as
+/// `info`, then shuts the server down, whether `body` succeeded or failed.
+pub fn with_client<R>(
+    cmd: std.sys.Command,
+    info: mcp.Implementation,
+    body: (mut mcp.Client<ChildProcess>) -> R fails E,
+) -> R needs { std.sys.Process } fails { E, std.sys.IoError } {
+    let client: mcp.Client<ChildProcess> = mcp.Client.new(ChildProcess.spawn(cmd)?, info.clone())
+    defer { shut_down(move client) }
+    body(mut client)?
+}
+
+/// Shuts down the client's server. A failure to reap it is dropped: the caller is already
+/// leaving, with a result or a failure of its own.
+priv fn shut_down(move c: mcp.Client<ChildProcess>) needs { std.sys.Process } {
+    c.into_transport().close() ?? ()
+}

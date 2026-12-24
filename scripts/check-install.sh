@@ -54,11 +54,11 @@ EOF
 done < add.sh
 
 # The quick start's server, with its stdio main and then its HTTP main.
-for transport in serve_stdio "mcp.http.serve("; do
+for transport in "mcp.stdio.serve(" "mcp.http.serve("; do
   python3 - "$root/README.md" "$transport" > main.blood <<'EOF'
 import re, sys
 blocks = re.findall(r"```rust\n(.*?)```", open(sys.argv[1]).read(), re.S)
-server = next(b for b in blocks if "pub fn main" in b and "serve_stdio" in b)
+server = next(b for b in blocks if "pub fn main" in b and "mcp.stdio.serve(" in b)
 main = next(b for b in blocks if "pub fn main" in b and sys.argv[2] in b)
 server = re.sub(r"^namespace \w+\n", "", server)
 print("namespace app\n\n" + server[:server.index("pub fn main")] + main[main.index("pub fn main"):])

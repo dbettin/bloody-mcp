@@ -43,7 +43,8 @@ Bloody MCP follows the design of the official [TypeScript](https://github.com/mo
 
 | Package | What it has |
 |---|---|
-| `mcp` | Protocol types, servers (`mcp.Handler`, `mcp.serve_stdio`) and clients (`mcp.Client`, `mcp.with_stdio_client`). |
+| `mcp` | Protocol types, servers (`mcp.Handler`) and clients (`mcp.Client`), with no transport. |
+| `mcp.stdio` | stdio: `mcp.stdio.serve` for a server a client starts, and `mcp.stdio.with_client` to start one. |
 | `mcp.http` | Streamable HTTP: `serve`, `serve_parallel` and `mcp.http.Client`, with OAuth on both sides. |
 | `mcp.ext.tasks`, `mcp.ext.skills`, `mcp.ext.events`, `mcp.ext.apps` | Opt-in extensions, one package each. The authorization extensions live in `mcp.http`. |
 
@@ -55,17 +56,22 @@ Blood has no package registry; packages install from Git.
 
 ```sh
 blood pkg add github:dbettin/blood-mcp-sdk --branch=main --path=pkg/mcp --name=mcp \
-  --caps=.Clock --caps=.Process --caps=.Random --caps=.Scheduler --caps=.Stdio
+  --caps=.Clock --caps=.Random --caps=.Scheduler
 blood pkg add jsonrpc
 ```
 
-Handlers name `jsonrpc.RpcError`, which is why `jsonrpc` is there too.
+Handlers name `jsonrpc.RpcError`, which is why `jsonrpc` is there too. For stdio, add `mcp.stdio`, the one package that reads stdin and starts processes:
+
+```sh
+blood pkg add github:dbettin/blood-mcp-sdk --branch=main --path=pkg/mcp/stdio --name=mcp.stdio \
+  --caps=.Clock --caps=.Process --caps=.Random --caps=.Scheduler --caps=.Stdio
+```
 
 For HTTP, add `mcp.http`. The first time, `blood pkg add` stops and prints the `grants` that Blood's `http` package needs. Paste them into `package.blood` and run the same command again:
 
 ```sh
 blood pkg add github:dbettin/blood-mcp-sdk --branch=main --path=pkg/mcp/http --name=mcp.http \
-  --caps=.Clock --caps=.Fs --caps=.Net --caps=.Process --caps=.Random --caps=.Scheduler --caps=.Stdio
+  --caps=.Clock --caps=.Fs --caps=.Net --caps=.Process --caps=.Random --caps=.Scheduler
 ```
 
 The grants go inside `Package { ... }`, next to `deps`:
@@ -83,13 +89,13 @@ Each extension is its own package, so add only the ones you use. Events works ov
 
 ```sh
 blood pkg add github:dbettin/blood-mcp-sdk --branch=main --path=pkg/mcp/ext/tasks --name=mcp.ext.tasks \
-  --caps=.Clock --caps=.Process --caps=.Random --caps=.Scheduler --caps=.Stdio
+  --caps=.Clock --caps=.Random --caps=.Scheduler
 blood pkg add github:dbettin/blood-mcp-sdk --branch=main --path=pkg/mcp/ext/skills --name=mcp.ext.skills \
-  --caps=.Clock --caps=.Process --caps=.Random --caps=.Scheduler --caps=.Stdio
+  --caps=.Clock --caps=.Random --caps=.Scheduler
 blood pkg add github:dbettin/blood-mcp-sdk --branch=main --path=pkg/mcp/ext/apps --name=mcp.ext.apps \
-  --caps=.Clock --caps=.Process --caps=.Random --caps=.Scheduler --caps=.Stdio
+  --caps=.Clock --caps=.Random --caps=.Scheduler
 blood pkg add github:dbettin/blood-mcp-sdk --branch=main --path=pkg/mcp/ext/events --name=mcp.ext.events \
-  --caps=.Clock --caps=.Fs --caps=.Net --caps=.Process --caps=.Random --caps=.Scheduler --caps=.Stdio
+  --caps=.Clock --caps=.Fs --caps=.Net --caps=.Process --caps=.Random --caps=.Scheduler
 ```
 
 ## Quick start
@@ -132,7 +138,7 @@ priv layer Weather: mcp.Handler {
 
 pub fn main() -> u8 needs { std.sys.Stdio } {
     try {
-        provide { std.tasks.PoolTasks, Weather } { mcp.serve_stdio()? }
+        provide { std.tasks.PoolTasks, Weather } { mcp.stdio.serve()? }
         0
     } catch {
         std.sys.IoError { kind, path } => {
@@ -167,7 +173,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Cl
 ```rust
 let info = mcp.Implementation { name: "my-client", version: "1.0.0" }
 provide { mcp.ClientHandler.Refuse } {
-    let text: str = mcp.with_stdio_client(std.sys.command("/path/to/server"), info) { c =>
+    let text: str = mcp.stdio.with_client(std.sys.command("/path/to/server"), info) { c =>
         let result = c.call_tool("forecast", r#"{"city":"Oslo"}"#)?
         result.text_content()
     }?

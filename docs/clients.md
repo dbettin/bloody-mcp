@@ -2,7 +2,7 @@
 
 There are two clients:
 
-- `mcp.Client<T>` works over any `mcp.Transport`. `mcp.with_stdio_client` starts a server process and gives you a client for it.
+- `mcp.Client<T>` works over any `mcp.Transport`. `mcp.stdio.with_client` starts a server process and gives you a client for it.
 - `mcp.http.Client` talks to a Streamable HTTP endpoint. It has the same request methods, plus `call_tool_with` and `request_with` for progress, `listen` for change notifications, and OAuth.
 
 Every request carries the 2026-07-28 `_meta`: the protocol version, the client's capabilities and its `Implementation`. There is no connect step.
@@ -12,7 +12,7 @@ Every request carries the 2026-07-28 `_meta`: the protocol version, the client's
 ```rust
 let info = mcp.Implementation { name: "my-client", version: "1.0.0" }
 provide { mcp.ClientHandler.Refuse } {
-    let summary: str = mcp.with_stdio_client(std.sys.command("/path/to/server"), info) { c =>
+    let summary: str = mcp.stdio.with_client(std.sys.command("/path/to/server"), info) { c =>
         let found = c.discover()?
         let result = c.call_tool("add", r#"{"a":40,"b":2}"#)?
         result.text_content()
@@ -20,7 +20,7 @@ provide { mcp.ClientHandler.Refuse } {
 }
 ```
 
-`with_stdio_client` stops the server when the body returns, whether it succeeded or failed.
+`mcp.stdio.with_client` stops the server when the body returns, whether it succeeded or failed.
 
 | Method | Request |
 |---|---|

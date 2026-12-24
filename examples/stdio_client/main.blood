@@ -22,7 +22,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Process } {
     let capabilities: str = if elicit.is_some() { r#"{"elicitation":{}}"# } else { "{}" }
     let report: Result<str, str> = try {
         provide { Elicit(move elicit) } {
-            .Ok(mcp.with_stdio_client(cmd, info) { c => run(mut c, capabilities, tool, arguments)? }?)
+            .Ok(mcp.stdio.with_client(cmd, info) { c => run(mut c, capabilities, tool, arguments)? }?)
         }
     } catch {
         jsonrpc.Error { message, code, .. } => .Err("$message (code $code)"),
@@ -50,7 +50,7 @@ priv layer Elicit(move reply: Option<str>): mcp.ClientHandler {
 
 /// Lists the server's tools, resources and prompts, then calls `tool` with `arguments` when it
 /// is named.
-priv fn run(mut c: mcp.Client<mcp.ChildProcess>, capabilities: str, tool: str, arguments: str) -> str needs { mcp.ClientHandler } fails { jsonrpc.Error, std.sys.IoError } {
+priv fn run(mut c: mcp.Client<mcp.stdio.ChildProcess>, capabilities: str, tool: str, arguments: str) -> str needs { mcp.ClientHandler } fails { jsonrpc.Error, std.sys.IoError } {
     c = c.with_capabilities(capabilities)
     let found: mcp.DiscoverResult = c.discover()?
     let server: mcp.Implementation = c.server_info() ?? mcp.Implementation { name: "?", version: "?" }
