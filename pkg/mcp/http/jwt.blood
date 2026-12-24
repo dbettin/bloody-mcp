@@ -83,7 +83,7 @@ priv fn client_assertion(k: SigningKey, client_id: str, issuer: str) -> str need
 /// is one and carrying the server's `nonce` when it sent one.
 priv fn dpop_proof(k: SigningKey, method: str, url: str, access_token: Option<str>, nonce: Option<str>) -> str needs { std.sys.Clock, std.sys.Random } fails { jsonrpc.Error } {
     let now: i64 = std.time.wall_ns() / 1_000_000_000
-    let end: u64 = index_of(url, '?') ?? (index_of(url, '#') ?? url.len())
+    let end: u64 = std.text.find_byte_from(url, 0, { b => b == '?' }) ?? (std.text.find_byte_from(url, 0, { b => b == '#' }) ?? url.len())
     let claims: str = "{\"jti\":\"${random_text(16)?}\",\"htm\":${std.json.encode(method)},\"htu\":${std.json.encode(url[..end])},\"iat\":$now"
     if access_token is .Some(t) { claims.push(",\"ath\":\"${std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(t)), .UrlNoPad)}\"") }
     if nonce is .Some(n) { claims.push(",\"nonce\":${std.json.encode(n)}") }

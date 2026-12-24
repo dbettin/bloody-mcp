@@ -51,7 +51,7 @@ pub fn Entry.verify(e: Entry, uri: str, contents: mcp.ResourceContents) -> Resul
     if e.resources.trim() != "\"dynamic\"" {
         let .Some(listed) = listed_file(e, uri) else { return .Err("$uri is not a file of the skill ${e.uri}") }
         if bytes.len() != listed.1 { return .Err("$uri is ${bytes.len()} bytes; the skill entry lists ${listed.1}") }
-        let digest: str = "sha256:${hex(std.crypto.sha256(bytes.view_of()))}"
+        let digest: str = "sha256:${std.enc.hex_str(std.crypto.sha256(bytes.view_of()))}"
         if digest != listed.2 { return .Err("$uri has digest $digest; the skill entry lists ${listed.2}") }
     }
     if uri == e.uri {

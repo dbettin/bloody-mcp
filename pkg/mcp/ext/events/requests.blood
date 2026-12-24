@@ -174,7 +174,7 @@ priv fn poll_events(params: str, principal: str) -> str needs { Store, Source, s
     let cursor: Option<str> = optional_string(params, "cursor")?
     let max_age: Option<u64> = max_age_of(params)?
     let wanted: u64 = optional_count(params, "maxEvents")? ?? 100
-    let max_events: u64 = if wanted > MAX_POLL_EVENTS { MAX_POLL_EVENTS } else { wanted }
+    let max_events: u64 = std.num.min(wanted, MAX_POLL_EVENTS)
     let options: Options = Store.options()
     let key: str = lease_key(principal, t.name, args)
     let lease: Lease = Store.lease(key, Subscriber { name: t.name.clone(), id: "", principal: principal.clone(), mode: "poll", arguments: args.clone() })
@@ -193,14 +193,14 @@ priv fn poll_events(params: str, principal: str) -> str needs { Store, Source, s
         let read: BufferRead = Store.buffer_read(t.name, from, if t.replay { max_age } else { .None })
         let picked: Picked = pick(sub, read, max_events, false)
         if !t.replay { Store.lease_position(key, .Some(picked.position.clone())) }
-        let next: u64 = if options.next_poll_ms > longest { longest } else { options.next_poll_ms }
+        let next: u64 = std.num.min(options.next_poll_ms, longest)
         let c: str = if t.replay { std.json.encode(picked.position) } else { "null" }
         let truncated: bool = t.replay && read.truncated
         return "{\"events\":[${picked.events}],\"cursor\":$c,\"truncated\":$truncated,\"hasMore\":${picked.has_more},\"nextPollMs\":$next}"
     }
     let batch: Batch = Source.check(sub, cursor)?
     let asked: u64 = batch.next_poll_ms ?? options.next_poll_ms
-    let next: u64 = if asked > longest { longest } else { asked }
+    let next: u64 = std.num.min(asked, longest)
     let c: str = cursor_json(batch.cursor)
     if cursor.is_none() && (lease.created || batch.cursor.is_some()) {
         return "{\"events\":[],\"cursor\":$c,\"truncated\":false,\"hasMore\":false,\"nextPollMs\":$next}"

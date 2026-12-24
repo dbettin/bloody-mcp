@@ -177,7 +177,7 @@ pub fn OAuth.authorize(
     if !scopes.is_empty() && as_doc.scopes_supported.contains("offline_access") && !scopes.contains("offline_access") {
         scopes.push("offline_access")
     }
-    let scope: str = join(scopes, " ")
+    let scope: str = std.text.join(scopes, " ")
 
     let client: Registration = match o.preset {
         .Some(p) => {
@@ -231,7 +231,7 @@ pub fn OAuth.authorize(
     form_field(mut q, "code_challenge_method", "S256")
     form_field(mut q, "resource", prm.resource)
     if !scope.is_empty() { form_field(mut q, "scope", scope) }
-    url.push(if index_of(url, '?').is_some() { "&" } else { "?" })
+    url.push(if std.text.find_byte_from(url, 0, { b => b == '?' }).is_some() { "&" } else { "?" })
     url.push(q)
 
     let back: str = try {
@@ -457,8 +457,8 @@ priv fn form_field(mut out: str, key: str, value: str) {
 /// The decoded query fields of `url`.
 priv fn query_pairs(url: str) -> Vec<(str, str)> fails { jsonrpc.Error } {
     let out: Vec<(str, str)> = []
-    let .Some(q) = index_of(url, '?') else { return out }
-    let end: u64 = index_of(url, '#') ?? url.len()
+    let .Some(q) = std.text.find_byte_from(url, 0, { b => b == '?' }) else { return out }
+    let end: u64 = std.text.find_byte_from(url, 0, { b => b == '#' }) ?? url.len()
     if end <= q { return out }
     let query: str = url[q + 1..end].clone()
     let at: u64 = 0
@@ -486,8 +486,7 @@ pub fn challenge_param(header: str, name: str) -> Option<str> {
     let want: str = "${std.text.ascii_lower_str(name)}="
     let from: u64 = 0
     while from + want.len() <= header.len() {
-        let .Some(rel) = find(lower[from..].clone(), want) else { return .None }
-        let at: u64 = from + rel
+        let .Some(at) = std.text.find_sub_in(lower, from, lower.len(), want) else { return .None }
         let before: u8 = if at == 0 { ' ' } else { header.byte(at - 1) }
         from = at + want.len()
         if before != ' ' && before != ',' && before != '\t' { continue }
@@ -527,24 +526,6 @@ priv fn application_type(redirect_uri: str) -> str {
     if redirect_uri.starts_with("https://") && !is_loopback_url(redirect_uri) { "web" } else { "native" }
 }
 
-priv fn find(s: str, needle: str) -> Option<u64> {
-    if needle.len() > s.len() { return .None }
-    for i in 0..s.len() - needle.len() + 1 {
-        if bytes_at(s, i, needle) { return .Some(i) }
-    }
-    .None
-}
-
-/// Whether `s` holds `needle` at byte `at`, compared byte by byte so `at` needn't be a
-/// character boundary.
-fn bytes_at(s: str, at: u64, needle: str) -> bool {
-    if at + needle.len() > s.len() { return false }
-    for j in 0..needle.len() {
-        if s.byte(at + j) != needle.byte(j) { return false }
-    }
-    true
-}
-
 priv fn words(s: str) -> Vec<str> {
     let out: Vec<str> = []
     let start: u64 = 0
@@ -557,11 +538,3 @@ priv fn words(s: str) -> Vec<str> {
     out
 }
 
-priv fn join(parts: Vec<str>, sep: str) -> str {
-    let out: str = ""
-    for p in parts {
-        if !out.is_empty() { out.push(sep) }
-        out.push(p)
-    }
-    out
-}

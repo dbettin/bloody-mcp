@@ -13,8 +13,7 @@ priv fn open_push(params: str, principal: str, request_id: str) -> u64 needs { S
     check_room(principal)?
     let longest: u64 = options.heartbeat_ms
     let asked: u64 = suggested ?? longest
-    let floor_ms: u64 = if asked < HEARTBEAT_FLOOR_MS { HEARTBEAT_FLOOR_MS } else { asked }
-    let grant: u64 = if floor_ms > longest { longest } else { floor_ms }
+    let grant: u64 = std.num.min(std.num.max(asked, HEARTBEAT_FLOOR_MS), longest)
     let sub: Subscriber = Subscriber { name: t.name.clone(), id: "str_${random_token(16)}", principal: principal.clone(), mode: "push", arguments: args.clone() }
     Source.on_subscribe(sub)?
     let floor: Option<i64> = if cursor.is_some() && !t.emit_only && max_age is .Some(ms) { .Some(std.time.wall_ns() - (ms * 1_000_000).to_i64()) } else { .None }

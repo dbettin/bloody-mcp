@@ -205,7 +205,7 @@ pub fn serve_authorized(port: u16, options: Options) needs { mcp.Handler, Hooks,
 priv fn serve_one(port: u16, options: Options) needs { mcp.Handler, Hooks, Tokens, Fanout, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
     provide { Runner.Pool, http.SseHub.Memory(http.SseHubConfig {}), Listeners.Local, Relay, Lane(options), http.PipeLane.None, Endpoint(options) } {
         scope {
-            let workers = fork { run_requests(if options.workers > HTTP_WORKERS { HTTP_WORKERS } else { options.workers }) }
+            let workers = fork { run_requests(std.num.min(options.workers, HTTP_WORKERS)) }
             defer {
                 Runner.close()
                 workers.join_ok()
@@ -271,7 +271,7 @@ priv fn serve_shard(port: u16, options: Options) needs { mcp.Handler, Hooks, Tok
     defer { std.sys.Net.close_quiet(move listener) }
     provide { Runner.Pool, http.SseHub.Memory(http.SseHubConfig {}), Listeners.Local, Relay, Lane(options), http.PipeLane.None, Endpoint(options) } {
         scope {
-            let workers = fork { run_requests(if options.workers > HTTP_WORKERS { HTTP_WORKERS } else { options.workers }) }
+            let workers = fork { run_requests(std.num.min(options.workers, HTTP_WORKERS)) }
             defer {
                 Runner.close()
                 workers.join_ok()
@@ -479,9 +479,8 @@ priv fn params_mismatch(body: [u8], declared: Vec<ParamHeader>, headers: Headers
 }
 
 priv fn param_header(headers: Headers, name: str) -> Option<str> {
-    let wanted: str = std.text.ascii_lower_str(name)
     for h in headers.params {
-        if std.text.ascii_lower_str(h.0) == wanted { return .Some(h.1.clone()) }
+        if std.text.eq_ignore_ascii_case(h.0, name) { return .Some(h.1.clone()) }
     }
     .None
 }
@@ -525,14 +524,14 @@ priv fn host_allowed(host: str, options: Options) -> bool {
     let name: str = std.text.ascii_lower_str(strip_port(host))
     if name == "localhost" || name == "127.0.0.1" || name == "[::1]" { return true }
     for allowed in options.allowed_hosts {
-        if std.text.ascii_lower_str(allowed) == name { return true }
+        if std.text.eq_ignore_ascii_case(allowed, name) { return true }
     }
     false
 }
 
 /// `host` without its `:port`, keeping an IPv6 literal's brackets.
 priv fn strip_port(host: str) -> str {
-    let end: u64 = if host.starts_with("[") { (index_of(host, ']') ?? (host.len() - 1)) + 1 } else { index_of(host, ':') ?? host.len() }
+    let end: u64 = if host.starts_with("[") { (std.text.find_byte_from(host, 0, { b => b == ']' }) ?? (host.len() - 1)) + 1 } else { std.text.find_byte_from(host, 0, { b => b == ':' }) ?? host.len() }
     host[..end].clone()
 }
 

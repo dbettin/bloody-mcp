@@ -25,7 +25,7 @@ priv fn optional_string(params: str, key: str) -> Option<str> fails { jsonrpc.Rp
 /// The request's `maxAgeMs`, at most ten years, so that it converts to nanoseconds safely.
 priv fn max_age_of(params: str) -> Option<u64> fails { jsonrpc.RpcError } {
     let .Some(ms) = optional_count(params, "maxAgeMs")? else { return .None }
-    .Some(if ms > MAX_AGE_MS { MAX_AGE_MS } else { ms })
+    .Some(std.num.min(ms, MAX_AGE_MS))
 }
 
 priv const MAX_AGE_MS: u64 = 315_360_000_000

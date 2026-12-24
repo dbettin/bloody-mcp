@@ -236,13 +236,7 @@ pub fn Context.log(mut c: Context, level: LogLevel, logger: Option<str>, data: s
 /// carries one.
 pub fn Context.input(c: Context, key: str) -> Option<str> {
     if c.inputs.is_empty() { return .None }
-    try {
-        let .Some(v) = std.json.Cursor.new(c.inputs).opt_field(key)? else { return .None }
-        .Some(std.text.from_utf8_slice(v.raw()?)?)
-    } catch {
-        std.json.Bad { .. } => .None,
-        std.Malformed { .. } => .None,
-    }
+    raw_field(c.inputs, key)
 }
 
 /// The client's answer to `key` decoded as `T`, or `.None` when it's missing or doesn't decode.

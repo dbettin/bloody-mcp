@@ -150,7 +150,7 @@ pub layer Store.Memory(ttl_ms: Option<u64>, poll_interval_ms: u64): Store needs 
                 if r.id != task_id || r.principal != principal { continue }
                 if r.status != .InputRequired { return true }
                 for (key, answer) in object_members(responses) {
-                    if has_key(object_members(r.requests), key) && !has_key(r.responses, key) {
+                    if object_field(r.requests, key).is_some() && !has_key(r.responses, key) {
                         r.responses.push((key.clone(), answer.clone()))
                     }
                 }
@@ -225,7 +225,7 @@ pub layer Store.Memory(ttl_ms: Option<u64>, poll_interval_ms: u64): Store needs 
                 for (key, request) in object_members(requests) {
                     if r.used_keys.contains(key) { return .Err("input key `$key` was already used by this task") }
                     let wanted: str = capability_for(request)
-                    if !wanted.is_empty() && !has_member(r.capabilities, wanted) {
+                    if !wanted.is_empty() && object_field(r.capabilities, wanted).is_none() {
                         return .Err("the client didn't declare `$wanted`, which input `$key` needs")
                     }
                 }
@@ -346,10 +346,6 @@ priv fn object_of(members: Vec<(str, str)>) -> str {
     }
     out.push("}")
     out
-}
-
-priv fn has_member(json: str, key: str) -> bool {
-    has_key(object_members(json), key)
 }
 
 priv fn has_key(pairs: Vec<(str, str)>, key: str) -> bool {

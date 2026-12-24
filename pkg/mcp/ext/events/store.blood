@@ -958,17 +958,7 @@ priv fn random_token(bytes: u64) -> str needs { std.sys.Random } {
     // IDs and secrets an attacker could guess are worse than stopping.
     let raw: Vec<u8> = (try std.sys.Random.bytes(bytes)).ok() ?? []
     assert raw.len() == bytes
-    if bytes == 4 { epoch_hex(raw) } else { std.enc.base64_str(raw, .UrlNoPad) }
-}
-
-priv fn epoch_hex(bytes: [u8]) -> str {
-    let digits: str = "0123456789abcdef"
-    let out: str = ""
-    for b in bytes {
-        out.push(digits[(b >> 4).to_u64()..(b >> 4).to_u64() + 1])
-        out.push(digits[(b & 15).to_u64()..(b & 15).to_u64() + 1])
-    }
-    out
+    if bytes == 4 { std.enc.hex_str(raw) } else { std.enc.base64_str(raw, .UrlNoPad) }
 }
 
 /// `null`, or the cursor as a JSON string.
@@ -978,10 +968,9 @@ priv fn cursor_json(cursor: Option<str>) -> str {
 
 /// The error object of `notifications/events/error` and `terminated`.
 priv fn error_json(e: jsonrpc.RpcError) -> str {
-    let out: str = "{\"code\":${e.code},\"message\":${std.json.encode(e.message)}"
-    if e.data is .Some(d) { out.push(",\"data\":$d") }
-    out.push("}")
-    out
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    jsonrpc.encode_rpc_error_object_into(e, mut out)
+    out.to_str() ?? "{}"
 }
 
 /// A `notifications/events/*` message: `params` (a JSON object without `_meta`), with `_meta`

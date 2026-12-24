@@ -225,11 +225,11 @@ priv fn entry_json(root: str, files: Vec<File>) -> Result<str, str> {
     for f in files {
         if f.path != skill_md { manifest.push(manifest_item(f)) }
     }
-    .Ok("{\"uri\":${std.json.encode("skill://$skill_md")},\"frontmatter\":$frontmatter,\"resources\":[${join(manifest, ",")}]}")
+    .Ok("{\"uri\":${std.json.encode("skill://$skill_md")},\"frontmatter\":$frontmatter,\"resources\":[${std.text.join(manifest, ",")}]}")
 }
 
 priv fn manifest_item(f: File) -> str {
-    "{\"uri\":${std.json.encode("skill://${f.path}")},\"digest\":\"sha256:${hex(std.crypto.sha256(f.bytes.view_of()))}\",\"size\":${f.bytes.len()}}"
+    "{\"uri\":${std.json.encode("skill://${f.path}")},\"digest\":\"sha256:${std.enc.hex_str(std.crypto.sha256(f.bytes.view_of()))}\",\"size\":${f.bytes.len()}}"
 }
 
 /// `SKILL.md`'s YAML frontmatter as a JSON object.
@@ -338,20 +338,3 @@ priv fn mime_for(name: str) -> str {
     }
 }
 
-priv fn hex(bytes: [u8]) -> str {
-    let out: str = ""
-    for b in bytes {
-        out.push_byte(std.enc.hex_digit_lower((b >> 4).to_u64()) & 127)
-        out.push_byte(std.enc.hex_digit_lower((b & 15).to_u64()) & 127)
-    }
-    out
-}
-
-priv fn join(parts: Vec<str>, sep: str) -> str {
-    let out: str = ""
-    for p in parts {
-        if !out.is_empty() { out.push(sep) }
-        out.push(p)
-    }
-    out
-}
