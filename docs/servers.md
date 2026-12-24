@@ -90,7 +90,7 @@ priv struct SearchArgs {
 }
 ```
 
-`params.input<T>()` decodes the arguments and checks their bounds. When they don't fit, the call is answered with a tool error that names the field, such as ``Invalid arguments for tool `search`: `limit` must be at most 100``, so the model can fix the call and try again. Reject arguments your own checks find wrong the same way with `fail mcp.invalid_arguments(params.name, "...")`. `params.args<T>()` decodes without checking and fails with Invalid params instead.
+`params.input<T>()` decodes the arguments and checks their bounds. When they don't fit, the call is answered with a tool error that names the field, such as ``Invalid arguments for tool `search`: `limit` must be at most 100``, so the model can fix the call and try again. A wrong enum value is answered with the allowed ones, and an integer may arrive as `1.0`. Reject arguments your own checks find wrong the same way with `fail mcp.invalid_arguments(params.name, "...")`. `params.args<T>()` decodes without checking and fails with Invalid params instead.
 
 For a tool that returns `structuredContent`, declare its schema with `returning` and answer with `mcp.CallToolResult.json`:
 

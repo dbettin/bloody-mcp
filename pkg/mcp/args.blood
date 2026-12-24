@@ -85,15 +85,101 @@ pub fn Tool.returning<O: Args>(move t: Tool) -> Tool {
 /// field, which the model can read and fix, rather than as Invalid params. A call without
 /// arguments decodes as `{}`.
 pub fn CallToolParams.input<T: std.Json + Args>(p: CallToolParams) -> T fails { jsonrpc.RpcError } {
-    let text: str = if p.arguments.is_empty() { "{}" } else { p.arguments.clone() }
     let value: T = try {
-        std.json.decode<T>(text)?
+        decode_arguments<T>(p.arguments)?
     } catch {
-        std.json.Bad { field, expected, found, .. } => fail invalid_arguments(p.name, mismatch_text(field, expected, found, "the arguments")),
+        std.json.Bad { field, expected, found, .. } => {
+            if field is .Some(f) && !(found is .Missing) && !expected.contains(" ") && allowed_values(Args.schema<T>(), f) is .Some(values) {
+                fail invalid_arguments(p.name, "`$f` must be one of $values")
+            }
+            fail invalid_arguments(p.name, mismatch_text(field, expected, found, "the arguments"))
+        },
     }
     let problem: str = Args.check(value)
     if !problem.is_empty() { fail invalid_arguments(p.name, problem) }
     value
+}
+
+/// Decodes a call's `arguments` as `T`; empty ones are `{}`. JSON Schema counts `1.0` as an
+/// integer and the decoder doesn't, so a failed decode is tried again with such numbers
+/// written as integers.
+priv fn decode_arguments<T: std.Json>(arguments: str) -> T fails { std.json.Bad } {
+    let text: str = if arguments.is_empty() { "{}" } else { arguments.clone() }
+    let first: Result<T, std.json.Bad> = try std.json.decode<T>(text)
+    match move first {
+        .Ok(value) => value,
+        .Err(bad) => {
+            if !(bad.found is .Number) { fail bad }
+            let whole: str = whole_numbers(text)
+            if whole == text { fail bad }
+            std.json.decode<T>(whole)?
+        },
+    }
+}
+
+/// `json` with every number whose fraction is all zeros, such as `2.0`, written without it.
+/// Strings and numbers with an exponent stay as they are.
+priv fn whole_numbers(json: str) -> str {
+    let bytes: [u8] = std.bytes.of_str(json)
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(bytes.len())
+    let kept: u64 = 0
+    let quoted: bool = false
+    let i: u64 = 0
+    while i < bytes.len() {
+        let b: u8 = bytes[i]
+        if quoted && b == '\\' {
+            i += 2
+            continue
+        }
+        if b == '"' { quoted = !quoted }
+        if quoted || b != '.' {
+            i += 1
+            continue
+        }
+        let end: u64 = i + 1
+        while end < bytes.len() && bytes[end] == '0' { end += 1 }
+        let more: bool = end < bytes.len() && (bytes[end] >= '0' && bytes[end] <= '9' || bytes[end] == 'e' || bytes[end] == 'E')
+        if end > i + 1 && !more {
+            out.push_bytes(bytes[kept..i])
+            kept = end
+        }
+        i = end
+    }
+    out.push_bytes(bytes[kept..])
+    out.to_str() ?? json.clone()
+}
+
+/// The values the enum property `field` of `schema` allows, for a message. `.None` when no
+/// property of that name is an enum, or two of them allow different values.
+priv fn allowed_values(schema: str, field: str) -> Option<str> {
+    let found: Vec<str> = []
+    try { find_enums(std.json.Cursor.new(schema), field, mut found)? } catch { std.json.Bad { .. } => return .None }
+    if found.is_empty() || found.any({ f => f != found[0] }) { .None } else { .Some(found[0].clone()) }
+}
+
+/// Collects the enum of each property named `field`, looking inside objects and lists.
+priv fn find_enums(schema: std.json.Cursor, field: str, mut found: Vec<str>) fails { std.json.Bad } {
+    if schema.opt_field("items")? is .Some(items) { find_enums(items, field, mut found)? }
+    let .Some(properties) = schema.opt_field("properties")? else { return }
+    let members: std.json.Cursor = properties
+    loop {
+        let .Some(m) = members.next_field()? else { return }
+        find_enums(m.value, field, mut found)?
+        if !m.key_eq(field) { continue }
+        let at: std.json.Cursor = m.value
+        loop {
+            let .Some(items) = at.opt_field("items")? else { break }
+            at = items
+        }
+        let .Some(list) = at.opt_field("enum")? else { continue }
+        let values: Vec<str> = []
+        let each: std.json.Cursor = list
+        loop {
+            let .Some(v) = each.next_elem()? else { break }
+            values.push(std.text.from_utf8_lossy(v.raw()?))
+        }
+        found.push(std.text.join(values, ", "))
+    }
 }
 
 /// What a failed decode found wrong, naming the field or else `whole`.
@@ -117,7 +203,8 @@ priv fn kind_name(ty: str) -> str {
         "i32" => "an integer from -2147483648 to 2147483647",
         "i64" => "an integer",
         "f32" | "f64" => "a number",
-        _ => "a valid ${ty}",
+        "a list" => "an array",
+        _ => if ty.contains(" ") { ty.clone() } else { "a valid ${ty}" },
     }
 }
 

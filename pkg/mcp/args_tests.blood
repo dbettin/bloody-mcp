@@ -157,3 +157,48 @@ test "bounds hold inside optional and listed structs" {
         assert Args.check(std.json.decode<Nested>(json)?) == problem
     }
 }
+
+@derive(std.Json, Args)
+priv struct Report {
+    n: i64 = 0
+    ratio: f64 = 0.5
+    text: str = ""
+    place: Option<Station> = .None
+    units: Vec<Unit> = []
+}
+
+@derive(std.Json, Args, Copy)
+priv struct Station {
+    unit: Unit
+}
+
+/// What `input` makes of `arguments`: `n ratio text`, or the message the model sees.
+priv fn report(arguments: str) -> str {
+    try {
+        let r: Report = CallToolParams { name: "t", arguments: arguments.clone() }.input<Report>()?
+        "${r.n} ${r.ratio == 2.0} ${r.text}"
+    } catch {
+        jsonrpc.RpcError { message, .. } => message,
+    }
+}
+
+test "a whole number may be written with a zero fraction" {
+    assert report(r#"{"n":1.0}"#) == "1 false "
+    assert report(r#"{"n":-20.000,"ratio":2.0,"text":"v1.0 \"3.0\" \\"}"#) == "-20 true v1.0 \"3.0\" \\"
+    for bad in ["1.5", "1.05", "1.0e1", "99999999999999999999.0"] {
+        assert report("{\"n\":$bad}") == "Invalid arguments for tool `t`: `n` must be an integer, not this number"
+    }
+    let params: CallToolParams = CallToolParams { name: "t", arguments: r#"{"n":4.0}"# }
+    assert params.args<Report>()?.n == 4
+}
+
+test "a wrong enum value is answered with the allowed ones" {
+    let units: str = r#"must be one of "Celsius", "Fahrenheit""#
+    assert report(r#"{"place":{"unit":"Kelvin"}}"#) == "Invalid arguments for tool `t`: `unit` $units"
+    assert report(r#"{"place":{"unit":4}}"#) == "Invalid arguments for tool `t`: `unit` $units"
+    assert report(r#"{"units":["Celsius","Kelvin"]}"#) == "Invalid arguments for tool `t`: `units` $units"
+    assert report(r#"{"place":{}}"#) == "Invalid arguments for tool `t`: `unit` is missing"
+    assert report(r#"{"units":"Celsius"}"#) == "Invalid arguments for tool `t`: `units` must be an array, not a string"
+    let clash: str = r#"{"properties":{"a":{"properties":{"u":{"enum":["x"]}}},"u":{"enum":["y"]}}}"#
+    assert allowed_values(clash, "u") == .None
+}

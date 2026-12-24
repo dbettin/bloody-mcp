@@ -313,9 +313,8 @@ pub struct CallToolParams {
 /// Decodes the call's arguments as `T`, failing with Invalid params (`-32602`) when they don't
 /// match. A call without arguments decodes as `{}`.
 pub fn CallToolParams.args<T: std.Json>(p: CallToolParams) -> T fails { jsonrpc.RpcError } {
-    let text: str = if p.arguments.is_empty() { "{}" } else { p.arguments.clone() }
     try {
-        std.json.decode<T>(text)?
+        decode_arguments<T>(p.arguments)?
     } catch {
         std.json.Bad { .. } => fail jsonrpc.RpcError.invalid_params("invalid arguments for tool `${p.name}`"),
     }
