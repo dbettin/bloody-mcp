@@ -482,11 +482,6 @@ pub fn status(task_id: str, message: str) needs { Store } {
     Store.set_status(task_id, message)
 }
 
-/// Whether the task is still running: not finished and not cancelled.
-pub fn live(task_id: str) -> bool needs { Store } {
-    Store.is_live(task_id)
-}
-
 /// Sleeps `ms` milliseconds, waking early when the task is cancelled. `false` when it was.
 pub fn sleep(task_id: str, ms: u64) -> bool needs { Store, std.sys.Clock } {
     let left: u64 = ms

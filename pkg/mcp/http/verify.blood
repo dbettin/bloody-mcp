@@ -85,7 +85,7 @@ pub layer Tokens.Jwt(trust: Trust): Tokens needs { std.sys.Clock } {
 }
 
 /// What `token` grants at `now`, in seconds since 1970, or why it is refused.
-pub fn verify_jwt(token: str, trust: Trust, now: i64) -> mcp.AuthInfo fails { TokenError } {
+priv fn verify_jwt(token: str, trust: Trust, now: i64) -> mcp.AuthInfo fails { TokenError } {
     if token.len() > 16_384 { fail refused("Token is too large") }
     let parts: Vec<str> = []
     for p in token.split(".") { parts.push(p.clone()) }

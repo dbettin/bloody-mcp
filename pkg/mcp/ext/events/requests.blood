@@ -215,7 +215,7 @@ priv fn poll_events(params: str, principal: str) -> str needs { Store, Source, s
 }
 
 /// A poll lease's key: one per principal (or none), event type and canonical arguments.
-pub fn lease_key(principal: str, name: str, arguments: str) -> str {
+priv fn lease_key(principal: str, name: str, arguments: str) -> str {
     let p: str = if principal.is_empty() { "null" } else { std.json.encode(principal) }
     let digest: [u8; 32] = std.crypto.sha256(std.bytes.of_str("[$p,${std.json.encode(name)},${canonical_json(arguments)}]"))
     std.enc.base64_str(digest[0..32], .Standard)
@@ -223,7 +223,7 @@ pub fn lease_key(principal: str, name: str, arguments: str) -> str {
 
 /// A webhook subscription's ID, derived from its key: `sub_` and 22 base64url characters of
 /// the SHA-256 of `[principal, url, name, arguments]` as canonical JSON, taken from `sub`.
-pub fn webhook_subscription_id(sub: Subscriber, url: str) -> str {
+priv fn webhook_subscription_id(sub: Subscriber, url: str) -> str {
     let key: str = "[${std.json.encode(sub.principal)},${std.json.encode(url)},${std.json.encode(sub.name)},${canonical_json(sub.arguments)}]"
     let hash: [u8; 32] = std.crypto.sha256(std.bytes.of_str(key))
     let digest: str = std.enc.base64_str(hash[0..32], .UrlNoPad)

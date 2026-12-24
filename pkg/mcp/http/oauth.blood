@@ -66,11 +66,6 @@ pub fn OAuth.with_credentials(move o: OAuth, issuer: str, client_id: str, client
     }
 }
 
-/// The current access token, once the client has one.
-pub fn OAuth.access_token(o: OAuth) -> Option<str> {
-    o.access_token.clone()
-}
-
 @derive(std.Json)
 priv struct ResourceDoc {
     resource: str = ""
@@ -211,7 +206,7 @@ pub fn OAuth.authorize(
     }
 
     if !(o.grant is .AuthorizationCode) {
-        let fields: str = o.grant_fields(as_doc, prm.resource, scope)?
+        let fields: str = grant_fields(o, as_doc, prm.resource, scope)?
         match o.token_request(as_doc, client, fields)? {
             .Ok(t) => o.keep(t, scope),
             .Err(why) => fail failed(why),
@@ -481,7 +476,7 @@ priv fn lookup(pairs: Vec<(str, str)>, key: str) -> Option<str> {
 }
 
 /// The value of parameter `name` in a `WWW-Authenticate` challenge, quoted or not.
-pub fn challenge_param(header: str, name: str) -> Option<str> {
+priv fn challenge_param(header: str, name: str) -> Option<str> {
     let lower: str = std.text.ascii_lower_str(header)
     let want: str = "${std.text.ascii_lower_str(name)}="
     let from: u64 = 0

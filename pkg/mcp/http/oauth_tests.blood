@@ -100,27 +100,27 @@ test "a signature whose r or s has leading zero bytes still converts to 64 bytes
 test "a DPoP-bound token goes out with the DPoP scheme and a proof, any other as Bearer" {
     provide { std.sys.Clock.Test, std.sys.Random.Fixed } {
         let bearer: OAuth = OAuth { redirect_uri: "", client_name: "", access_token: .Some("t") }
-        assert bearer.credentials("POST", "https://mcp.example.com/mcp")? == [("Authorization", "Bearer t")]
+        assert token_headers(bearer, "POST", "https://mcp.example.com/mcp")? == [("Authorization", "Bearer t")]
         let bound: OAuth = OAuth { redirect_uri: "", client_name: "", access_token: .Some("t"), token_type: "DPoP", dpop: .Some(test_key()) }
-        let sent: Vec<(str, str)> = bound.credentials("POST", "https://mcp.example.com/mcp")?
+        let sent: Vec<(str, str)> = token_headers(bound, "POST", "https://mcp.example.com/mcp")?
         assert sent.len() == 2 && sent[0] == ("Authorization", "DPoP t") && sent[1].0 == "DPoP"
         let keyless: OAuth = OAuth { redirect_uri: "", client_name: "", access_token: .Some("t"), token_type: "DPoP" }
-        assert keyless.credentials("POST", "https://mcp.example.com/mcp")? == [("Authorization", "Bearer t")]
+        assert token_headers(keyless, "POST", "https://mcp.example.com/mcp")? == [("Authorization", "Bearer t")]
         let none: OAuth = OAuth { redirect_uri: "", client_name: "" }
-        assert none.credentials("POST", "https://mcp.example.com/mcp")?.is_empty()
+        assert token_headers(none, "POST", "https://mcp.example.com/mcp")?.is_empty()
     }
 }
 
 test "a client retries with a server nonce once per nonce, and only when asked to" {
     let o: OAuth = OAuth { redirect_uri: "", client_name: "", dpop: .Some(test_key()) }
     let asked: Option<str> = .Some("DPoP error=\"use_dpop_nonce\"")
-    assert o.take_resource_nonce(asked, .Some("n1"))
-    assert !o.take_resource_nonce(asked, .Some("n1"))
-    assert o.take_resource_nonce(asked, .Some("n2"))
-    assert !o.take_resource_nonce(.Some("DPoP error=\"invalid_token\""), .Some("n3"))
-    assert !o.take_resource_nonce(asked, .None)
+    assert take_resource_nonce(mut o, asked, .Some("n1"))
+    assert !take_resource_nonce(mut o, asked, .Some("n1"))
+    assert take_resource_nonce(mut o, asked, .Some("n2"))
+    assert !take_resource_nonce(mut o, .Some("DPoP error=\"invalid_token\""), .Some("n3"))
+    assert !take_resource_nonce(mut o, asked, .None)
     let plain: OAuth = OAuth { redirect_uri: "", client_name: "" }
-    assert !plain.take_resource_nonce(asked, .Some("n1"))
+    assert !take_resource_nonce(mut plain, asked, .Some("n1"))
 }
 
 test "challenge parameters are read by whole name, quoted or not" {

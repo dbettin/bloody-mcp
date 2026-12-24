@@ -86,7 +86,7 @@ priv fn listed_file(e: Entry, uri: str) -> Option<(str, u64, str)> {
 }
 
 /// Whether two JSON texts hold the same value, ignoring member order and number spelling.
-pub fn json_equal(a: str, b: str) -> bool {
+priv fn json_equal(a: str, b: str) -> bool {
     try {
         cursor_equal(std.json.Cursor.new(a), std.json.Cursor.new(b), 0)?
     } catch {

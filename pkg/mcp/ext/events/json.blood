@@ -2,7 +2,7 @@
 namespace mcp.ext.events
 
 /// Member `key` of the object `json` as raw JSON text.
-fn member_raw(json: str, key: str) -> Option<str> {
+priv fn member_raw(json: str, key: str) -> Option<str> {
     try {
         let .Some(v) = std.json.Cursor.new(if json.is_empty() { "{}" } else { json }).opt_field(key)? else { return .None }
         .Some(std.text.from_utf8_lossy(v.raw()?))
@@ -57,7 +57,7 @@ priv fn without_member(json: str, key: str) -> str {
 
 /// `json` in canonical form: object members sorted by key, no insignificant whitespace, and
 /// strings re-encoded. Numbers keep their text.
-pub fn canonical_json(json: str) -> str {
+priv fn canonical_json(json: str) -> str {
     try { canonical(std.json.Cursor.new(json))? } catch { std.json.Bad { .. } => json.clone() }
 }
 

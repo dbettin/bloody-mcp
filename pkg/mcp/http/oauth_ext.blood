@@ -93,7 +93,7 @@ pub fn OAuth.with_dpop(move o: OAuth, key: SigningKey) -> OAuth {
 
 /// The token request fields for the client's grant, after trading the ID token for an ID-JAG
 /// when the grant is enterprise-managed.
-fn OAuth.grant_fields(o: OAuth, doc: ServerDoc, resource: str, scope: str) -> str needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } fails { jsonrpc.Error, http.ClientError } {
+priv fn grant_fields(o: OAuth, doc: ServerDoc, resource: str, scope: str) -> str needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } fails { jsonrpc.Error, http.ClientError } {
     let fields: str = ""
     match o.grant {
         .ClientCredentials => form_field(mut fields, "grant_type", "client_credentials"),
@@ -143,7 +143,7 @@ priv fn id_jag(idp: IdpExchange, audience: str, resource: str, scope: str) -> st
 
 /// The headers that present the access token on a `method` request to `url`: `Authorization`,
 /// and a `DPoP` proof when the token is DPoP-bound.
-fn OAuth.credentials(o: OAuth, method: str, url: str) -> Vec<(str, str)> needs { std.sys.Clock, std.sys.Random } fails { jsonrpc.Error } {
+priv fn token_headers(o: OAuth, method: str, url: str) -> Vec<(str, str)> needs { std.sys.Clock, std.sys.Random } fails { jsonrpc.Error } {
     let .Some(token) = o.access_token else { return [] }
     if o.token_type.eq_ignore_ascii_case("DPoP") && o.dpop is .Some(k) {
         return [("Authorization", "DPoP $token"), ("DPoP", dpop_proof(k, method, url, .Some(token.clone()), o.dpop_resource_nonce)?)]
@@ -153,7 +153,7 @@ fn OAuth.credentials(o: OAuth, method: str, url: str) -> Vec<(str, str)> needs {
 
 /// Takes the nonce from a `use_dpop_nonce` challenge, returning whether the request should be
 /// sent again with it.
-fn OAuth.take_resource_nonce(mut o: OAuth, challenge: Option<str>, nonce: Option<str>) -> bool {
+priv fn take_resource_nonce(mut o: OAuth, challenge: Option<str>, nonce: Option<str>) -> bool {
     let .Some(n) = nonce else { return false }
     if o.dpop.is_none() || challenge_param(challenge ?? "", "error") != .Some("use_dpop_nonce") { return false }
     if o.dpop_resource_nonce == .Some(n.clone()) { return false }

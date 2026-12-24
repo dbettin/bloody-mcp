@@ -59,11 +59,6 @@ pub fn Client.with_oauth(move c: Client, move oauth: OAuth) -> Client {
     Client { oauth: .Some(oauth), ..c }
 }
 
-/// The client's OAuth state, with its current access token, when it has one.
-pub fn Client.oauth(c: Client) -> Option<OAuth> {
-    c.oauth.clone()
-}
-
 /// The server's identity from the `_meta` of its latest result, once it has answered.
 pub fn Client.server_info(c: Client) -> Option<mcp.Implementation> {
     c.caller.server_info()
@@ -347,7 +342,7 @@ priv fn watch_silence(deadline: std.sync.Atomic<u64>, source: std.tasks.CancelSo
 priv fn Client.with_token(c: Client, headers: Vec<(str, str)>) -> Vec<(str, str)> needs { std.sys.Clock, std.sys.Random } fails { jsonrpc.Error } {
     let out: Vec<(str, str)> = headers.clone()
     if c.oauth is .Some(o) {
-        for h in o.credentials("POST", c.url)? { out.push(h.clone()) }
+        for h in token_headers(o, "POST", c.url)? { out.push(h.clone()) }
     }
     out
 }
@@ -355,7 +350,7 @@ priv fn Client.with_token(c: Client, headers: Vec<(str, str)>) -> Vec<(str, str)
 /// Takes the nonce from a DPoP `use_dpop_nonce` challenge, returning whether to send again.
 priv fn Client.take_dpop_nonce(mut c: Client, s: http.HttpStream) -> bool {
     let .Some(o) = c.oauth.clone() else { return false }
-    let again: bool = o.take_resource_nonce(s.header("WWW-Authenticate"), s.header("DPoP-Nonce"))
+    let again: bool = take_resource_nonce(mut o, s.header("WWW-Authenticate"), s.header("DPoP-Nonce"))
     c.oauth = .Some(o)
     again
 }
@@ -415,7 +410,7 @@ priv fn http_status_error(method: str, status: u16) -> jsonrpc.Error {
 }
 
 /// The `POST` carrying `message` to `url`, with the headers 2026-07-28 requires and `extra`.
-pub fn post(url: str, message: str, timeout: http.ClientTimeout, extra: Vec<(str, str)> = []) -> http.ClientRequest fails { jsonrpc.Error } {
+priv fn post(url: str, message: str, timeout: http.ClientTimeout, extra: Vec<(str, str)> = []) -> http.ClientRequest fails { jsonrpc.Error } {
     let r: http.ClientRequest = http.ClientRequest.post(url).with_json_body(message).with_timeout(timeout)
     let all: Vec<(str, str)> = request_headers(message)
     for h in extra { all.push(h.clone()) }
@@ -485,7 +480,7 @@ pub fn Reader.finish(mut r: Reader) -> Vec<str> {
     if text.trim().is_empty() { [] } else { [text] }
 }
 
-fn is_loopback_url(url: str) -> bool {
+priv fn is_loopback_url(url: str) -> bool {
     let rest: view str = if url.starts_with("http://") { url[7..] } else if url.starts_with("https://") { url[8..] } else { return false }
     for host in ["localhost", "127.0.0.1", "[::1]"] {
         if rest == host || rest.starts_with("$host:") || rest.starts_with("$host/") { return true }

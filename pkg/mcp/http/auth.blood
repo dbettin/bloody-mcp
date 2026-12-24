@@ -40,7 +40,7 @@ pub layer Tokens.None: Tokens {
 
 /// The path the endpoint serves its protected resource metadata at:
 /// `/.well-known/oauth-protected-resource` followed by the path of [[Auth.resource]].
-pub fn metadata_path(auth: Auth) -> str {
+priv fn metadata_path(auth: Auth) -> str {
     let path: str = url_parts(auth.resource).1
     if path == "/" { "/.well-known/oauth-protected-resource" } else { "/.well-known/oauth-protected-resource$path" }
 }
@@ -62,7 +62,7 @@ priv struct ResourceMetadata {
 }
 
 /// The protected resource metadata document as JSON text.
-pub fn resource_metadata(auth: Auth) -> str {
+priv fn resource_metadata(auth: Auth) -> str {
     std.json.encode(ResourceMetadata {
         resource: auth.resource.clone(),
         authorization_servers: auth.authorization_servers.clone(),
@@ -101,7 +101,7 @@ pub fn authorize(authorization: Option<str>, auth: Auth) -> Result<mcp.AuthInfo,
 /// The `403` for a request whose handler needed scopes the token lacks. The challenge asks
 /// for those scopes on top of the ones the token has and the endpoint requires, so the client
 /// doesn't lose access it already had.
-pub fn scope_challenge(auth: Auth, info: Option<mcp.AuthInfo>, missing: Vec<str>) -> Reply {
+priv fn scope_challenge(auth: Auth, info: Option<mcp.AuthInfo>, missing: Vec<str>) -> Reply {
     let scopes: Vec<str> = auth.required_scopes.clone()
     if info is .Some(i) {
         for s in i.scopes {
@@ -160,7 +160,7 @@ priv fn comparable(url: str) -> str {
 
 /// The origin (`https://host:port`) and path (at least `/`, without a trailing slash, query or
 /// fragment) of `url`.
-fn url_parts(url: str) -> (str, str) {
+priv fn url_parts(url: str) -> (str, str) {
     let colon: u64 = std.text.find_byte_from(url, 0, { b => b == ':' }) ?? url.len()
     let after: u64 = if std.text.matches_at(url, colon, "://") { colon + 3 } else { 0 }
     let rest: str = url[after..]

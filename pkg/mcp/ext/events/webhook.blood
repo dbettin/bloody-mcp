@@ -18,13 +18,13 @@ pub const WEBHOOK_SENDERS: u64 = 8
 /// The TTL granted for a suggested `ttlMs`: the cap when the client suggests none or asks for
 /// no expiry, otherwise the suggestion clamped to at least [[WEBHOOK_TTL_FLOOR_MS]] and at most
 /// the cap.
-pub fn grant_ttl_ms(suggested: Option<u64>, cap: u64) -> u64 {
+priv fn grant_ttl_ms(suggested: Option<u64>, cap: u64) -> u64 {
     let .Some(ms) = suggested else { return cap }
     std.num.min(std.num.max(ms, WEBHOOK_TTL_FLOOR_MS), cap)
 }
 
 /// The key bytes of a Standard Webhooks secret: `whsec_` and padded base64 of 24 to 64 bytes.
-pub fn webhook_secret_key(secret: str) -> Option<Vec<u8>> {
+priv fn webhook_secret_key(secret: str) -> Option<Vec<u8>> {
     if !secret.starts_with("whsec_") { return .None }
     let bytes: Vec<u8> = try {
         std.enc.base64_decode_vec(std.bytes.of_str(secret[6..]), .Standard)?
@@ -43,7 +43,7 @@ pub fn new_webhook_secret() -> str needs { std.sys.Random } {
 
 /// The `webhook-signature` header for a delivery: `v1,` and the base64 HMAC-SHA256 of
 /// `webhook_id.timestamp.body` under each secret, space-separated.
-pub fn sign_webhook(secrets: Vec<str>, webhook_id: str, timestamp: i64, body: str) -> str {
+priv fn sign_webhook(secrets: Vec<str>, webhook_id: str, timestamp: i64, body: str) -> str {
     let content: str = "$webhook_id.$timestamp.$body"
     let out: str = ""
     for secret in secrets {
@@ -57,7 +57,7 @@ pub fn sign_webhook(secrets: Vec<str>, webhook_id: str, timestamp: i64, body: st
 
 /// Whether `signature` (a `webhook-signature` header) holds a `v1,` signature of the delivery
 /// under one of `secrets`.
-pub fn verify_webhook_signature(secrets: Vec<str>, webhook_id: str, timestamp: i64, body: str, signature: str) -> bool {
+priv fn verify_webhook_signature(secrets: Vec<str>, webhook_id: str, timestamp: i64, body: str, signature: str) -> bool {
     for secret in secrets {
         let expected: str = sign_webhook([secret.clone()], webhook_id, timestamp, body)
         if expected.is_empty() { continue }

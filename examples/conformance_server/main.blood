@@ -25,12 +25,6 @@ priv struct Elicited {
     content: str = ""
 }
 
-@derive(std.Json)
-priv struct PromptArgs {
-    arg1: str
-    arg2: str
-}
-
 /// The field `name` of what the user accepted for the input request `key`, as JSON text.
 priv fn accepted(ctx: mcp.Context, key: str, name: str) -> Option<str> {
     let .Some(answer) = ctx.input_as<Elicited>(key) else { return .None }

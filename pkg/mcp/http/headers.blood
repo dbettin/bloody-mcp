@@ -16,7 +16,7 @@ pub struct ParamHeader {
 /// The annotated arguments of a tool's `input_schema`, or why its annotations are invalid: an
 /// empty or non-token name, a name used twice, a type other than string, integer or boolean, or
 /// an annotation not reached through `properties` alone.
-pub fn param_headers(input_schema: str) -> Result<Vec<ParamHeader>, str> {
+priv fn param_headers(input_schema: str) -> Result<Vec<ParamHeader>, str> {
     let found: Vec<ParamHeader> = []
     let walked: Result<(), str> = try {
         walk(std.json.Cursor.new(input_schema), [], true, mut found)?
@@ -116,7 +116,7 @@ priv fn member(json: str, key: str) -> Option<str> {
 /// Whether the decoded header text `header` carries the body value `body` of an argument of
 /// schema type `kind`. Integers compare by value when the header is plain decimal, so `42.0`
 /// matches `42`; everything else compares as text.
-pub fn param_matches(header: str, body: str, kind: str) -> bool {
+priv fn param_matches(header: str, body: str, kind: str) -> bool {
     if header == body { return true }
     if kind != "integer" || !is_decimal(header) { return false }
     if is_decimal(body) { return normal_decimal(header) == normal_decimal(body) }
@@ -178,7 +178,7 @@ pub fn audit_tools(tools: Vec<mcp.Tool>) -> Vec<str> {
 
 /// The MCP headers for the request `message`: `Accept`, `MCP-Protocol-Version`, `Mcp-Method`,
 /// and `Mcp-Name` for `tools/call`, `prompts/get` and `resources/read`.
-pub fn request_headers(message: str) -> Vec<(str, str)> {
+priv fn request_headers(message: str) -> Vec<(str, str)> {
     let out: Vec<(str, str)> = [("Accept", "application/json, text/event-stream")]
     let .Some(head) = mcp.peek_request(message) else { return out }
     out.push(("MCP-Protocol-Version", head.version ?? mcp.LATEST_PROTOCOL_VERSION))
@@ -192,7 +192,7 @@ pub fn request_headers(message: str) -> Vec<(str, str)> {
 /// `value` as a header value: as-is when it is plain visible ASCII, otherwise base64 inside the
 /// `=?base64?…?=` sentinel, as the spec requires for non-ASCII text, control characters,
 /// leading or trailing whitespace, and values that look like the sentinel.
-pub fn encode_header_value(value: str) -> str {
+priv fn encode_header_value(value: str) -> str {
     let plain: bool = !value.is_empty() && value.trim() == value && !(value.starts_with("=?base64?") && value.ends_with("?="))
     let safe: bool = for i in 0..value.len() {
         let b: u8 = value.byte(i)
@@ -204,7 +204,7 @@ pub fn encode_header_value(value: str) -> str {
 
 /// A header value with the `=?base64?…?=` sentinel decoded, or `.None` when the sentinel holds
 /// invalid base64 or UTF-8, or a plain value holds anything but printable ASCII and tabs.
-pub fn decode_header_value(raw: str) -> Option<str> {
+priv fn decode_header_value(raw: str) -> Option<str> {
     let value: str = std.text.trim(raw).clone()
     if !(value.starts_with("=?base64?") && value.ends_with("?=") && value.len() >= 11) {
         for b in std.bytes.of_str(value) {
