@@ -1,0 +1,117 @@
+namespace bloody_mcp.http
+
+priv fn node_keys() -> KeySet {
+    KeySet.parse(r#"{"keys":[{"kty":"RSA","n":"kfsNBBKfgnpDC9QJjFeApldPFgqP0u3NUXGKJPSMkOfg7H0EhM3T7UJdITsfpqzGKcg8Jn73NUFKbxMNi8Pwzqhv_DzBJP5lkXT5UYIwIB0TEXyITAD-95cvS65mz_SD-NYgpOlPr_Cz500ekP8fM8d0aQ083Mtp23-Fiby2rdShbRaeOPC6aOO-501rKJZvZe_NojpSyfZx9EOZHswUWkB4Hr08BByqRb4Q0VDLaJiPM0nho4uVPJD-V4zpwmGYEJTydDLGK_7ryuwAVuTtfdLT-sfQKRYwXV4z83LCyTUBQBfjj3jOy10lznKqrcjMvG7lZkFGshx6uAcI3eT5mw","e":"AQAB","kid":"r1","use":"sig"},{"kty":"EC","x":"-V7pBtVVJ_yG8B0IxoK1C76O35JQOUul8olo37THtQI","y":"GWnJHhgIrN6OKbs7fOnkCULl7O_dQ-iTTq30cGA2Qao","crv":"P-256","kid":"e1","use":"sig"},{"kty":"EC","x":"kc6qwOvCqXdmYvXDGf5XB9k57WwsUMjN06K3vECHlbZXuJVSRAgufLqLy1TYmjD2","y":"ZJgd2k3_PYImm-Aebngil3mykHSlYO78TW8mQWO2sh46Q-tn3erv8GY-cdScHzqQ","crv":"P-384","kid":"e2","use":"sig"},{"kty":"oct","k":"c2VjcmV0","kid":"h1"}]}"#).ok() ?? KeySet { keys: [] }
+}
+
+priv fn api() -> Trust {
+    Trust { issuer: "https://as.example.com", audience: "https://api.example.com/mcp", keys: node_keys() }
+}
+
+priv fn jwt_refusal(token: str, trust: Trust, now: i64) -> str {
+    try {
+        let _info: bloody_mcp.AuthInfo = verify_jwt(token, trust, now)?
+        "accepted"
+    } catch {
+        TokenError { message } => message.clone(),
+    }
+}
+
+test "tokens signed with RS256, PS256, ES256 and ES384 are accepted" {
+    assert node_keys().len() == 3
+    for token in [r#"eyJhbGciOiJSUzI1NiIsInR5cCI6ImF0K2p3dCIsImtpZCI6InIxIn0.eyJpc3MiOiJodHRwczovL2FzLmV4YW1wbGUuY29tIiwiYXVkIjpbImh0dHBzOi8vYXBpLmV4YW1wbGUuY29tL21jcCIsIm90aGVyIl0sInN1YiI6InVzZXItNDIiLCJjbGllbnRfaWQiOiJhcHAtNyIsInNjb3BlIjoicmVhZCB3cml0ZSIsImV4cCI6MjAwMDAwMDAwMCwiaWF0IjoxNzAwMDAwMDAwfQ.R_9LZCiGs2oL_S3T0hW3EJBcIieSWPp1z0wlKILGJBIum5miy2-e6wlzNs5l2xTqN0GatmLpaIhtiJ_LQQZn587p4Nw6rmJDYZj5gE6MNQK7_swOeDajDU4VSOaVznZVQXAxu5k7zR27fzokFDsh3m73e91g9vT-0YBVGVTgEnADSlV0V2HkIfPLmvaJiSUlvjzZgi3rqcoAaE_Bgq7L3pil3Lfj-I3DgvzWpEekDMxKPhxSI1pzLi5dOGSB97N-TIKJ1lNdb47gWkHofPvLGD6FX9X1Uv-I-EbvL6FueWTv-tXKYJicAIA4-mZU7Z1XKTVWXcsvPgxQG-TDPvilIA"#, r#"eyJhbGciOiJQUzI1NiIsInR5cCI6ImF0K2p3dCIsImtpZCI6InIxIn0.eyJpc3MiOiJodHRwczovL2FzLmV4YW1wbGUuY29tIiwiYXVkIjpbImh0dHBzOi8vYXBpLmV4YW1wbGUuY29tL21jcCIsIm90aGVyIl0sInN1YiI6InVzZXItNDIiLCJjbGllbnRfaWQiOiJhcHAtNyIsInNjb3BlIjoicmVhZCB3cml0ZSIsImV4cCI6MjAwMDAwMDAwMCwiaWF0IjoxNzAwMDAwMDAwfQ.V52eb0NCUqZFV8Hc0IO9B6Rb-0lpiavWfJvFznlVj8RPh7WYOa9__5HuAGeH1nxjB7YKEhcwxAhpnXYmrKfF9-3Ij4PB3GEbx9NAd44updv4Pdkw6jleT3oA_P064GU2wO8LaacDG4M88HmoE1VE_m_DJHCMgJfhLw7ebTgCd9xQEgWcIjlM_I5JPs1yKswOkifs60P3g5Nyj_lwCXmwIeB7_zd5XdJiSjLOmPDEsxZWm6oRDDhTLzoDg04whxGv-QpjrhkP6DNGdZ_SnOhW00V3oYxVUnHrp3dmx0qGsWZcK0v7sAqkUqJExwSssWa2AvYJ6GQCLBWCeKT4AZMnww"#, r#"eyJhbGciOiJFUzI1NiIsInR5cCI6ImF0K2p3dCIsImtpZCI6ImUxIn0.eyJpc3MiOiJodHRwczovL2FzLmV4YW1wbGUuY29tIiwiYXVkIjpbImh0dHBzOi8vYXBpLmV4YW1wbGUuY29tL21jcCIsIm90aGVyIl0sInN1YiI6InVzZXItNDIiLCJjbGllbnRfaWQiOiJhcHAtNyIsInNjb3BlIjoicmVhZCB3cml0ZSIsImV4cCI6MjAwMDAwMDAwMCwiaWF0IjoxNzAwMDAwMDAwfQ.DpI1gUVlqHkSaWrvNGpw9IHF-EBURuvxO7eWsJzTxDZClNb91bygoexvFFAUrCkxMulwzP90pmlUtiUjWPooQg"#, r#"eyJhbGciOiJFUzM4NCIsInR5cCI6ImF0K2p3dCIsImtpZCI6ImUyIn0.eyJpc3MiOiJodHRwczovL2FzLmV4YW1wbGUuY29tIiwiYXVkIjpbImh0dHBzOi8vYXBpLmV4YW1wbGUuY29tL21jcCIsIm90aGVyIl0sInN1YiI6InVzZXItNDIiLCJjbGllbnRfaWQiOiJhcHAtNyIsInNjb3BlIjoicmVhZCB3cml0ZSIsImV4cCI6MjAwMDAwMDAwMCwiaWF0IjoxNzAwMDAwMDAwfQ.YIne4I2O2xdiQMiuFpu9NPCP0R-5HVe_rrQOVHkoX2A3zhh-EXeSwLj5A3_ISvuezAwbAKyrdVj40n6KSeF4blophsNYtLW_RhGxCUVw7isya-98Zwcp0GORwEb-gai-"#] {
+        let info: bloody_mcp.AuthInfo = verify_jwt(token, api(), 1_800_000_000)?
+        assert info.subject == "user-42"
+        assert info.client_id == "app-7"
+        assert info.scopes == ["read", "write"]
+        assert info.expires_at == 2_000_000_000
+        assert info.resource == .Some("https://api.example.com/mcp")
+    }
+}
+
+test "a token is refused when its signature, key or algorithm doesn't match" {
+    let es: str = r#"eyJhbGciOiJFUzI1NiIsInR5cCI6ImF0K2p3dCIsImtpZCI6ImUxIn0.eyJpc3MiOiJodHRwczovL2FzLmV4YW1wbGUuY29tIiwiYXVkIjpbImh0dHBzOi8vYXBpLmV4YW1wbGUuY29tL21jcCIsIm90aGVyIl0sInN1YiI6InVzZXItNDIiLCJjbGllbnRfaWQiOiJhcHAtNyIsInNjb3BlIjoicmVhZCB3cml0ZSIsImV4cCI6MjAwMDAwMDAwMCwiaWF0IjoxNzAwMDAwMDAwfQ.DpI1gUVlqHkSaWrvNGpw9IHF-EBURuvxO7eWsJzTxDZClNb91bygoexvFFAUrCkxMulwzP90pmlUtiUjWPooQg"#
+    let mid: u64 = es.len() - 20
+    let flipped: str = "${es[0..mid]}${if es.byte(mid) == 'A' { "B" } else { "A" }}${es[mid + 1..]}"
+    assert jwt_refusal(flipped, api(), 1_800_000_000) == "Token signature is invalid"
+    assert jwt_refusal(r#"eyJhbGciOiJFUzI1NiIsInR5cCI6ImF0K2p3dCIsImtpZCI6InIxIn0.eyJpc3MiOiJodHRwczovL2FzLmV4YW1wbGUuY29tIiwiYXVkIjpbImh0dHBzOi8vYXBpLmV4YW1wbGUuY29tL21jcCIsIm90aGVyIl0sInN1YiI6InVzZXItNDIiLCJjbGllbnRfaWQiOiJhcHAtNyIsInNjb3BlIjoicmVhZCB3cml0ZSIsImV4cCI6MjAwMDAwMDAwMCwiaWF0IjoxNzAwMDAwMDAwfQ._Wh0YdwXObKVAMgW61CalRuPg6YeWusY30dfMm93j47udfau2ksFZux6egtZ1QVHoGsiI8hCw5azxLdz1iHZOw"#, api(), 1_800_000_000) == "Token was signed with an unknown key or algorithm"
+    assert jwt_refusal(r#"eyJhbGciOiJIUzI1NiIsImtpZCI6ImgxIn0.eyJpc3MiOiJodHRwczovL2FzLmV4YW1wbGUuY29tIiwiYXVkIjpbImh0dHBzOi8vYXBpLmV4YW1wbGUuY29tL21jcCIsIm90aGVyIl0sInN1YiI6InVzZXItNDIiLCJjbGllbnRfaWQiOiJhcHAtNyIsInNjb3BlIjoicmVhZCB3cml0ZSIsImV4cCI6MjAwMDAwMDAwMCwiaWF0IjoxNzAwMDAwMDAwfQ.-uju1q5quExkEt90VFY25A7_J7e1x2A4LP8w6VnWZH8"#, api(), 1_800_000_000) == "Token was signed with an unknown key or algorithm"
+    let parts: Vec<str> = []
+    for p in es.split(".") { parts.push(p.clone()) }
+    let none: str = "${std.enc.base64_str(std.bytes.of_str(r#"{"alg":"none"}"#), .UrlNoPad)}.${parts[1]}."
+    assert jwt_refusal(none, api(), 1_800_000_000) == "Token was signed with an unknown key or algorithm"
+    let other_claims: str = std.enc.base64_str(std.bytes.of_str(r#"{"iss":"https://as.example.com","aud":"https://api.example.com/mcp","exp":2000000000,"sub":"admin"}"#), .UrlNoPad)
+    assert jwt_refusal("${parts[0]}.$other_claims.${parts[2]}", api(), 1_800_000_000) == "Token signature is invalid"
+}
+
+priv fn own_key() -> SigningKey fails { tls.CertWriteError } {
+    let d: [u8; 32] = [0; 32]
+    for i in 0..32 { d[i] = (i + 7).to_u8() }
+    let pem: str = std.text.from_utf8(tls.p256_pkcs8_pem(d)?) ?? ""
+    SigningKey.from_pem(pem).ok() ?? SigningKey { d: [] }
+}
+
+priv fn own_trust() -> Trust fails { tls.CertWriteError } {
+    let jwk: str = own_key()?.public_jwk()
+    Trust { issuer: "https://as.example.com", audience: "https://api.example.com/mcp", keys: KeySet.parse("{\"keys\":[$jwk]}").ok() ?? KeySet { keys: [] } }
+}
+
+priv fn own(claims: str) -> str fails { tls.CertWriteError } {
+    own_key()?.sign_jwt(r#"{"alg":"ES256","typ":"JWT"}"#, claims)
+}
+
+test "issuer, audience and time claims are checked with leeway" {
+    let t: Trust = own_trust()?
+    let good: str = own(r#"{"iss":"https://as.example.com","aud":"https://api.example.com/mcp","exp":1000,"nbf":500,"iat":500,"scp":["a","b"]}"#)?
+    let info: bloody_mcp.AuthInfo = verify_jwt(good, t, 1059)?
+    assert info.scopes == ["a", "b"]
+    assert info.subject == ""
+    assert jwt_refusal(good, t, 1061) == "Token has expired"
+    assert jwt_refusal(good, t, 439) == "Token is not valid yet"
+    assert jwt_refusal(good, t, 441) == "accepted"
+    assert jwt_refusal(own(r#"{"iss":"https://as.example.com","aud":"https://api.example.com/mcp","exp":1000,"nbf":1e18}"#)?, t, 900) == "Token claims are malformed"
+    assert jwt_refusal(own(r#"{"iss":"https://as.example.com","aud":"https://api.example.com/mcp","exp":9223372036854775807}"#)?, t, 900) == "accepted"
+    assert jwt_refusal(own(r#"{"iss":"https://as.example.com/","aud":"https://api.example.com/mcp","exp":1000}"#)?, t, 900) == "Token was issued by another authorization server"
+    assert jwt_refusal(own(r#"{"iss":"https://as.example.com","aud":"https://api.example.com/mcp/other","exp":1000}"#)?, t, 900) == "Token was not issued for this resource"
+    assert jwt_refusal(own(r#"{"iss":"https://as.example.com","aud":["x","y"],"exp":1000}"#)?, t, 900) == "Token was not issued for this resource"
+    assert jwt_refusal(own(r#"{"iss":"https://as.example.com","aud":"https://api.example.com/mcp"}"#)?, t, 900) == "Token has no expiry"
+    assert jwt_refusal(own(r#"{"iss":"https://as.example.com","aud":"https://api.example.com/mcp","exp":"1000"}"#)?, t, 900) == "Token has no expiry"
+    assert jwt_refusal(own(r#"{"iss":"https://evil","iss":"https://as.example.com","aud":"https://api.example.com/mcp","exp":1000}"#)?, t, 900) == "Token claims are malformed"
+    let dpop: str = own_key()?.sign_jwt(r#"{"alg":"ES256","typ":"dpop+jwt"}"#, r#"{"iss":"https://as.example.com","aud":"https://api.example.com/mcp","exp":1000}"#)
+    assert jwt_refusal(dpop, t, 900) == "Token is not an access token"
+}
+
+test "a JWK Set keeps only usable signing keys" {
+    assert KeySet.parse("not json").is_err()
+    assert KeySet.parse(r#"{"keys":[{"kty":"oct","k":"c2VjcmV0"}]}"#).is_err()
+    assert KeySet.parse(r#"{"keys":[{"kty":"RSA","n":"AQAB","e":"AQAB"}]}"#).is_err()
+    let jwk: str = own_key()?.public_jwk()
+    assert KeySet.parse("{\"keys\":[$jwk]}").is_ok()
+    let enc: str = "{\"keys\":[${jwk[0..jwk.len() - 1]},\"use\":\"enc\"}]}"
+    assert KeySet.parse(enc).is_err()
+}
+
+test "an endpoint accepts a token until its leeway after its exp" {
+    let auth: Auth = Auth { resource: "https://api.example.com/mcp", authorization_servers: ["https://as.example.com"] }
+    provide { std.sys.Clock.Test } {
+        let now: i64 = std.time.wall_ns() / 1_000_000_000
+        let token: str = own("{\"iss\":\"https://as.example.com\",\"aud\":\"https://api.example.com/mcp\",\"exp\":$now}")?
+        provide { Tokens.Jwt(own_trust()?) } {
+            std.sys.Clock.Test.advance(std.time.Duration { ns: 59_000_000_000 })
+            assert authorize(.Some("Bearer $token"), auth).is_ok()
+            std.sys.Clock.Test.advance(std.time.Duration { ns: 2_000_000_000 })
+            assert authorize(.Some("Bearer $token"), auth) is .Err(r) && r.status == 401
+        }
+    }
+}
+
+test "Tokens.Jwt checks bearer tokens for an authorized endpoint" {
+    let auth: Auth = Auth { resource: "https://api.example.com/mcp", authorization_servers: ["https://as.example.com"], required_scopes: ["read"] }
+    let good: str = own(r#"{"iss":"https://as.example.com","aud":"https://api.example.com/mcp","exp":4000000000,"sub":"u1","scope":"read"}"#)?
+    let unscoped: str = own(r#"{"iss":"https://as.example.com","aud":"https://api.example.com/mcp","exp":4000000000,"sub":"u1"}"#)?
+    provide { Tokens.Jwt(own_trust()?), std.sys.Clock.Test } {
+        assert authorize(.Some("Bearer $good"), auth) is .Ok(info) && info.subject == "u1"
+        assert authorize(.Some("Bearer $unscoped"), auth) is .Err(r) && r.status == 403
+        assert authorize(.Some("Bearer ${good}x"), auth) is .Err(r) && r.status == 401
+    }
+}

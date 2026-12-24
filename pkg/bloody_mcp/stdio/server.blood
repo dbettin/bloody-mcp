@@ -1,0 +1,281 @@
+/// MCP over stdio: [[serve]] serves an `bloody_mcp.Handler` on stdin and stdout, and [[with_client]]
+/// runs a server as a child process.
+namespace bloody_mcp.stdio
+
+/// The longest line either side of a stdio connection accepts, 16 MiB. A longer one ends the
+/// connection with an `Invalid` I/O error.
+pub const MAX_LINE_BYTES: u64 = 16 << 20
+
+/// How many requests [[serve]] runs at once. Later ones wait for a free worker.
+pub const WORKERS: u64 = 16
+
+/// Serves [[Handler]] over stdio: one JSON-RPC message per line on stdin, one message per line
+/// on stdout. Returns when stdin closes and every request has been answered. Log to stderr;
+/// stdout carries only MCP messages.
+///
+/// Requests run at once, up to [[WORKERS]], so answers can come out of order. A tool's
+/// progress is written while it runs, ahead of its result. `notifications/cancelled` cancels the
+/// request it names: [[Context.cancelled]] turns true and no result is sent. It also closes a
+/// `subscriptions/listen` stream, which otherwise hears about every change a tool reports or
+/// [[Handler.watch]] announces.
+pub fn serve() needs { bloody_mcp.Handler, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    let out: std.sync.Channel<str> = std.sync.Channel.unbounded()
+    let jobs: std.sync.Channel<Job> = std.sync.Channel.unbounded()
+    let done: std.sync.Channel<jsonrpc.Id> = std.sync.Channel.unbounded()
+    let read: Result<(), std.sys.IoError> = .Ok(())
+    // Releasing a channel's last sink closes it, so this one keeps `out` open until every
+    // request's outbox is gone, and closes it for the writer after.
+    let open: std.sync.Sink<str> = out.sink()
+    let changes: std.sync.Channel<bloody_mcp.Change> = std.sync.Channel.unbounded()
+    let stop: std.tasks.CancelSource = std.tasks.CancelSource.new()
+    provide { Listening.Memory } {
+        scope {
+            let writer = fork { write_lines(out) }
+            let watcher = fork { bloody_mcp.watch_changes(changes.sink(), stop.share()) }
+            let announcer = fork { announce_changes(changes, out) }
+            let workers: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+            for _ in 0..WORKERS {
+                let w = fork { work_lines(jobs, out, done) }
+                workers.push_linear(move w)
+            }
+            read = try read_lines(jobs, out, done)
+            for _ in 0..WORKERS { close_job(job_sent(jobs, Job { line: "", id: .None, stop: std.tasks.CancelSource.new(), last: true })) }
+            for w in move workers { w.join_ok() }
+            // The watcher's sink is the channel's last, so the announcer ends after it.
+            stop.cancel()
+            watcher.join_ok()
+            announcer.join_ok()
+            for line in Listening.close() { let _ = open.send(line.clone()) }
+            open.release()
+            writer.join_ok()
+        }
+    }
+    stop.close()
+    changes.release()
+    std.sync.Channel.close_drain<Job>(move jobs, { move j => close_job(.Some(move j)) })
+    out.release()
+    done.release()
+    if read is .Err(e) { fail e }
+}
+
+/// One stdio message waiting for a worker.
+priv linear struct Job {
+    line: str
+    id: Option<jsonrpc.Id>
+    stop: std.tasks.CancelSource
+    /// Tells the worker to stop.
+    last: bool = false
+}
+
+/// A request a worker is running, and how to cancel it.
+priv linear struct InFlight {
+    id: jsonrpc.Id
+    stop: std.tasks.CancelSource
+}
+
+/// The open `subscriptions/listen` streams of one stdio connection.
+priv shareable service Listening {
+    fn add(sub: bloody_mcp.Subscription)
+    fn cancel(payload: [u8])
+    fn notifications(changes: Vec<bloody_mcp.Change>) -> Vec<str>
+    /// Ends every stream, returning the response each ends with.
+    fn close() -> Vec<str>
+}
+
+priv layer Listening.Memory: Listening {
+    let subs: std.sync.Mutex<Vec<bloody_mcp.Subscription>> = std.sync.Mutex.new([])
+
+    fn add(sub: bloody_mcp.Subscription) {
+        subs.with { all => all.push(sub.clone()) }
+    }
+
+    fn cancel(payload: [u8]) {
+        subs.with { all => all.retain { s => !s.cancelled_by(payload) } }
+    }
+
+    fn notifications(changes: Vec<bloody_mcp.Change>) -> Vec<str> {
+        subs.with { all =>
+            let lines: Vec<str> = []
+            for change in changes {
+                for sub in all {
+                    if sub.notification(change) is .Some(n) { lines.push(n) }
+                }
+            }
+            lines
+        }
+    }
+
+    fn close() -> Vec<str> {
+        subs.with { all =>
+            let lines: Vec<str> = []
+            for sub in all { lines.push(sub.closing()) }
+            all.clear()
+            lines
+        }
+    }
+}
+
+/// Reads stdin until it closes, handing each line to a worker.
+priv fn read_lines(jobs: std.sync.Channel<Job>, out: std.sync.Channel<str>, done: std.sync.Channel<jsonrpc.Id>) needs { bloody_mcp.Handler, Listening, std.sys.Stdio } fails { std.sys.IoError } {
+    let lines: Lines = Lines {}
+    let chunk: std.bytes.Bytes = std.bytes.Bytes.new()
+    let running: Vec<InFlight> = Vec.new_linear()
+    let failed: Option<std.sys.IoError> = .None
+    loop {
+        chunk.clear()
+        let n: u64 = try {
+            std.sys.Stdio.read_in(mut chunk)?
+        } catch {
+            std.sys.IoError { kind, path } => {
+                failed = .Some(std.sys.IoError { kind, path })
+                break
+            },
+        }
+        add_piece(mut lines, chunk.view_of())
+        loop {
+            let next: Result<Option<Vec<u8>>, std.sys.IoError> = try next_line(mut lines)
+            match next {
+                .Ok(.Some(line)) => take_line(line, jobs, out, done, mut running),
+                .Ok(.None) => break,
+                .Err(e) => {
+                    failed = .Some(e)
+                    break
+                },
+            }
+        }
+        if failed.is_some() { break }
+        if n == 0 {
+            take_line(rest_of(mut lines), jobs, out, done, mut running)
+            break
+        }
+    }
+    for r in move running {
+        let InFlight { id: _, stop } = move r
+        stop.close()
+    }
+    if failed is .Some(e) { fail e }
+}
+
+/// Routes one stdio line (ignoring a blank one and a trailing `\r`): opens or cancels a listen
+/// stream, cancels a running request, or queues the message for a worker.
+priv fn take_line(line: [u8], jobs: std.sync.Channel<Job>, out: std.sync.Channel<str>, done: std.sync.Channel<jsonrpc.Id>, mut running: Vec<InFlight>) needs { bloody_mcp.Handler, Listening } {
+    forget_finished(done, mut running)
+    let end: u64 = line.len()
+    if end > 0 && line[end - 1] == '\r' { end -= 1 }
+    if end == 0 { return }
+    let payload: [u8] = line[0..end]
+    let head: Option<bloody_mcp.RequestHead> = bloody_mcp.peek_request(payload)
+    if head is .Some(h) && h.method == "subscriptions/listen" && h.id is .Some(id) {
+        let opened: Result<bloody_mcp.Subscription, jsonrpc.RpcError> = try bloody_mcp.listen(payload)
+        match opened {
+            .Ok(sub) => {
+                let _ = out.send(sub.acknowledgement())
+                Listening.add(sub)
+            },
+            .Err(e) => {
+                let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+                jsonrpc.encode_error_into(id, e, mut buf)
+                let _ = out.send(buf.to_str() ?? "")
+            },
+        }
+        return
+    }
+    if head is .Some(h) && h.method == "notifications/cancelled" {
+        Listening.cancel(payload)
+        if cancelled_request(payload) is .Some(id) {
+            for r in running {
+                if r.id == id { r.stop.cancel() }
+            }
+        }
+        return
+    }
+    let stop: std.tasks.CancelSource = std.tasks.CancelSource.new()
+    let id: Option<jsonrpc.Id> = if head is .Some(h) { h.id.clone() } else { .None }
+    if id is .Some(i) { running.push_linear(InFlight { id: i.clone(), stop: stop.share() }) }
+    let line_text: str = std.text.from_utf8_slice(payload) ?? ""
+    close_job(job_sent(jobs, Job { line: line_text, id, stop }))
+}
+
+/// Queues `j`, handing it back when it couldn't be.
+priv fn job_sent(jobs: std.sync.Channel<Job>, move j: Job) -> Option<Job> {
+    match move jobs.send(move j) {
+        .Ok(_) => .None,
+        .Err(.Full { item }) => .Some(item),
+        .Err(.Closed { item }) => .Some(item),
+    }
+}
+
+priv fn close_job(move j: Option<Job>) {
+    match move j {
+        .Some(Job { line: _, id: _, stop, last: _ }) => stop.close(),
+        .None => {},
+    }
+}
+
+/// Drops the requests workers have finished from `running`.
+priv fn forget_finished(done: std.sync.Channel<jsonrpc.Id>, mut running: Vec<InFlight>) {
+    loop {
+        let .Ok(id) = done.try_recv() else { return }
+        let at: Option<u64> = .None
+        let all: [InFlight] = running.view_linear()
+        for i in 0..all.len() {
+            if at.is_none() && all[i].id == id { at = .Some(i) }
+        }
+        let .Some(i) = at else { continue }
+        let r: InFlight = try { running.swap_remove(i)? } catch { std.NotFound { .. } => return }
+        let InFlight { id: _, stop } = move r
+        stop.close()
+    }
+}
+
+/// The request a `notifications/cancelled` names.
+priv fn cancelled_request(payload: [u8]) -> Option<jsonrpc.Id> {
+    try {
+        .Some(jsonrpc.parse_id_bytes(std.json.Cursor.new(payload).field("params")?.field("requestId")?.raw()?)?)
+    } catch {
+        std.json.Bad { .. } => .None,
+        jsonrpc.Error { .. } => .None,
+    }
+}
+
+/// Runs queued messages until the queue closes, sending what each produces to `out`.
+priv fn work_lines(jobs: std.sync.Channel<Job>, out: std.sync.Channel<str>, done: std.sync.Channel<jsonrpc.Id>) needs { bloody_mcp.Handler, Listening } {
+    loop {
+        let job: Job = try { jobs.recv()? } catch { std.sync.ChannelClosed { .. } => return }
+        let Job { line, id, stop, last } = move job
+        if last {
+            stop.close()
+            return
+        }
+        let ctx: bloody_mcp.Context = bloody_mcp.Context.new().live(out.sink(), move stop)
+        if !ctx.cancelled() {
+            let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+            let handled: bloody_mcp.Handled = bloody_mcp.handle_with(std.bytes.of_str(line), mut buf, mut ctx)
+            for n in ctx.notifications() { let _ = out.send(n.clone()) }
+            if !(handled is .Notification) && !ctx.cancelled() { let _ = out.send(buf.to_str() ?? "") }
+            for n in Listening.notifications(ctx.changes()) { let _ = out.send(n.clone()) }
+        }
+        ctx.close()
+        if id is .Some(i) { let _ = done.send(i) }
+    }
+}
+
+/// Sends the changes [[Handler.watch]] announces to the listen streams that asked for them.
+priv fn announce_changes(changes: std.sync.Channel<bloody_mcp.Change>, out: std.sync.Channel<str>) needs { Listening } {
+    loop {
+        let change: bloody_mcp.Change = try { changes.recv()? } catch { std.sync.ChannelClosed { .. } => return }
+        for n in Listening.notifications([change]) { let _ = out.send(n.clone()) }
+    }
+}
+
+/// Writes each message from `out` and a newline to stdout until `out` closes. Once stdout
+/// fails, the rest are dropped; the client is gone and stdin will close too.
+priv fn write_lines(out: std.sync.Channel<str>) needs { std.sys.Stdio } {
+    let broken: bool = false
+    loop {
+        let message: str = try { out.recv()? } catch { std.sync.ChannelClosed { .. } => return }
+        if broken { continue }
+        let wrote: Result<(), std.sys.IoError> = try std.sys.Stdio.write_out("$message\n")
+        if wrote.is_err() { broken = true }
+    }
+}

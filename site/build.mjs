@@ -55,7 +55,7 @@ function link(href) {
   href = href.replace(/^(\.\.\/)+/, '');
   const m = href.match(/^(?:docs\/)?([a-z-]+)\.md(#.*)?$/);
   if (m) return `${m[1]}.html${m[2] ?? ''}`;
-  return `https://github.com/dbettin/blood-mcp-sdk/blob/main/${href}`;
+  return `https://github.com/dbettin/bloody-mcp/blob/main/${href}`;
 }
 
 function inline(text) {
@@ -137,7 +137,7 @@ function layout(current, title, toc, body) {
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<header><a class="brand" href="index.html">${drop}Bloody<small>MCP</small></a><span class="unofficial" title="Not affiliated with the Blood language project">unofficial</span><span class="spec">spec <b>2026-07-28</b></span><a class="gh" href="https://github.com/dbettin/blood-mcp-sdk">github</a></header>
+<header><a class="brand" href="index.html">${drop}Bloody<small>MCP</small></a><span class="unofficial" title="Not affiliated with the Blood language project">unofficial</span><span class="spec">spec <b>2026-07-28</b></span><a class="gh" href="https://github.com/dbettin/bloody-mcp">github</a></header>
 <div class="page">
 <nav>${nav}${contents}</nav>
 <main><h1>${escape(title)}</h1>

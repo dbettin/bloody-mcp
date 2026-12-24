@@ -1,0 +1,392 @@
+/// The client side of MCP: [[Client]] sends requests over any [[Transport]] and decodes the
+/// results; `bloody_mcp.stdio.with_client` runs a server as a child process and hands you a client.
+/// [[Caller]] is the transport-free half both share with `bloody_mcp.http.Client`.
+///
+/// Every request carries the 2026-07-28 `_meta` (protocol version, client capabilities and
+/// client identity). There is no handshake: [[Client.discover]] is optional and only reports
+/// what the server offers.
+namespace bloody_mcp
+
+/// A channel that carries one JSON-RPC message at a time in each direction.
+pub trait Transport {
+    /// Sends one message.
+    fn send(mut t: Self, message: str) fails { std.sys.IoError };
+    /// The next message from the server, or `.None` once it has closed the channel. Fails
+    /// `TimedOut` when none arrives within `timeout`; `.None` waits forever.
+    fn receive(mut t: Self, timeout: Option<std.time.Duration>) -> Option<str> fails { std.sys.IoError };
+}
+
+/// The transport-free half of a client: it numbers requests, adds the 2026-07-28 `_meta`, and
+/// reads the messages that answer them. [[Client]] and `bloody_mcp.http.Client` drive one each.
+pub struct Caller {
+    priv info: Implementation
+    priv next_id: i64
+    priv server: Option<Implementation>
+    priv capabilities: str = "{}"
+}
+
+/// A caller that identifies itself as `info`.
+pub fn Caller.new(move info: Implementation) -> Caller {
+    Caller { info, next_id: 1, server: .None }
+}
+
+/// Declares `capabilities` (a JSON object, such as `{"elicitation":{}}`) on every request. A
+/// server asks only for input the client declared it can give.
+pub fn Caller.with_capabilities(move c: Caller, capabilities: str) -> Caller {
+    Caller { capabilities: capabilities.clone(), ..c }
+}
+
+/// The server's identity from the `_meta` of its latest result, once it has answered.
+pub fn Caller.server_info(c: Caller) -> Option<Implementation> {
+    c.server.clone()
+}
+
+/// One request on its way to the server.
+@derive(Eq, Show)
+pub struct Outgoing {
+    pub id: i64
+    pub method: str
+    /// The JSON-RPC message to send.
+    pub message: str
+}
+
+/// What one incoming message meant for the request waiting on it.
+pub enum Received<R> {
+    /// The request's result.
+    Result(R)
+    /// A notification, such as `notifications/progress` for this request.
+    Notification(jsonrpc.Notification)
+    /// The server needs input before it can answer; retry with [[Caller.retry]].
+    InputRequired(InputRequired)
+    /// The server refused the protocol version with this error but lists this client's as
+    /// supported; send the request again, once.
+    Resend(jsonrpc.Error)
+    /// Anything else, such as a response to another request; skip it.
+    Other
+}
+
+/// Starts `method` with `params` (a JSON object as text). With `progress`, the request asks for
+/// `notifications/progress`, using its id as the progress token.
+pub fn Caller.start(mut c: Caller, method: str, params: str, progress: bool = false) -> Outgoing fails { jsonrpc.Error } {
+    let id: i64 = c.next_id
+    c.next_id += 1
+    let token: Option<i64> = if progress { .Some(id) } else { .None }
+    let request: jsonrpc.Request = jsonrpc.Request.with_params_raw(jsonrpc.Id.int(id), method.clone(), with_request_meta(params, c.info, c.capabilities, token)?)?
+    Outgoing { id, method: method.clone(), message: jsonrpc.encode_request(request)? }
+}
+
+/// Reads one message from the server against the request `out`. Fails with the server's error
+/// when the message is the error response to `out`.
+pub fn Caller.receive<R: std.Json>(mut c: Caller, out: Outgoing, message: str) -> Received<R> fails { jsonrpc.Error } {
+    // An error without an `id` isn't valid JSON-RPC, but it still says what went wrong.
+    if unaddressed_error(message) is .Some(e) { fail e }
+    let msg: jsonrpc.Message = jsonrpc.parse_message(message)?
+    let response: jsonrpc.Response = match move msg {
+        jsonrpc.Message.Notification { notification } => return .Notification(notification),
+        jsonrpc.Message.Response { response } => response,
+        jsonrpc.Message.Request { .. } => return .Other,
+    }
+    if response.id != jsonrpc.Id.int(out.id) { return .Other }
+    if response.error() is .Some(e) {
+        let resend: bool = e.code == ERR_UNSUPPORTED_PROTOCOL_VERSION && supports_latest(e.data ?? "")
+        let error: jsonrpc.Error = jsonrpc.Error.from_rpc_error(e)
+        if resend { return .Resend(error) }
+        fail error
+    }
+    let jsonrpc.Outcome.Result { raw } = response.outcome else { return .Other }
+    let result: std.json.Cursor = std.json.Cursor.new(raw)
+    let result_type: str = try { result.str_or("resultType", "complete")? } catch { std.json.Bad { .. } => "complete" }
+    if result_type == "input_required" {
+        if out.method != "tools/call" && out.method != "prompts/get" && out.method != "resources/read" {
+            fail protocol_error("the server asked for input on `${out.method}`, which can't take any")
+        }
+        return .InputRequired(InputRequired.parse(raw)?)
+    }
+    if result_type != "complete" {
+        fail protocol_error("the server answered `${out.method}` with resultType `$result_type`, which this client does not handle")
+    }
+    let server: Option<Implementation> = try {
+        .Some(result.field("_meta")?.field(META_SERVER_INFO)?.decode<Implementation>()?)
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+    if server.is_some() { c.server = server }
+    .Result(response.decode_result<R>()?)
+}
+
+/// The error in `message` when its `id` is missing or null, as in the answer to a request whose
+/// ID the server couldn't read.
+priv fn unaddressed_error(message: str) -> Option<jsonrpc.Error> {
+    try {
+        let root: std.json.Cursor = std.json.Cursor.new(message)
+        if root.opt_field("id")?.is_some() { return .None }
+        let .Some(e) = root.opt_field("error")? else { return .None }
+        .Some(jsonrpc.Error { kind: .RemoteError, code: e.field("code")?.decode<i32>()?, message: e.field("message")?.as_str()? })
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+}
+
+/// Whether the `data` of an unsupported-version error lists [[LATEST_PROTOCOL_VERSION]].
+priv fn supports_latest(data: str) -> bool {
+    try {
+        let .Some(list) = std.json.Cursor.new(data).opt_field("supported")? else { return false }
+        loop {
+            let .Some(v) = list.next_elem()? else { return false }
+            if v.as_str()? == LATEST_PROTOCOL_VERSION { return true }
+        }
+    } catch {
+        std.json.Bad { .. } => false,
+    }
+}
+
+/// What a server needs from the client before it can answer a request.
+@derive(Eq, Show)
+pub struct InputRequired {
+    pub requests: Vec<(str, InputRequest)> = []
+    /// Opaque state to echo back unchanged.
+    pub state: Option<str> = .None
+}
+
+/// Reads an `input_required` result.
+pub fn InputRequired.parse(raw: str) -> InputRequired fails { jsonrpc.Error } {
+    try {
+        let root: std.json.Cursor = std.json.Cursor.new(raw)
+        let requests: Vec<(str, InputRequest)> = []
+        if root.opt_field("inputRequests")? is .Some(found) {
+            let map: std.json.Cursor = found
+            loop {
+                let .Some(f) = map.next_field()? else { break }
+                let method: str = f.value.field("method")?.as_str()?
+                let params: str = if f.value.opt_field("params")? is .Some(p) { std.text.from_utf8_lossy(p.raw()?) } else { "{}" }
+                requests.push((f.key_str()?, InputRequest { method, params }))
+            }
+        }
+        InputRequired { requests, state: root.opt_str("requestState")? }
+    } catch {
+        std.json.Bad { .. } => fail protocol_error("the server's input_required result is malformed"),
+    }
+}
+
+/// What a client needs from the app or its user: answers to a server's input requests
+/// (elicitation, sampling and roots), and signing in when a server requires authorization.
+/// Override [[ClientHandler.answer]] in a layer and declare the matching capabilities with
+/// [[Caller.with_capabilities]].
+pub service ClientHandler default ClientHandler.Refuse {
+    /// The result for `request` as JSON text, such as `{"action":"accept","content":{...}}`
+    /// for elicitation.
+    fn answer(request: InputRequest) -> str fails { jsonrpc.RpcError }
+
+    /// Sends the user to the authorization server's `url` to sign in, and returns the URL it
+    /// redirected back to, carrying `code` and `state`. Usually this opens a browser and waits
+    /// for the redirect on a local port.
+    fn authorize(url: str) -> str fails { jsonrpc.RpcError } {
+        let _ = url
+        fail jsonrpc.RpcError.internal_error("this client can't send the user to sign in")
+    }
+}
+
+/// Answers no input request.
+pub layer ClientHandler.Refuse: ClientHandler {
+    fn answer(request: InputRequest) -> str fails { jsonrpc.RpcError } {
+        fail jsonrpc.RpcError.method_not_found_name(request.method)
+    }
+}
+
+/// `params` for retrying a request after the server asked for `needed`: the answers from
+/// [[ClientHandler]] as `inputResponses`, and the server's state echoed back.
+pub fn Caller.retry(c: Caller, params: str, needed: InputRequired) -> str needs { ClientHandler } fails { jsonrpc.Error } {
+    let answers: str = "{"
+    for r in needed.requests {
+        let result: str = try { ClientHandler.answer(r.1)? } catch { jsonrpc.RpcError { message, .. } => fail protocol_error("could not answer the server's `${r.1.method}` request: $message") }
+        if answers.len() > 1 { answers.push(",") }
+        answers.push(std.json.encode(r.0))
+        answers.push(":")
+        answers.push(result)
+    }
+    answers.push("}")
+    let out: str = "{\"inputResponses\":$answers"
+    if needed.state is .Some(s) { out.push(",\"requestState\":${std.json.encode(s)}") }
+    let rest: str = members(without_input(params))?
+    if rest.trim() != "}" { out.push(",") }
+    out.push(rest)
+    out
+}
+
+/// `params` without the `inputResponses` and `requestState` of an earlier round.
+priv fn without_input(params: str) -> str {
+    try {
+        let out: str = "{"
+        let first: bool = true
+        let c: std.json.Cursor = std.json.Cursor.new(params)
+        loop {
+            let .Some(f) = c.next_field()? else { break }
+            let key: str = f.key_str()?
+            if key == "inputResponses" || key == "requestState" { continue }
+            if !first { out.push(",") }
+            first = false
+            out.push(std.json.encode(key))
+            out.push(":")
+            out.push(std.text.from_utf8_lossy(f.value.raw()?))
+        }
+        out.push("}")
+        out
+    } catch {
+        std.json.Bad { .. } => params.clone(),
+    }
+}
+
+/// The most rounds of input a client gives one request before giving up.
+pub const MAX_INPUT_ROUNDS: u64 = 10
+
+/// The error for a server that stopped before answering `method`.
+pub fn closed_before_answer(method: str) -> jsonrpc.Error {
+    protocol_error("the server closed the connection before answering `$method`")
+}
+
+/// How long a [[Client]] waits for each message unless told otherwise.
+pub const DEFAULT_TIMEOUT: std.time.Duration = std.time.Duration { ns: 120_000_000_000 }
+
+/// An MCP client speaking over transport `T`.
+pub struct Client<T: Transport> {
+    priv transport: T
+    priv caller: Caller
+    priv timeout: Option<std.time.Duration> = .Some(DEFAULT_TIMEOUT)
+}
+
+/// A client that identifies itself as `info` and speaks over `transport`.
+pub fn Client.new<T: ?Discard + Transport>(move transport: T, move info: Implementation) -> Client<T> {
+    Client<T> { transport, caller: Caller.new(info) }
+}
+
+/// The client, declaring `capabilities` (a JSON object) on every request.
+pub fn Client.with_capabilities<T: ?Discard + Transport>(move c: Client<T>, capabilities: str) -> Client<T> {
+    let Client { transport, caller, timeout } = move c
+    Client<T> { transport, caller: caller.with_capabilities(capabilities), timeout }
+}
+
+/// The client, waiting at most `timeout` for each message from the server; `.None` waits
+/// forever. Progress restarts the wait. A request that times out is cancelled and fails with a
+/// `TimedOut` I/O error; the client can still send others.
+pub fn Client.with_timeout<T: ?Discard + Transport>(move c: Client<T>, timeout: Option<std.time.Duration>) -> Client<T> {
+    let Client { transport, caller, .. } = move c
+    Client<T> { transport, caller, timeout }
+}
+
+/// Gives back the transport, ending the client.
+pub fn Client.into_transport<T: ?Discard + Transport>(move c: Client<T>) -> T {
+    let Client { transport, .. } = move c
+    transport
+}
+
+/// The server's identity from the `_meta` of its latest result, once it has answered.
+pub fn Client.server_info<T: ?Discard + Transport>(c: Client<T>) -> Option<Implementation> {
+    c.caller.server_info()
+}
+
+/// `server/discover`: the server's supported versions, capabilities and instructions.
+pub fn Client.discover<T: ?Discard + Transport>(mut c: Client<T>) -> DiscoverResult needs { ClientHandler } fails { jsonrpc.Error, std.sys.IoError } {
+    c.request<T, DiscoverResult>("server/discover", "{}")?
+}
+
+/// `tools/list`: one page of tools, starting at `cursor`.
+pub fn Client.list_tools<T: ?Discard + Transport>(mut c: Client<T>, cursor: Option<str> = .None) -> ListToolsResult needs { ClientHandler } fails { jsonrpc.Error, std.sys.IoError } {
+    c.request<T, ListToolsResult>("tools/list", std.json.encode(ListParams { cursor: cursor.clone() }))?
+}
+
+/// `tools/call`: calls tool `name` with `arguments`, a JSON object as text (`""` for none).
+pub fn Client.call_tool<T: ?Discard + Transport>(mut c: Client<T>, name: str, arguments: str = "") -> CallToolResult needs { ClientHandler } fails { jsonrpc.Error, std.sys.IoError } {
+    let params: CallToolParams = CallToolParams { name: name.clone(), arguments: arguments.clone() }
+    c.request<T, CallToolResult>("tools/call", std.json.encode(params))?
+}
+
+/// `resources/list`: one page of resources, starting at `cursor`.
+pub fn Client.list_resources<T: ?Discard + Transport>(mut c: Client<T>, cursor: Option<str> = .None) -> ListResourcesResult needs { ClientHandler } fails { jsonrpc.Error, std.sys.IoError } {
+    c.request<T, ListResourcesResult>("resources/list", std.json.encode(ListParams { cursor: cursor.clone() }))?
+}
+
+/// `resources/templates/list`: one page of resource templates, starting at `cursor`.
+pub fn Client.list_resource_templates<T: ?Discard + Transport>(mut c: Client<T>, cursor: Option<str> = .None) -> ListResourceTemplatesResult needs { ClientHandler } fails { jsonrpc.Error, std.sys.IoError } {
+    c.request<T, ListResourceTemplatesResult>("resources/templates/list", std.json.encode(ListParams { cursor: cursor.clone() }))?
+}
+
+/// `resources/read`: the contents of the resource at `uri`.
+pub fn Client.read_resource<T: ?Discard + Transport>(mut c: Client<T>, uri: str) -> ReadResourceResult needs { ClientHandler } fails { jsonrpc.Error, std.sys.IoError } {
+    c.request<T, ReadResourceResult>("resources/read", std.json.encode(ReadResourceParams { uri: uri.clone() }))?
+}
+
+/// `prompts/list`: one page of prompts, starting at `cursor`.
+pub fn Client.list_prompts<T: ?Discard + Transport>(mut c: Client<T>, cursor: Option<str> = .None) -> ListPromptsResult needs { ClientHandler } fails { jsonrpc.Error, std.sys.IoError } {
+    c.request<T, ListPromptsResult>("prompts/list", std.json.encode(ListParams { cursor: cursor.clone() }))?
+}
+
+/// `prompts/get`: prompt `name` filled in with `arguments`.
+pub fn Client.get_prompt<T: ?Discard + Transport>(mut c: Client<T>, name: str, arguments: Map<str, str> = Map.new()) -> GetPromptResult needs { ClientHandler } fails { jsonrpc.Error, std.sys.IoError } {
+    let params: GetPromptParams = GetPromptParams { name: name.clone(), arguments: arguments.clone() }
+    c.request<T, GetPromptResult>("prompts/get", std.json.encode(params))?
+}
+
+/// Sends `method` with `params` (a JSON object as text) plus the 2026-07-28 `_meta`, waits for
+/// its response and decodes the result as `R`. Notifications that arrive first are skipped.
+pub fn Client.request<T: ?Discard + Transport, R: std.Json>(mut c: Client<T>, method: str, params: str) -> R needs { ClientHandler } fails { jsonrpc.Error, std.sys.IoError } {
+    let sent: str = params.clone()
+    let resent: bool = false
+    for _ in 0..MAX_INPUT_ROUNDS {
+        let out: Outgoing = c.caller.start(method, sent)?
+        c.transport.send(out.message)?
+        let needed: Option<InputRequired> = loop {
+            let .Some(line) = c.receive_or_cancel<T>(out)? else { fail closed_before_answer(method) }
+            match c.caller.receive<R>(out, line)? {
+                .Result(r) => return r,
+                .InputRequired(i) => break .Some(i),
+                .Resend(e) => {
+                    if resent { fail e }
+                    resent = true
+                    break .None
+                },
+                _ => (),
+            }
+        }
+        if needed is .Some(i) { sent = c.caller.retry(sent, i)? }
+    }
+    fail protocol_error("the server kept asking for input on `$method`")
+}
+
+/// The next message, cancelling the request `out` when none arrives in time.
+priv fn Client.receive_or_cancel<T: ?Discard + Transport>(mut c: Client<T>, out: Outgoing) -> Option<str> fails { std.sys.IoError } {
+    let got: Result<Option<str>, std.sys.IoError> = try c.transport.receive(c.timeout)
+    match got {
+        .Ok(line) => line,
+        .Err(e) => {
+            if e.kind is .TimedOut {
+                c.transport.send("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":${out.id},\"reason\":\"timed out\"}}")?
+            }
+            fail e
+        },
+    }
+}
+
+priv fn protocol_error(move message: str) -> jsonrpc.Error {
+    jsonrpc.Error { kind: .InvalidResponse, message }
+}
+
+/// `params`, a JSON object, with the 2026-07-28 request `_meta` added in front of its members:
+/// the protocol version, the client capabilities, `info` and the progress token if any.
+priv fn with_request_meta(params: str, info: Implementation, capabilities: str, progress_token: Option<i64>) -> str fails { jsonrpc.Error } {
+    let out: str = "{\"_meta\":{\"$META_PROTOCOL_VERSION\":\"$LATEST_PROTOCOL_VERSION\",\"$META_CLIENT_CAPABILITIES\":$capabilities,\"$META_CLIENT_INFO\":"
+    out.push(std.json.encode(info))
+    if progress_token is .Some(t) { out.push(",\"progressToken\":$t") }
+    out.push("}")
+    let rest: str = members(params)?
+    if rest.trim() != "}" { out.push(",") }
+    out.push(rest)
+    out
+}
+
+/// What follows the `{` of `params`, a JSON object; an empty `params` counts as `{}`.
+priv fn members(params: str) -> str fails { jsonrpc.Error } {
+    let p: str = params.trim().clone()
+    if p.is_empty() { return "}" }
+    if !p.starts_with("{") { fail jsonrpc.Error { kind: .InvalidRequest, message: "request params must be a JSON object" } }
+    p[1..].clone()
+}

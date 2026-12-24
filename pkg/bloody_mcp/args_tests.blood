@@ -1,0 +1,204 @@
+namespace bloody_mcp
+
+@derive(std.Json, Args, Copy)
+priv enum Unit {
+    Celsius
+    Fahrenheit
+}
+
+@derive(std.Json, Args)
+priv struct Place {
+    /// The city, in English.
+    city: str
+    country: Option<str> = .None
+}
+
+@derive(std.Json, Args)
+priv struct Everything {
+    name: str
+    on: bool
+    count: u32
+    delta: i64
+    ratio: f64
+    small: f32
+    tags: Vec<str>
+    note: Option<str> = .None
+    place: Place
+    unit: Unit
+    extra: std.json.Value
+    @Args(minimum: 1, maximum: 5)
+    stars: u8 = 3
+    @Args(minimum: -3)
+    shift: Option<i32> = .None
+    @Args(maximum: 1)
+    weight: f64 = 0.5
+}
+
+@derive(std.Json, Args)
+priv struct ForecastArgs {
+    /// The city to forecast.
+    @Args(header: "City")
+    city: str
+    /// How many days ahead.
+    @Args(minimum: 1, maximum: 7)
+    days: u64 = 1
+    unit: Option<Unit> = .None
+}
+
+@derive(std.Json, Args)
+priv struct Forecast {
+    summary: str
+}
+
+priv layer Weather: Handler {
+    fn info() -> ServerInfo {
+        ServerInfo { implementation: Implementation { name: "test", version: "1.0.0" }, capabilities: ServerCapabilities {}.with_tools() }
+    }
+    fn list_tools(_cursor: Option<str>, mut _ctx: Context) -> ListToolsResult fails { jsonrpc.RpcError } {
+        ListToolsResult { tools: [Tool.of<ForecastArgs>("forecast", "Gets the forecast").returning<Forecast>()] }
+    }
+    fn call_tool(params: CallToolParams, mut _ctx: Context) -> CallToolResult fails { jsonrpc.RpcError } {
+        if params.name != "forecast" { fail unknown_tool(params.name) }
+        let args: ForecastArgs = params.input<ForecastArgs>()?
+        if args.city.trim().is_empty() { fail invalid_arguments(params.name, "`city` is blank") }
+        CallToolResult.json(Forecast { summary: "Sunny in ${args.city} for ${args.days} days" })
+    }
+}
+
+priv fn call(request: str) -> str needs { Handler } {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let _ = handle(request, mut out)
+    out.to_str() ?? "<invalid utf-8>"
+}
+
+priv fn tools_call(arguments: str) -> str {
+    r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"forecast","arguments":"#.concat(arguments).concat(r#","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#)
+}
+
+test "bloody_mcp.Args writes a schema for every mapped type" {
+    assert Args.schema<Everything>() == r#"{"type":"object","properties":{"name":{"type":"string"},"on":{"type":"boolean"},"count":{"type":"integer","minimum":0},"delta":{"type":"integer"},"ratio":{"type":"number"},"small":{"type":"number"},"tags":{"type":"array","items":{"type":"string"}},"note":{"type":"string"},"place":{"type":"object","properties":{"city":{"type":"string","description":"The city, in English."},"country":{"type":"string"}},"required":["city"]},"unit":{"type":"string","enum":["Celsius","Fahrenheit"]},"extra":{},"stars":{"type":"integer","minimum":1,"maximum":5,"default":3},"shift":{"type":"integer","minimum":-3},"weight":{"type":"number","maximum":1,"default":0.5}},"required":["name","on","count","delta","ratio","small","tags","place","unit","extra"]}"#
+}
+
+test "Option fields and fields with a default are not required" {
+    assert Args.schema<Place>() == r#"{"type":"object","properties":{"city":{"type":"string","description":"The city, in English."},"country":{"type":"string"}},"required":["city"]}"#
+    assert Args.schema<ForecastArgs>().contains(r#""required":["city"]}"#)
+}
+
+test "doc comments, defaults and attributes describe a field" {
+    assert Args.schema<ForecastArgs>() == r#"{"type":"object","properties":{"city":{"type":"string","description":"The city to forecast.","x-mcp-header":"City"},"days":{"type":"integer","description":"How many days ahead.","minimum":1,"maximum":7,"default":1},"unit":{"type":"string","enum":["Celsius","Fahrenheit"]}},"required":["city"]}"#
+}
+
+test "check reports a number outside its bounds" {
+    let ok: Everything = std.json.decode<Everything>(r#"{"name":"x","on":true,"count":1,"delta":1,"ratio":1,"small":1,"tags":[],"place":{"city":"a"},"unit":"Celsius","extra":null}"#)?
+    assert Args.check(ok) == ""
+    assert Args.check(Everything { stars: 0, ..ok.clone() }) == "`stars` must be at least 1"
+    assert Args.check(Everything { shift: .Some(-4), ..ok.clone() }) == "`shift` must be at least -3"
+    assert Args.check(Everything { shift: .Some(-3), weight: 1.5, ..ok.clone() }) == "`weight` must be at most 1"
+}
+
+test "a fieldless enum is a string with its variant names" {
+    assert Args.schema<Unit>() == r#"{"type":"string","enum":["Celsius","Fahrenheit"]}"#
+    assert std.json.encode(Unit.Fahrenheit) == r#""Fahrenheit""#
+}
+
+test "Tool.of and returning take their schemas from the types" {
+    let t: Tool = Tool.of<ForecastArgs>("forecast", "Gets the forecast").returning<Forecast>()
+    assert t.input_schema == Args.schema<ForecastArgs>()
+    assert t.output_schema == r#"{"type":"object","properties":{"summary":{"type":"string"}},"required":["summary"]}"#
+}
+
+test "tools/list and tools/call round trip through handle" {
+    provide { Weather } {
+        let listed: str = call(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#)
+        let schema: str = Args.schema<ForecastArgs>()
+        assert listed.contains(r#""tools":[{"name":"forecast","description":"Gets the forecast","inputSchema":"#.concat(schema).concat(r#","outputSchema":{"type":"object","properties":{"summary":{"type":"string"}},"required":["summary"]}}]"#))
+        let called: str = call(tools_call(r#"{"city":"Oslo","days":2}"#))
+        assert called.contains(r#""content":[{"type":"text","text":"{\"summary\":\"Sunny in Oslo for 2 days\"}"}],"structuredContent":{"summary":"Sunny in Oslo for 2 days"}"#)
+        assert !called.contains("isError")
+    }
+}
+
+test "bad arguments answer as a tool error naming the field" {
+    provide { Weather } {
+        let missing: str = call(tools_call("{}"))
+        assert missing.contains(r#""content":[{"type":"text","text":"Invalid arguments for tool `forecast`: `city` is missing"}],"isError":true"#)
+        let wrong: str = call(tools_call(r#"{"city":"Oslo","days":"two"}"#))
+        assert wrong.contains(r#""text":"Invalid arguments for tool `forecast`: `days` must be a non-negative integer, not a string"}],"isError":true"#)
+        let far: str = call(tools_call(r#"{"city":"Oslo","days":9}"#))
+        assert far.contains(r#""text":"Invalid arguments for tool `forecast`: `days` must be at most 7"}],"isError":true"#)
+        assert !far.contains(r#""error""#)
+        let blank: str = call(tools_call(r#"{"city":" "}"#))
+        assert blank.contains(r#""text":"Invalid arguments for tool `forecast`: `city` is blank"}],"isError":true"#)
+    }
+}
+
+@derive(std.Json, Args, Copy)
+priv struct Limited {
+    @Args(minimum: 1, maximum: 5)
+    n: i64
+}
+
+@derive(std.Json, Args)
+priv struct Nested {
+    one: Option<Limited> = .None
+    many: Vec<Limited> = []
+    deep: Option<Vec<Limited>> = .None
+}
+
+test "bounds hold inside optional and listed structs" {
+    let item: str = r#"{"type":"object","properties":{"n":{"type":"integer","minimum":1,"maximum":5}},"required":["n"]}"#
+    assert Args.schema<Nested>().contains("\"many\":{\"type\":\"array\",\"items\":$item}")
+    for (json, problem) in [
+        (r#"{"one":{"n":5},"many":[{"n":1}]}"#, ""),
+        (r#"{"one":{"n":6}}"#, "`n` must be at most 5"),
+        (r#"{"many":[{"n":1},{"n":0}]}"#, "`n` must be at least 1"),
+        (r#"{"deep":[{"n":9}]}"#, "`n` must be at most 5"),
+    ] {
+        assert Args.check(std.json.decode<Nested>(json)?) == problem
+    }
+}
+
+@derive(std.Json, Args)
+priv struct Report {
+    n: i64 = 0
+    ratio: f64 = 0.5
+    text: str = ""
+    place: Option<Station> = .None
+    units: Vec<Unit> = []
+}
+
+@derive(std.Json, Args, Copy)
+priv struct Station {
+    unit: Unit
+}
+
+/// What `input` makes of `arguments`: `n ratio text`, or the message the model sees.
+priv fn report(arguments: str) -> str {
+    try {
+        let r: Report = CallToolParams { name: "t", arguments: arguments.clone() }.input<Report>()?
+        "${r.n} ${r.ratio == 2.0} ${r.text}"
+    } catch {
+        jsonrpc.RpcError { message, .. } => message,
+    }
+}
+
+test "a whole number may be written with a zero fraction" {
+    assert report(r#"{"n":1.0}"#) == "1 false "
+    assert report(r#"{"n":-20.000,"ratio":2.0,"text":"v1.0 \"3.0\" \\"}"#) == "-20 true v1.0 \"3.0\" \\"
+    for bad in ["1.5", "1.05", "1.0e1", "99999999999999999999.0"] {
+        assert report("{\"n\":$bad}") == "Invalid arguments for tool `t`: `n` must be an integer, not this number"
+    }
+    let params: CallToolParams = CallToolParams { name: "t", arguments: r#"{"n":4.0}"# }
+    assert params.args<Report>()?.n == 4
+}
+
+test "a wrong enum value is answered with the allowed ones" {
+    let units: str = r#"must be one of "Celsius", "Fahrenheit""#
+    assert report(r#"{"place":{"unit":"Kelvin"}}"#) == "Invalid arguments for tool `t`: `unit` $units"
+    assert report(r#"{"place":{"unit":4}}"#) == "Invalid arguments for tool `t`: `unit` $units"
+    assert report(r#"{"units":["Celsius","Kelvin"]}"#) == "Invalid arguments for tool `t`: `units` $units"
+    assert report(r#"{"place":{}}"#) == "Invalid arguments for tool `t`: `unit` is missing"
+    assert report(r#"{"units":"Celsius"}"#) == "Invalid arguments for tool `t`: `units` must be an array, not a string"
+    let clash: str = r#"{"properties":{"a":{"properties":{"u":{"enum":["x"]}}},"u":{"enum":["y"]}}}"#
+    assert allowed_values(clash, "u") == .None
+}

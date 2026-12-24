@@ -4,9 +4,9 @@ Each server offers the demo server's `add` tool over Streamable HTTP, and [oha](
 
 | Server | req/s (32 conn) | p50 ms | p99 ms | req/s (1 conn) | p50 ms | ready ms | RSS idle MB | peak RSS MB | size |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| Blood, 4 threads (blood-mcp-sdk) | 58724 | 0.46 | 1.82 | 7872 | 0.12 | 10 | 8.2 | 8.2 | 1.6M binary |
-| Blood, 4 threads, workers: 0 (blood-mcp-sdk) | 94926 | 0.25 | 1.77 | 10965 | 0.08 | 9 | 3.1 | 3.6 | 1.6M binary |
-| Blood, 1 server thread (blood-mcp-sdk) | 52889 | 0.55 | 1.68 | 8032 | 0.11 | 9 | 4.1 | 4.8 | 1.6M binary |
+| Blood, 4 threads (bloody-mcp) | 58724 | 0.46 | 1.82 | 7872 | 0.12 | 10 | 8.2 | 8.2 | 1.6M binary |
+| Blood, 4 threads, workers: 0 (bloody-mcp) | 94926 | 0.25 | 1.77 | 10965 | 0.08 | 9 | 3.1 | 3.6 | 1.6M binary |
+| Blood, 1 server thread (bloody-mcp) | 52889 | 0.55 | 1.68 | 8032 | 0.11 | 9 | 4.1 | 4.8 | 1.6M binary |
 | TypeScript SDK 2.6.0 (Node v26.15.1) | 2021 | 13.78 | 33.42 | 1491 | 0.57 | 235 | 94.0 | 313.9 | 26M node_modules |
 | Rust rmcp 3.17.0 | 43105 | 0.72 | 1.51 | 7930 | 0.12 | 14 | 1.4 | 10.5 | 3.7M binary |
 

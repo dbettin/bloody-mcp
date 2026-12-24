@@ -1,0 +1,320 @@
+/// The client side of the events extension: listing event types, a poll loop step, a push
+/// stream reader, webhook subscriptions kept alive by refreshing, and a receiver check for
+/// webhook POSTs.
+namespace bloody_mcp.ext.events
+
+/// One event type as `events/list` describes it.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct Descriptor {
+    pub name: str
+    @std.Json(omit_empty: true)
+    pub description: str = ""
+    /// The delivery modes offered: `poll`, `push` and `webhook`.
+    pub delivery: Vec<str> = []
+    @std.Json(raw: true, omit_empty: true)
+    pub input_schema: str = ""
+    @std.Json(raw: true, omit_empty: true)
+    pub payload_schema: str = ""
+}
+
+/// A page of `events/list`.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct ListResult {
+    pub events: Vec<Descriptor> = []
+    @std.Json(omit_empty: true)
+    pub next_cursor: Option<str> = .None
+}
+
+/// One delivered event.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct Occurrence {
+    pub event_id: str = ""
+    pub name: str = ""
+    pub timestamp: str = ""
+    @std.Json(raw: true)
+    pub data: str = "{}"
+    /// The position after this event; `.None` for a type without replay.
+    pub cursor: Option<str> = .None
+}
+
+/// The answer to `events/poll`.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct PollResult {
+    pub events: Vec<Occurrence> = []
+    pub cursor: Option<str> = .None
+    pub truncated: bool = false
+    pub has_more: bool = false
+    pub next_poll_ms: Option<u64> = .None
+}
+
+/// The answer to `events/subscribe`.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct SubscribeResult {
+    pub id: str = ""
+    /// RFC 3339; `.None` for a subscription without expiry.
+    pub refresh_before: Option<str> = .None
+    pub cursor: Option<str> = .None
+    pub truncated: bool = false
+}
+
+/// Whether the server's capabilities declare the events extension. A client must not send
+/// `events/*` requests otherwise.
+pub fn offered(capabilities: bloody_mcp.ServerCapabilities) -> bool {
+    member_raw(capabilities.extensions, EXTENSION).is_some()
+}
+
+/// Whether the server announces `notifications/events/list_changed`.
+pub fn announces_changes(capabilities: bloody_mcp.ServerCapabilities) -> bool {
+    let .Some(settings) = member_raw(capabilities.extensions, EXTENSION) else { return false }
+    member_raw(settings, "listChanged") == .Some("true")
+}
+
+/// Every event type the server lists, following the cursor.
+pub fn list(mut c: bloody_mcp.http.Client) -> Vec<Descriptor> needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, bloody_mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
+    let out: Vec<Descriptor> = []
+    let cursor: Option<str> = .None
+    for _ in 0..100 {
+        let params: str = if cursor is .Some(at) { "{\"cursor\":${std.json.encode(at)}}" } else { "{}" }
+        let page: ListResult = c.request<ListResult>("events/list", params)?
+        for e in page.events { out.push(e.clone()) }
+        if page.next_cursor is .None { break }
+        cursor = page.next_cursor
+    }
+    out
+}
+
+/// The `params` of an `events/*` request for `name` with `arguments` (a JSON object) and
+/// `cursor`, plus `extra` members (`"key":value,...`, or empty).
+priv fn event_params(name: str, arguments: str, cursor: Option<str>, extra: str) -> str {
+    let at: str = if cursor is .Some(c) { std.json.encode(c) } else { "null" }
+    let more: str = if extra.is_empty() { "" } else { ",$extra" }
+    "{\"name\":${std.json.encode(name)},\"arguments\":${if arguments.is_empty() { "{}" } else { arguments }},\"cursor\":$at$more}"
+}
+
+/// A poll subscription: the cursor to send next, kept across polls.
+@derive(Eq, Show)
+pub struct Poller {
+    pub name: str
+    /// A JSON object.
+    pub arguments: str = "{}"
+    pub cursor: Option<str> = .None
+    /// The shortest wait between polls, whatever the server asks for.
+    pub floor: std.time.Duration = std.time.seconds(1)
+    pub max_age: Option<std.time.Duration> = .None
+}
+
+/// What one [[Poller.poll]] found.
+@derive(Eq, Show)
+pub struct PollStep {
+    pub events: Vec<Occurrence> = []
+    /// Events may have been missed before these.
+    pub truncated: bool = false
+    /// How long to wait before polling again.
+    pub wait: std.time.Duration
+}
+
+/// Polls once and keeps the returned cursor, `null` included. The wait is zero when more events
+/// wait and the poll made progress, else `nextPollMs`, never below `floor`.
+pub fn Poller.poll(mut p: Poller, mut c: bloody_mcp.http.Client) -> PollStep needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, bloody_mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
+    let extra: str = if p.max_age is .Some(d) { "\"maxAgeMs\":${millis_of(d)}" } else { "" }
+    let r: PollResult = c.request<PollResult>("events/poll", event_params(p.name, p.arguments, p.cursor, extra))?
+    let progressed: bool = !r.events.is_empty() || (r.cursor.is_some() && r.cursor != p.cursor)
+    p.cursor = r.cursor.clone()
+    let asked: std.time.Duration = if r.next_poll_ms is .Some(ms) { wire_millis(ms) } else { p.floor }
+    let wait: std.time.Duration = if r.has_more && progressed { std.time.Duration { ns: 0 } } else if asked.ns < p.floor.ns { p.floor } else { asked }
+    PollStep { events: r.events.clone(), truncated: r.truncated, wait }
+}
+
+/// A push subscription: the cursor to reopen `events/stream` from, kept across streams.
+@derive(Eq, Show)
+pub struct Streamer {
+    pub name: str
+    /// A JSON object.
+    pub arguments: str = "{}"
+    pub cursor: Option<str> = .None
+    /// The heartbeat interval to suggest; `.None` leaves it to the server.
+    pub heartbeat: Option<std.time.Duration> = .None
+    pub max_age: Option<std.time.Duration> = .None
+}
+
+/// One message on an `events/stream`, as [[Streamer.stream]] passes it on.
+@derive(Eq, Show)
+pub enum StreamMessage {
+    /// The stream is open; `truncated` reports a gap before the cursor.
+    Active { truncated: bool },
+    Event { event: Occurrence },
+    /// Nothing to deliver; the cursor moved to the heartbeat's.
+    Heartbeat,
+    /// A recoverable failure; the subscription stays open.
+    Error { error: str },
+}
+
+/// How long a push stream may stay silent without any heartbeat grant or observed interval.
+pub const DEFAULT_HEARTBEAT: std.time.Duration = std.time.Duration { ns: 30_000_000_000 }
+
+/// Longer heartbeat grants than a day are ignored.
+priv const MAX_HEARTBEAT_MS: u64 = 86_400_000
+
+/// Opens `events/stream` from the cursor and passes its messages to `on_message` until the
+/// server ends the stream, `on_message` returns `false`, or the stream goes quiet for three
+/// heartbeat intervals: the server's grant, or, without one, the observed spacing of its
+/// heartbeats. Keeps the cursor from every frame, so calling it again resumes. A
+/// `notifications/events/terminated` fails with its error.
+pub fn Streamer.stream(mut p: Streamer, mut c: bloody_mcp.http.Client, on_message: StreamMessage -> bool) -> bloody_mcp.http.StreamEnd needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, bloody_mcp.ClientHandler, std.tasks.Tasks } fails { jsonrpc.Error, http.ClientError } {
+    let extra: str = ""
+    if p.heartbeat is .Some(d) { extra.push("\"heartbeatMs\":${millis_of(d)}") }
+    if p.max_age is .Some(d) { extra.push("${if extra.is_empty() { "" } else { "," }}\"maxAgeMs\":${millis_of(d)}") }
+    let params: str = event_params(p.name, p.arguments, p.cursor, extra)
+    let interval: u64 = millis_of(DEFAULT_HEARTBEAT)
+    let granted: bool = false
+    let last_beat: u64 = 0
+    let ended: Option<jsonrpc.RpcError> = .None
+    let end: bloody_mcp.http.StreamEnd = c.stream("events/stream", params, wire_millis(3 * interval)) { n =>
+        let body: str = n.params ?? "{}"
+        match n.method {
+            "notifications/events/active" => {
+                p.cursor = string_member(body, "cursor")
+                if member_raw(body, "heartbeatMs") is .Some(ms) && (try std.text.parse_u64(ms)).ok() is .Some(g) && g > 0 && g <= MAX_HEARTBEAT_MS {
+                    interval = g
+                    granted = true
+                }
+                if on_message(.Active { truncated: member_raw(body, "truncated") == .Some("true") }) { .Some(wire_millis(3 * interval)) } else { .None }
+            },
+            "notifications/events/event" => {
+                let event: Occurrence = (try std.json.decode<Occurrence>(body)).ok() ?? Occurrence {}
+                p.cursor = event.cursor.clone()
+                if on_message(.Event { event }) { .Some(wire_millis(3 * interval)) } else { .None }
+            },
+            "notifications/events/heartbeat" => {
+                p.cursor = string_member(body, "cursor")
+                let now: u64 = std.sys.Clock.now()
+                if !granted && last_beat != 0 { interval = (now - last_beat) / 1_000_000 + 1 }
+                last_beat = now
+                if on_message(.Heartbeat) { .Some(wire_millis(3 * interval)) } else { .None }
+            },
+            "notifications/events/error" => {
+                if on_message(.Error { error: member_raw(body, "error") ?? "{}" }) { .Some(wire_millis(3 * interval)) } else { .None }
+            },
+            "notifications/events/terminated" => {
+                ended = .Some(rpc_error_of(member_raw(body, "error") ?? "{}"))
+                .None
+            },
+            _ => .Some(wire_millis(3 * interval)),
+        }
+    }?
+    if ended is .Some(e) { fail jsonrpc.Error.from_rpc_error(e) }
+    end
+}
+
+/// A webhook subscription: its key (name, arguments and callback URL), its secret, and what
+/// the last `events/subscribe` granted.
+@derive(Eq, Show)
+pub struct WebhookSubscription {
+    pub name: str
+    /// A JSON object.
+    pub arguments: str = "{}"
+    pub url: str
+    /// A Standard Webhooks secret, `whsec_` and base64; see [[new_webhook_secret]].
+    pub secret: str
+    pub cursor: Option<str> = .None
+    /// The TTL to suggest; `.None` asks for no expiry.
+    pub ttl: Option<std.time.Duration> = .None
+    /// The subscription's ID, from the last subscribe.
+    pub id: str = ""
+    /// When the grant expires, wall-clock nanoseconds; `.None` for no expiry.
+    pub refresh_before_ns: Option<i64> = .None
+}
+
+/// Calls `events/subscribe`, first to create the subscription and then to refresh it before it
+/// expires, with the same key and the stored cursor. Returns how long to wait before
+/// refreshing: half the time left on the grant, or `.None` for no expiry.
+pub fn WebhookSubscription.subscribe(mut w: WebhookSubscription, mut c: bloody_mcp.http.Client) -> Option<std.time.Duration> needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, bloody_mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
+    let ttl: str = if w.ttl is .Some(d) { "${millis_of(d)}" } else { "null" }
+    let delivery: str = "\"delivery\":{\"mode\":\"webhook\",\"url\":${std.json.encode(w.url)},\"secret\":${std.json.encode(w.secret)}},\"ttlMs\":$ttl"
+    let r: SubscribeResult = c.request<SubscribeResult>("events/subscribe", event_params(w.name, w.arguments, w.cursor, delivery))?
+    w.id = r.id.clone()
+    w.cursor = r.cursor.clone()
+    let .Some(at) = r.refresh_before.clone() else {
+        w.refresh_before_ns = .None
+        return .None
+    }
+    let parsed: Option<std.time.Timestamp> = (try std.time.parse_rfc3339(at)).ok()
+    let expires: i64 = if parsed is .Some(t) { t.ns } else { std.time.wall_ns() }
+    w.refresh_before_ns = .Some(expires)
+    let left: i64 = expires - std.time.wall_ns()
+    .Some(std.time.Duration { ns: if left > 0 { left / 2 + 1 } else { 1_000_000 } })
+}
+
+/// Calls `events/unsubscribe` with the subscription's key.
+pub fn WebhookSubscription.unsubscribe(w: WebhookSubscription, mut c: bloody_mcp.http.Client) needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, bloody_mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
+    let params: str = "{\"name\":${std.json.encode(w.name)},\"arguments\":${if w.arguments.is_empty() { "{}" } else { w.arguments }},\"delivery\":{\"mode\":\"webhook\",\"url\":${std.json.encode(w.url)}}}"
+    let _ = c.request<std.json.Value>("events/unsubscribe", params)?
+}
+
+/// A webhook POST that passed [[WebhookReceiver.receive]].
+@derive(Eq, Show)
+pub struct WebhookDelivery {
+    /// `event`, or the control envelope's `type`: `gap`, `terminated` or `verification`.
+    pub kind: str
+    /// The `X-MCP-Subscription-Id` header.
+    pub subscription_id: str = ""
+    /// The body: an event occurrence or a control envelope.
+    pub body: str
+    /// The `webhook-id` was seen before; answer `2xx` and skip it.
+    pub duplicate: bool = false
+    /// For a verification: the JSON body to answer with.
+    pub answer: str = ""
+}
+
+/// Checks webhook POSTs for a callback URL against the secrets registered for it.
+@derive(Eq, Show)
+pub struct WebhookReceiver {
+    pub secrets: Vec<str>
+    /// How old a `webhook-timestamp` may be, in seconds.
+    pub tolerance_s: i64 = 300
+    /// Recent `webhook-id`s, for dropping retries already processed.
+    pub seen: Vec<str> = []
+}
+
+/// Verifies a POST's `webhook-signature` over `webhook-id`, `webhook-timestamp` and `body`
+/// before anything else, then its timestamp, and reads its kind. `headers` names are matched
+/// without case. Returns why it was refused, for a `401` answer.
+pub fn WebhookReceiver.receive(mut r: WebhookReceiver, headers: Vec<(str, str)>, body: str) -> Result<WebhookDelivery, str> needs { std.sys.Clock } {
+    let id: str = header_of(headers, "webhook-id") ?? return .Err("missing webhook-id")
+    let stamp: str = header_of(headers, "webhook-timestamp") ?? return .Err("missing webhook-timestamp")
+    let signature: str = header_of(headers, "webhook-signature") ?? return .Err("missing webhook-signature")
+    let .Some(ts) = (try std.text.parse_i64(stamp)).ok() else { return .Err("bad webhook-timestamp") }
+    if !verify_webhook_signature(r.secrets, id, ts, body, signature) { return .Err("bad signature") }
+    let now: i64 = std.time.wall_ns() / 1_000_000_000
+    if ts < now - r.tolerance_s || ts > now + r.tolerance_s { return .Err("webhook-timestamp out of range") }
+    let duplicate: bool = r.seen.contains(id)
+    if !duplicate {
+        r.seen.push(id.clone())
+        if r.seen.len() > 1_000 { r.seen = r.seen.slice(500, r.seen.len()) }
+    }
+    let kind: str = string_member(body, "type") ?? "event"
+    let answer: str = if kind == "verification" { "{\"challenge\":${std.json.encode(string_member(body, "challenge") ?? "")}}" } else { "" }
+    .Ok(WebhookDelivery { kind, subscription_id: header_of(headers, "x-mcp-subscription-id") ?? "", body: body.clone(), duplicate, answer })
+}
+
+priv fn header_of(headers: Vec<(str, str)>, name: str) -> Option<str> {
+    for h in headers {
+        if std.text.eq_ignore_ascii_case(h.0, name) { return .Some(h.1.clone()) }
+    }
+    .None
+}
+
+priv fn string_member(json: str, key: str) -> Option<str> {
+    (try std.json.Cursor.new(if json.is_empty() { "{}" } else { json }).opt_str(key)).ok() ?? .None
+}
+
+priv fn rpc_error_of(json: str) -> jsonrpc.RpcError {
+    let found: Option<Option<i64>> = (try std.json.Cursor.new(json).opt_i64("code")).ok()
+    let code: i64 = if found is .Some(.Some(n)) { n } else { -32603 }
+    error(code.to_i32(), string_member(json, "message") ?? "terminated", member_raw(json, "data") ?? "")
+}

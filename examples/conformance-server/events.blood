@@ -17,8 +17,8 @@ priv const PULSE_EVERY_MS: i64 = 5_000
 priv const PLACEHOLDER_ORIGIN: str = "https://conformance.invalid"
 
 /// How the fixture serves events.
-priv fn events_options() -> mcp.ext.events.Options {
-    mcp.ext.events.Options {
+priv fn events_options() -> bloody_mcp.ext.events.Options {
+    bloody_mcp.ext.events.Options {
         webhook_ttl: .Some(std.time.seconds(3600)),
         default_principal: .Some("mcp-conformance"),
         heartbeat: std.time.seconds(1),
@@ -28,8 +28,8 @@ priv fn events_options() -> mcp.ext.events.Options {
     }
 }
 
-priv fn counter_type() -> mcp.ext.events.EventType {
-    mcp.ext.events.EventType {
+priv fn counter_type() -> bloody_mcp.ext.events.EventType {
+    bloody_mcp.ext.events.EventType {
         name: COUNTER,
         description: "A counter that ticks every two seconds; replays from a cursor.",
         input_schema: r#"{"type":"object","properties":{"label":{"type":"string"}}}"#,
@@ -37,8 +37,8 @@ priv fn counter_type() -> mcp.ext.events.EventType {
     }
 }
 
-priv fn alerts_type() -> mcp.ext.events.EventType {
-    mcp.ext.events.EventType {
+priv fn alerts_type() -> bloody_mcp.ext.events.EventType {
+    bloody_mcp.ext.events.EventType {
         name: ALERTS,
         description: "Alerts emitted every three seconds, filtered by minimum severity; poll only.",
         input_schema: r#"{"type":"object","properties":{"minSeverity":{"type":"integer","minimum":0,"maximum":3}}}"#,
@@ -49,8 +49,8 @@ priv fn alerts_type() -> mcp.ext.events.EventType {
     }
 }
 
-priv fn pulse_type() -> mcp.ext.events.EventType {
-    mcp.ext.events.EventType {
+priv fn pulse_type() -> bloody_mcp.ext.events.EventType {
+    bloody_mcp.ext.events.EventType {
         name: PULSE,
         description: "A live pulse every five seconds with no replay; every cursor is null. Push and webhook only.",
         input_schema: r#"{"type":"object","properties":{}}"#,
@@ -59,8 +59,8 @@ priv fn pulse_type() -> mcp.ext.events.EventType {
     }
 }
 
-priv fn minted_type(name: str, revision: u64) -> mcp.ext.events.EventType {
-    mcp.ext.events.EventType {
+priv fn minted_type(name: str, revision: u64) -> bloody_mcp.ext.events.EventType {
+    bloody_mcp.ext.events.EventType {
         name: name.clone(),
         description: "Added by events_conformance_catalog (payload revision $revision).",
         input_schema: r#"{"type":"object","properties":{}}"#,
@@ -70,8 +70,8 @@ priv fn minted_type(name: str, revision: u64) -> mcp.ext.events.EventType {
 }
 
 /// Registers the fixture's event types.
-priv fn register_events() needs { mcp.ext.events.Store } {
-    for t in [counter_type(), alerts_type(), pulse_type()] { let _ = mcp.ext.events.Store.register(t) }
+priv fn register_events() needs { bloody_mcp.ext.events.Store } {
+    for t in [counter_type(), alerts_type(), pulse_type()] { let _ = bloody_mcp.ext.events.Store.register(t) }
 }
 
 /// The upstream conditions the controls ask for, each taken by the next read of the event
@@ -79,8 +79,8 @@ priv fn register_events() needs { mcp.ext.events.Store } {
 priv shareable service Upstream {
     fn fail_next(key: str)
     fn gap_next(key: str)
-    fn take_fail(sub: mcp.ext.events.Subscriber) -> bool
-    fn take_gap(sub: mcp.ext.events.Subscriber) -> bool
+    fn take_fail(sub: bloody_mcp.ext.events.Subscriber) -> bool
+    fn take_gap(sub: bloody_mcp.ext.events.Subscriber) -> bool
     /// Records that subscription `id` saw `beat`, returning what it saw before.
     fn see(id: str, beat: i64) -> Option<i64>
     fn forget(id: str)
@@ -105,11 +105,11 @@ priv layer UpstreamMemory: Upstream needs { std.sys.Clock } {
         state.with_mutex { s => s.gap.push(key.clone()) }
     }
 
-    fn take_fail(sub: mcp.ext.events.Subscriber) -> bool {
+    fn take_fail(sub: bloody_mcp.ext.events.Subscriber) -> bool {
         state.with_mutex { s => take(mut s.fail, sub) }
     }
 
-    fn take_gap(sub: mcp.ext.events.Subscriber) -> bool {
+    fn take_gap(sub: bloody_mcp.ext.events.Subscriber) -> bool {
         state.with_mutex { s => take(mut s.gap, sub) }
     }
 
@@ -141,7 +141,7 @@ priv layer UpstreamMemory: Upstream needs { std.sys.Clock } {
 }
 
 /// Takes the condition set for the subscription's event type or its ID.
-priv fn take(mut keys: Vec<str>, sub: mcp.ext.events.Subscriber) -> bool {
+priv fn take(mut keys: Vec<str>, sub: bloody_mcp.ext.events.Subscriber) -> bool {
     for i in 0..keys.len() {
         if keys[i] == sub.name || keys[i] == sub.id {
             return (try keys.remove(i)).is_ok()
@@ -152,48 +152,48 @@ priv fn take(mut keys: Vec<str>, sub: mcp.ext.events.Subscriber) -> bool {
 
 /// The counter's upstream: one tick every two seconds, the last thousand kept; the pulse's,
 /// one beat every five seconds with no history; and the alert filters.
-priv layer Source: mcp.ext.events.Source needs { Upstream, std.sys.Clock } {
-    fn check(sub: mcp.ext.events.Subscriber, cursor: Option<str>) -> mcp.ext.events.Batch fails { jsonrpc.RpcError } {
+priv layer Source: bloody_mcp.ext.events.Source needs { Upstream, std.sys.Clock } {
+    fn check(sub: bloody_mcp.ext.events.Subscriber, cursor: Option<str>) -> bloody_mcp.ext.events.Batch fails { jsonrpc.RpcError } {
         let started: i64 = Upstream.started_ns()
         let elapsed_ms: i64 = (std.time.wall_ns() - started) / 1_000_000
         if sub.name == PULSE {
             let beat: i64 = elapsed_ms / PULSE_EVERY_MS
             let seen: Option<i64> = Upstream.see(sub.id, beat)
-            let events: Vec<mcp.ext.events.Event> = if seen is .Some(b) && b != beat { [mcp.ext.events.Event { event_id: "beat-$beat", data: "{\"beat\":$beat}" }] } else { [] }
-            return mcp.ext.events.Batch { events, truncated: Upstream.take_gap(sub) }
+            let events: Vec<bloody_mcp.ext.events.Event> = if seen is .Some(b) && b != beat { [bloody_mcp.ext.events.Event { event_id: "beat-$beat", data: "{\"beat\":$beat}" }] } else { [] }
+            return bloody_mcp.ext.events.Batch { events, truncated: Upstream.take_gap(sub) }
         }
-        if sub.name != COUNTER { return mcp.ext.events.Batch {} }
+        if sub.name != COUNTER { return bloody_mcp.ext.events.Batch {} }
         let head: i64 = elapsed_ms / COUNTER_TICK_MS
-        let .Some(c) = cursor else { return mcp.ext.events.Batch { cursor: .Some("$head") } }
+        let .Some(c) = cursor else { return bloody_mcp.ext.events.Batch { cursor: .Some("$head") } }
         if Upstream.take_fail(sub) { fail jsonrpc.RpcError.internal_error("counter upstream unavailable (events_conformance_yield_error)") }
         let from: Option<i64> = if is_digits(c) { (try std.num.parse_i64(c)).ok() } else { .None }
         let oldest: i64 = if head >= 1 { if head - COUNTER_RETENTION + 1 > 1 { head - COUNTER_RETENTION + 1 } else { 1 } } else { head + 1 }
         let gap: bool = Upstream.take_gap(sub)
-        let .Some(f) = from else { return mcp.ext.events.Batch { cursor: .Some("$head"), truncated: true } }
-        if gap || f > head || f < oldest - 1 { return mcp.ext.events.Batch { cursor: .Some("$head"), truncated: true } }
+        let .Some(f) = from else { return bloody_mcp.ext.events.Batch { cursor: .Some("$head"), truncated: true } }
+        if gap || f > head || f < oldest - 1 { return bloody_mcp.ext.events.Batch { cursor: .Some("$head"), truncated: true } }
         let first: i64 = if f + 1 > oldest { f + 1 } else { oldest }
-        let events: Vec<mcp.ext.events.Event> = []
+        let events: Vec<bloody_mcp.ext.events.Event> = []
         let n: i64 = first
         while n <= head && events.len() < sub.max_events {
             let at: std.time.Timestamp = std.time.Timestamp { ns: started + n * COUNTER_TICK_MS * 1_000_000 }
-            events.push(mcp.ext.events.Event { event_id: "tick-$n", timestamp: std.time.format_rfc3339(at), data: "{\"n\":$n}" })
+            events.push(bloody_mcp.ext.events.Event { event_id: "tick-$n", timestamp: std.time.format_rfc3339(at), data: "{\"n\":$n}" })
             n += 1
         }
-        mcp.ext.events.Batch { events, cursor: .Some("${n - 1}"), has_more: n <= head }
+        bloody_mcp.ext.events.Batch { events, cursor: .Some("${n - 1}"), has_more: n <= head }
     }
 
-    fn matches(sub: mcp.ext.events.Subscriber, event: mcp.ext.events.Event) -> bool {
+    fn matches(sub: bloody_mcp.ext.events.Subscriber, event: bloody_mcp.ext.events.Event) -> bool {
         number_member(event.data, "severity") >= number_member(sub.arguments, "minSeverity")
     }
 
-    fn transform(sub: mcp.ext.events.Subscriber, event: mcp.ext.events.Event) -> mcp.ext.events.Event {
+    fn transform(sub: bloody_mcp.ext.events.Subscriber, event: bloody_mcp.ext.events.Event) -> bloody_mcp.ext.events.Event {
         if sub.name != ALERTS { return event.clone() }
         let min: i64 = number_member(sub.arguments, "minSeverity")
         let message: str = string_arg(event.data, "message") ?? ""
-        mcp.ext.events.Event { data: "{\"severity\":${number_member(event.data, "severity")},\"message\":${std.json.encode("[min $min] $message")}}", ..event.clone() }
+        bloody_mcp.ext.events.Event { data: "{\"severity\":${number_member(event.data, "severity")},\"message\":${std.json.encode("[min $min] $message")}}", ..event.clone() }
     }
 
-    fn on_unsubscribe(sub: mcp.ext.events.Subscriber) {
+    fn on_unsubscribe(sub: bloody_mcp.ext.events.Subscriber) {
         if sub.name == PULSE { Upstream.forget(sub.id) }
     }
 }
@@ -211,24 +211,24 @@ priv fn number_member(json: str, key: str) -> i64 {
 }
 
 /// Emits an alert every three seconds until the store closes.
-priv fn emit_alerts() needs { mcp.ext.events.Store, std.sys.Clock, std.sys.Random } {
+priv fn emit_alerts() needs { bloody_mcp.ext.events.Store, std.sys.Clock, std.sys.Random } {
     let count: u64 = 0
     let waited: i64 = 0
     loop {
-        if mcp.ext.events.Store.closed() { return }
+        if bloody_mcp.ext.events.Store.closed() { return }
         std.time.sleep(std.time.millis(100))
         waited += 100
         if waited < ALERT_EVERY_MS { continue }
         waited = 0
         count += 1
-        mcp.ext.events.emit(ALERTS, mcp.ext.events.Event { data: "{\"severity\":${count % 4},\"message\":\"alert $count\"}" })
+        bloody_mcp.ext.events.emit(ALERTS, bloody_mcp.ext.events.Event { data: "{\"severity\":${count % 4},\"message\":\"alert $count\"}" })
     }
 }
 
 /// Answers verification POSTs to the placeholder origin, as a server-configured allowlist
 /// would confirm it; sends everything else.
-priv layer Sender: mcp.ext.events.WebhookSender needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } {
-    fn send(url: str, headers: Vec<(str, str)>, body: str, trusted: bool) -> mcp.ext.events.WebhookReply {
+priv layer Sender: bloody_mcp.ext.events.WebhookSender needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } {
+    fn send(url: str, headers: Vec<(str, str)>, body: str, trusted: bool) -> bloody_mcp.ext.events.WebhookReply {
         if url.starts_with("$PLACEHOLDER_ORIGIN/") {
             let parsed: (Option<str>, Option<str>) = try {
                 let c: std.json.Cursor = std.json.Cursor.new(body)
@@ -237,38 +237,38 @@ priv layer Sender: mcp.ext.events.WebhookSender needs { http.Tls, std.sys.Net, s
                 std.json.Bad { .. } => (.None, .None),
             }
             if parsed.0 == .Some("verification") && parsed.1 is .Some(challenge) {
-                return mcp.ext.events.WebhookReply { status: 200, body: "{\"challenge\":${std.json.encode(challenge)}}" }
+                return bloody_mcp.ext.events.WebhookReply { status: 200, body: "{\"challenge\":${std.json.encode(challenge)}}" }
             }
         }
-        mcp.ext.events.post_webhook(url, headers, body, trusted)
+        bloody_mcp.ext.events.post_webhook(url, headers, body, trusted)
     }
 }
 
 /// The `events_conformance_*` control tools.
-priv fn event_controls() -> Vec<mcp.Tool> {
+priv fn event_controls() -> Vec<bloody_mcp.Tool> {
     let named: str = r#"{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}"#
     let by_id: str = r#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#
     let tenant: str = r#"{"type":"object","properties":{"principal":{"type":"string"},"name":{"type":"string"},"url":{"type":"string"}},"required":["principal","name","url"]}"#
     let none: str = r#"{"type":"object","properties":{}}"#
     [
-        mcp.Tool.new("events_conformance_allow_callback_origin", "Trusts one webhook callback origin for the rest of the process.", r#"{"type":"object","properties":{"origin":{"type":"string"}},"required":["origin"]}"#),
-        mcp.Tool.new("events_conformance_catalog", "Adds an event type (answers \"ok: <name>\"), or removes, retypes or extends one it added.", r#"{"type":"object","properties":{"op":{"type":"string","enum":["add","remove","retype","extend"]},"name":{"type":"string"}},"required":["op"]}"#),
-        mcp.Tool.new("events_conformance_generation", "Answers the current restart generation.", none),
-        mcp.Tool.new("events_conformance_quota", "Answers the subscription cap and an event type it applies to, as {\"name\", \"max\"}.", none),
-        mcp.Tool.new("events_conformance_restart", "Drops the extension's process state as a restart would, keeping the store; answers the new generation.", none),
-        mcp.Tool.new("events_conformance_subscribe_as", "Subscribes a webhook on another principal's behalf; answers the subscription id.", tenant),
-        mcp.Tool.new("events_conformance_subscription_exists", "Answers \"true\" while a principal's webhook subscription to a callback is registered, else \"false\".", tenant),
-        mcp.Tool.new("events_conformance_subscription_state", "Answers \"active\" or \"absent\" for a webhook subscription id.", by_id),
-        mcp.Tool.new("events_conformance_terminate", "Ends every live subscription to an event type with a forbidden error.", named),
-        mcp.Tool.new("events_conformance_webhook_gap", "Makes the next read of one counter webhook subscription report a gap, sent as a gap envelope.", by_id),
-        mcp.Tool.new("events_conformance_webhook_terminate", "Ends one webhook subscription with a forbidden error, sent as a terminated envelope.", by_id),
-        mcp.Tool.new("events_conformance_yield_error", "Makes the counter's next read fail with a transient upstream error.", named),
-        mcp.Tool.new("events_conformance_yield_gap", "Makes the next read of the counter (fresh cursor) or the pulse (cursor null) report a gap as truncated.", named),
+        bloody_mcp.Tool.new("events_conformance_allow_callback_origin", "Trusts one webhook callback origin for the rest of the process.", r#"{"type":"object","properties":{"origin":{"type":"string"}},"required":["origin"]}"#),
+        bloody_mcp.Tool.new("events_conformance_catalog", "Adds an event type (answers \"ok: <name>\"), or removes, retypes or extends one it added.", r#"{"type":"object","properties":{"op":{"type":"string","enum":["add","remove","retype","extend"]},"name":{"type":"string"}},"required":["op"]}"#),
+        bloody_mcp.Tool.new("events_conformance_generation", "Answers the current restart generation.", none),
+        bloody_mcp.Tool.new("events_conformance_quota", "Answers the subscription cap and an event type it applies to, as {\"name\", \"max\"}.", none),
+        bloody_mcp.Tool.new("events_conformance_restart", "Drops the extension's process state as a restart would, keeping the store; answers the new generation.", none),
+        bloody_mcp.Tool.new("events_conformance_subscribe_as", "Subscribes a webhook on another principal's behalf; answers the subscription id.", tenant),
+        bloody_mcp.Tool.new("events_conformance_subscription_exists", "Answers \"true\" while a principal's webhook subscription to a callback is registered, else \"false\".", tenant),
+        bloody_mcp.Tool.new("events_conformance_subscription_state", "Answers \"active\" or \"absent\" for a webhook subscription id.", by_id),
+        bloody_mcp.Tool.new("events_conformance_terminate", "Ends every live subscription to an event type with a forbidden error.", named),
+        bloody_mcp.Tool.new("events_conformance_webhook_gap", "Makes the next read of one counter webhook subscription report a gap, sent as a gap envelope.", by_id),
+        bloody_mcp.Tool.new("events_conformance_webhook_terminate", "Ends one webhook subscription with a forbidden error, sent as a terminated envelope.", by_id),
+        bloody_mcp.Tool.new("events_conformance_yield_error", "Makes the counter's next read fail with a transient upstream error.", named),
+        bloody_mcp.Tool.new("events_conformance_yield_gap", "Makes the next read of the counter (fresh cursor) or the pulse (cursor null) report a gap as truncated.", named),
     ]
 }
 
 priv fn forbidden(control: str) -> jsonrpc.RpcError {
-    mcp.ext.events.error(mcp.ext.events.ERR_FORBIDDEN, "Ended by $control")
+    bloody_mcp.ext.events.error(bloody_mcp.ext.events.ERR_FORBIDDEN, "Ended by $control")
 }
 
 /// Event types the catalog control added, with the payload revision of each.
@@ -278,77 +278,77 @@ priv struct Minted {
 }
 
 /// Runs control `name`; `.None` when it isn't one.
-priv fn event_control(name: str, arguments: str, mut ctx: mcp.Context, minted: std.sync.Mutex<Minted>) -> Option<mcp.CallToolResult> needs { mcp.ext.events.Store, mcp.ext.events.Source, Upstream, std.sys.Clock, std.sys.Random } {
+priv fn event_control(name: str, arguments: str, mut ctx: bloody_mcp.Context, minted: std.sync.Mutex<Minted>) -> Option<bloody_mcp.CallToolResult> needs { bloody_mcp.ext.events.Store, bloody_mcp.ext.events.Source, Upstream, std.sys.Clock, std.sys.Random } {
     match name {
         "events_conformance_allow_callback_origin" => {
             let origin: str = string_arg(arguments, "origin") ?? ""
             if origin.is_empty() || origin.ends_with("/") || !(origin.starts_with("http://") || origin.starts_with("https://")) {
-                return .Some(mcp.CallToolResult.error("origin must be an exact origin such as http://127.0.0.1:9000"))
+                return .Some(bloody_mcp.CallToolResult.error("origin must be an exact origin such as http://127.0.0.1:9000"))
             }
-            mcp.ext.events.Store.trust(origin)
-            .Some(mcp.CallToolResult.text("ok"))
+            bloody_mcp.ext.events.Store.trust(origin)
+            .Some(bloody_mcp.CallToolResult.text("ok"))
         },
         "events_conformance_catalog" => .Some(catalog(string_arg(arguments, "op") ?? "", string_arg(arguments, "name") ?? "", mut ctx, minted)),
-        "events_conformance_generation" => .Some(mcp.CallToolResult.text("${mcp.ext.events.Store.generation()}")),
-        "events_conformance_quota" => .Some(mcp.CallToolResult.text("{\"name\":\"$COUNTER\",\"max\":$MAX_SUBSCRIPTIONS}")),
-        "events_conformance_restart" => .Some(mcp.CallToolResult.text("${mcp.ext.events.Store.restart()}")),
+        "events_conformance_generation" => .Some(bloody_mcp.CallToolResult.text("${bloody_mcp.ext.events.Store.generation()}")),
+        "events_conformance_quota" => .Some(bloody_mcp.CallToolResult.text("{\"name\":\"$COUNTER\",\"max\":$MAX_SUBSCRIPTIONS}")),
+        "events_conformance_restart" => .Some(bloody_mcp.CallToolResult.text("${bloody_mcp.ext.events.Store.restart()}")),
         "events_conformance_subscribe_as" => {
             let url: str = string_arg(arguments, "url") ?? ""
-            let params: str = "{\"name\":${std.json.encode(string_arg(arguments, "name") ?? "")},\"arguments\":{},\"delivery\":{\"mode\":\"webhook\",\"url\":${std.json.encode(url)},\"secret\":${std.json.encode(mcp.ext.events.new_webhook_secret())}}}"
-            let answered: Result<Option<str>, jsonrpc.RpcError> = try mcp.ext.events.request_as("events/subscribe", params, mut ctx, string_arg(arguments, "principal") ?? "")
+            let params: str = "{\"name\":${std.json.encode(string_arg(arguments, "name") ?? "")},\"arguments\":{},\"delivery\":{\"mode\":\"webhook\",\"url\":${std.json.encode(url)},\"secret\":${std.json.encode(bloody_mcp.ext.events.new_webhook_secret())}}}"
+            let answered: Result<Option<str>, jsonrpc.RpcError> = try bloody_mcp.ext.events.request_as("events/subscribe", params, mut ctx, string_arg(arguments, "principal") ?? "")
             match answered {
                 .Ok(.Some(result)) => {
                     let id: str = string_arg(result, "id") ?? ""
-                    .Some(mcp.CallToolResult.text(id))
+                    .Some(bloody_mcp.CallToolResult.text(id))
                 },
-                .Ok(.None) => .Some(mcp.CallToolResult.error("no answer")),
-                .Err(e) => .Some(mcp.CallToolResult.error("${e.code} ${e.message}")),
+                .Ok(.None) => .Some(bloody_mcp.CallToolResult.error("no answer")),
+                .Err(e) => .Some(bloody_mcp.CallToolResult.error("${e.code} ${e.message}")),
             }
         },
         "events_conformance_subscription_exists" => {
-            let found: bool = mcp.ext.events.Store.hooks_of(string_arg(arguments, "principal") ?? "", string_arg(arguments, "name") ?? "", string_arg(arguments, "url") ?? "")
-            .Some(mcp.CallToolResult.text(if found { "true" } else { "false" }))
+            let found: bool = bloody_mcp.ext.events.Store.hooks_of(string_arg(arguments, "principal") ?? "", string_arg(arguments, "name") ?? "", string_arg(arguments, "url") ?? "")
+            .Some(bloody_mcp.CallToolResult.text(if found { "true" } else { "false" }))
         },
         "events_conformance_subscription_state" => {
-            let live: bool = mcp.ext.events.Store.hook(string_arg(arguments, "id") ?? "").is_some()
-            .Some(mcp.CallToolResult.text(if live { "active" } else { "absent" }))
+            let live: bool = bloody_mcp.ext.events.Store.hook(string_arg(arguments, "id") ?? "").is_some()
+            .Some(bloody_mcp.CallToolResult.text(if live { "active" } else { "absent" }))
         },
         "events_conformance_terminate" => {
             let event: str = string_arg(arguments, "name") ?? ""
-            if mcp.ext.events.Store.find(event).is_none() { return .Some(mcp.CallToolResult.error("no event type $event")) }
-            mcp.ext.events.terminate(event, forbidden("events_conformance_terminate"))
-            .Some(mcp.CallToolResult.text("ok"))
+            if bloody_mcp.ext.events.Store.find(event).is_none() { return .Some(bloody_mcp.CallToolResult.error("no event type $event")) }
+            bloody_mcp.ext.events.terminate(event, forbidden("events_conformance_terminate"))
+            .Some(bloody_mcp.CallToolResult.text("ok"))
         },
         "events_conformance_webhook_gap" => {
             let id: str = string_arg(arguments, "id") ?? ""
-            let .Some(hook) = mcp.ext.events.Store.hook(id) else { return .Some(mcp.CallToolResult.error("no $COUNTER webhook subscription $id")) }
-            if hook.sub.name != COUNTER { return .Some(mcp.CallToolResult.error("no $COUNTER webhook subscription $id")) }
+            let .Some(hook) = bloody_mcp.ext.events.Store.hook(id) else { return .Some(bloody_mcp.CallToolResult.error("no $COUNTER webhook subscription $id")) }
+            if hook.sub.name != COUNTER { return .Some(bloody_mcp.CallToolResult.error("no $COUNTER webhook subscription $id")) }
             Upstream.gap_next(id)
-            .Some(mcp.CallToolResult.text("ok"))
+            .Some(bloody_mcp.CallToolResult.text("ok"))
         },
         "events_conformance_webhook_terminate" => {
             let id: str = string_arg(arguments, "id") ?? ""
-            let .Some(hook) = mcp.ext.events.Store.hook(id) else { return .Some(mcp.CallToolResult.error("no webhook subscription $id")) }
-            mcp.ext.events.terminate(hook.sub.name, forbidden("events_conformance_webhook_terminate"), .Some(id))
-            .Some(mcp.CallToolResult.text("ok"))
+            let .Some(hook) = bloody_mcp.ext.events.Store.hook(id) else { return .Some(bloody_mcp.CallToolResult.error("no webhook subscription $id")) }
+            bloody_mcp.ext.events.terminate(hook.sub.name, forbidden("events_conformance_webhook_terminate"), .Some(id))
+            .Some(bloody_mcp.CallToolResult.text("ok"))
         },
         "events_conformance_yield_error" => {
             let event: str = string_arg(arguments, "name") ?? ""
-            if event != COUNTER { return .Some(mcp.CallToolResult.error("only $COUNTER has an upstream that can fail")) }
+            if event != COUNTER { return .Some(bloody_mcp.CallToolResult.error("only $COUNTER has an upstream that can fail")) }
             Upstream.fail_next(event)
-            .Some(mcp.CallToolResult.text("ok"))
+            .Some(bloody_mcp.CallToolResult.text("ok"))
         },
         "events_conformance_yield_gap" => {
             let event: str = string_arg(arguments, "name") ?? ""
-            if event != COUNTER && event != PULSE { return .Some(mcp.CallToolResult.error("only $COUNTER and $PULSE read an upstream")) }
+            if event != COUNTER && event != PULSE { return .Some(bloody_mcp.CallToolResult.error("only $COUNTER and $PULSE read an upstream")) }
             Upstream.gap_next(event)
-            .Some(mcp.CallToolResult.text("ok"))
+            .Some(bloody_mcp.CallToolResult.text("ok"))
         },
         _ => .None,
     }
 }
 
-priv fn catalog(op: str, name: str, mut ctx: mcp.Context, minted: std.sync.Mutex<Minted>) -> mcp.CallToolResult needs { mcp.ext.events.Store, mcp.ext.events.Source } {
+priv fn catalog(op: str, name: str, mut ctx: bloody_mcp.Context, minted: std.sync.Mutex<Minted>) -> bloody_mcp.CallToolResult needs { bloody_mcp.ext.events.Store, bloody_mcp.ext.events.Source } {
     if op == "add" {
         let added: str = minted.with { m =>
             m.count += 1
@@ -356,8 +356,8 @@ priv fn catalog(op: str, name: str, mut ctx: mcp.Context, minted: std.sync.Mutex
             m.revisions.push((n.clone(), 1))
             n
         }
-        mcp.ext.events.register(minted_type(added, 1), mut ctx)
-        return mcp.CallToolResult.text("ok: $added")
+        bloody_mcp.ext.events.register(minted_type(added, 1), mut ctx)
+        return bloody_mcp.CallToolResult.text("ok: $added")
     }
     let revision: u64 = minted.with { m =>
         for r in m.revisions {
@@ -365,11 +365,11 @@ priv fn catalog(op: str, name: str, mut ctx: mcp.Context, minted: std.sync.Mutex
         }
         0
     }
-    if revision == 0 { return mcp.CallToolResult.error("$op needs the name of a type this control added") }
+    if revision == 0 { return bloody_mcp.CallToolResult.error("$op needs the name of a type this control added") }
     match op {
         "remove" => {
             minted.with { m => m.revisions.retain { r => r.0 != name } }
-            mcp.ext.events.remove(name, mut ctx)
+            bloody_mcp.ext.events.remove(name, mut ctx)
         },
         "retype" => {
             minted.with { m =>
@@ -377,13 +377,13 @@ priv fn catalog(op: str, name: str, mut ctx: mcp.Context, minted: std.sync.Mutex
                     if r.0 == name { r.1 = revision + 1 }
                 }
             }
-            mcp.ext.events.register(minted_type(name, revision + 1), mut ctx)
+            bloody_mcp.ext.events.register(minted_type(name, revision + 1), mut ctx)
         },
         "extend" => {
-            let t: mcp.ext.events.EventType = minted_type(name, revision)
-            mcp.ext.events.update(mcp.ext.events.EventType { input_schema: r#"{"type":"object","properties":{"note":{"type":"string"}}}"#, ..t }, mut ctx)
+            let t: bloody_mcp.ext.events.EventType = minted_type(name, revision)
+            bloody_mcp.ext.events.update(bloody_mcp.ext.events.EventType { input_schema: r#"{"type":"object","properties":{"note":{"type":"string"}}}"#, ..t }, mut ctx)
         },
-        _ => return mcp.CallToolResult.error("unknown op $op"),
+        _ => return bloody_mcp.CallToolResult.error("unknown op $op"),
     }
-    mcp.CallToolResult.text("ok")
+    bloody_mcp.CallToolResult.text("ok")
 }

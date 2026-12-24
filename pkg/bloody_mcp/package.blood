@@ -1,0 +1,6 @@
+/// `bloody_mcp`: the Model Context Protocol (2026-07-28) for servers and clients: the types, request
+/// handling and client that every transport shares.
+Package {
+    name: "bloody_mcp"
+    deps: [Dep { name: "jsonrpc", source: .Blood }]
+}

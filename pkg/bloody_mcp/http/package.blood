@@ -1,0 +1,10 @@
+/// `bloody_mcp.http`: the MCP Streamable HTTP transport (2026-07-28) over Blood's `http` package.
+Package {
+    name: "bloody_mcp.http"
+    deps: [
+        Dep { name: "bloody_mcp", caps: [.Clock, .Random, .Scheduler] }
+        Dep { name: "jsonrpc", source: .Blood }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+    ]
+}

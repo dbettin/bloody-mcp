@@ -1,0 +1,573 @@
+/// The MCP Streamable HTTP transport (2026-07-28), server side: one endpoint that takes each
+/// JSON-RPC message as its own `POST`.
+///
+/// A request is answered with a single JSON object, or with an SSE stream when the tool reported
+/// progress and the client accepts `text/event-stream`: the progress events, then the result.
+/// `subscriptions/listen` opens an SSE stream that stays open until the client closes it, and
+/// hears about every change a tool reports through its [[bloody_mcp.Context]].
+///
+/// The protocol is stateless, so there are no sessions and no `Mcp-Session-Id`. The endpoint
+/// checks what the spec requires of a server that reads the body: the `Origin` header, and the
+/// `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` headers against the body.
+/// It also checks the `Mcp-Param-*` headers of tools that declare `x-mcp-header` arguments, and,
+/// with [[Options.auth]], the bearer token.
+namespace bloody_mcp.http
+
+/// Where the endpoint lives and which browser origins may call it.
+pub struct Options {
+    /// The path of the MCP endpoint.
+    pub path: str = "/mcp"
+    /// The IPv4 address to listen on. `0.0.0.0` listens on every interface; list the names
+    /// clients reach the server by in `allowed_hosts`, or the Host check refuses them.
+    pub address: str = "127.0.0.1"
+    /// Origins (such as `https://app.example.com`) allowed besides loopback ones. A request
+    /// with an `Origin` header naming any other origin is refused with `403`, which blocks DNS
+    /// rebinding attacks on a local server.
+    pub allowed_origins: Vec<str> = []
+    /// Host names (such as `mcp.example.com`) allowed in the `Host` header besides loopback
+    /// ones. A request naming any other host is refused with `403`, which blocks DNS rebinding
+    /// from pages that send no `Origin`. List the public name of a server behind a proxy here.
+    pub allowed_hosts: Vec<str> = []
+    /// Requires a bearer token on every request, checked by [[Tokens]], and serves the
+    /// protected resource metadata.
+    pub auth: Option<Auth> = .None
+    /// How many requests each server thread runs at once on worker tasks, up to
+    /// [[HTTP_WORKERS]]. `0` runs every handler on the server thread: faster, but a slow handler
+    /// holds up the other requests, progress arrives only with the answer, and hanging up
+    /// doesn't cancel.
+    pub workers: u64 = HTTP_WORKERS
+}
+
+/// The `http.Exchange` that serves [[bloody_mcp.Handler]] at `options.path`. Provide [[Lane]] and
+/// [[Runner.Pool]] with it, and fork [[run_requests]], so handlers run on workers; listen streams go
+/// through `http.SseHub`.
+pub layer Endpoint(options: Options): http.Exchange needs { bloody_mcp.Handler, http.SseHub, Tokens, Listeners, Hooks, Runner, std.sys.Clock } {
+    let unsent: std.sync.Mutex<Vec<Unsent>> = std.sync.Mutex.new([])
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        if options.workers == 0 { b.add(http.Method.Post, options.path, 0)? } else { b.add_with_plan(http.Method.Post, options.path, 0, http.BodyPlan.Worker {})? }
+        if options.auth is .Some(a) { b.add(http.Method.Get, metadata_path(a), 1)? }
+    }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if http.unmatched_response(req) is .Some(res) { return http.Outcome.Reply(res) }
+        if req.route_id() == 1 && options.auth is .Some(a) {
+            let doc: Reply = Reply { status: 200, body: resource_metadata(a), headers: [("Access-Control-Allow-Origin", "*")] }
+            return http.Outcome.Reply(doc.response())
+        }
+        // Without a worker lane the request runs here, on the server thread.
+        let incoming: Incoming = match screen(req, options) {
+            .Ok(i) => i,
+            .Err(reply) => return http.Outcome.Reply(reply.response()),
+        }
+        let ctx: bloody_mcp.Context = bloody_mcp.Context.new()
+        let next: Next = prepare(req.body_bytes(), incoming, options, mut ctx) ?? Next.Done(run_request(req.body_bytes(), mut ctx), incoming.headers.clone())
+        if next is .Listen(sub) {
+            let _ = http.SseHub.push_to(meta.conn_id, http.SseFrame.data(sub.acknowledgement()))
+            Listeners.add(meta.conn_id, sub)
+        }
+        ctx.close()
+        outcome_of(meta.conn_id, next, options)
+    }
+
+    fn on_send(meta: http.RequestMeta, mut _head: http.ResponseHead) {
+        let .Some(sub) = Runner.listening(meta.conn_id) else { return }
+        let _ = http.SseHub.push_to(meta.conn_id, http.SseFrame.data(sub.acknowledgement()))
+        Listeners.add(meta.conn_id, sub)
+    }
+
+    fn pull(meta: http.RequestMeta, flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep {
+        let waiting: Option<http.PullStep> = unsent.with { all => send_rest(mut all, meta.conn_id, mut out) }
+        if waiting is .Some(step) { return step }
+        let ready: std.bytes.Bytes = std.bytes.Bytes.new()
+        let done: bool = events_of(flight.raw(), mut ready)
+        if ready.len() <= PULL_BYTES {
+            out.push_bytes(ready.view_of())
+            return if done { http.PullStep.Done } else { http.PullStep.Wait }
+        }
+        unsent.with { all =>
+            all.push(Unsent { conn: meta.conn_id, bytes: ready.view_of().to_vec(), done })
+            send_rest(mut all, meta.conn_id, mut out) ?? http.PullStep.Wait
+        }
+    }
+
+    fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) {
+        Listeners.remove(meta.conn_id)
+        unsent.with { all => all.retain { u => u.conn.raw() != meta.conn_id.raw() } }
+        for id in Runner.disconnect(meta.conn_id) { Hooks.close(id) }
+    }
+}
+
+/// The most bytes one pull hands the `http` package, which closes a stream whose chunk is over
+/// 256 KiB.
+priv const PULL_BYTES: u64 = 64 << 10
+
+/// SSE bytes a stream has ready but hasn't sent, because they didn't fit in one pull.
+priv struct Unsent {
+    conn: http.ConnId
+    bytes: Vec<u8>
+    at: u64 = 0
+    /// The stream ends after them.
+    done: bool
+}
+
+/// Sends the next piece of what `conn` has unsent; `.None` when it has nothing.
+priv fn send_rest(mut all: Vec<Unsent>, conn: http.ConnId, mut out: std.bytes.Bytes) -> Option<http.PullStep> {
+    let .Some(i) = all.find_index { u => u.conn.raw() == conn.raw() } else { return .None }
+    let from: u64 = all[i].at
+    let to: u64 = std.num.min(from + PULL_BYTES, all[i].bytes.len())
+    out.push_bytes(all[i].bytes[from..to])
+    if to < all[i].bytes.len() {
+        all[i].at = to
+        return .Some(http.PullStep.More)
+    }
+    let done: bool = all[i].done
+    all.retain { u => u.conn.raw() != conn.raw() }
+    .Some(if done { http.PullStep.Done } else { http.PullStep.Wait })
+}
+
+/// Writes the SSE events stream `flight` has ready to `out`. Returns whether it ended.
+priv fn events_of(flight: u64, mut out: std.bytes.Bytes) -> bool needs { Runner, Hooks, Listeners } {
+    if flight & LIVE_FLIGHT == 0 {
+        let pulled: Pulled = Hooks.pull(flight)
+        for m in pulled.messages { http.sse_event(mut out, "message", "", m) }
+        return pulled.done
+    }
+    let p: Polled = Runner.poll(flight)
+    for m in p.messages { http.sse_event(mut out, "message", "", m) }
+    let .Some(done) = p.finished else { return false }
+    // A response already streaming can't become an extension's stream.
+    settle(done)
+    for n in done.held { http.sse_event(mut out, "message", "", n) }
+    if !done.body.is_empty() { http.sse_event(mut out, "message", "", done.body) }
+    true
+}
+
+/// What the server thread reads from a `POST` for whoever checks and runs it.
+priv struct Incoming {
+    headers: Headers
+    authorization: Option<str> = .None
+    /// The `Mcp-*` headers sent more than once, in lower case.
+    repeated: Vec<str> = []
+}
+
+/// Reads a `POST`'s headers on the server thread, refusing only what needs no handler or token
+/// verifier: a foreign `Host` or `Origin`, or no token at all.
+priv fn screen(req: http.Request, options: Options) -> Result<Incoming, Reply> {
+    let headers: Headers = Headers {
+        host: req.header("Host"),
+        origin: req.header("Origin"),
+        protocol_version: req.header("MCP-Protocol-Version"),
+        method: req.header("Mcp-Method"),
+        name: req.header("Mcp-Name"),
+        accept: req.header("Accept"),
+    }
+    // A page on another origin gets 403 before it learns anything about authorization.
+    if forbidden(headers, options) { return .Err(Reply { status: 403 }) }
+    let authorization: Option<str> = req.header("Authorization")
+    if options.auth is .Some(a) && authorization.is_none() { return .Err(no_token(a)) }
+    let seen: Vec<str> = []
+    let repeated: Vec<str> = []
+    let span: std.bytes.Span = req.head().headers
+    let off: u64 = span.off.to_u64()
+    let block: str = std.text.from_utf8_lossy(req.rx.view_of()[off..off + span.len.to_u64()])
+    for line in block.split("\n") {
+        let .Some(colon) = (try line.find(":")).ok() else { continue }
+        let name: str = std.text.ascii_lower_str(line[0..colon].trim())
+        if !name.starts_with("mcp-") { continue }
+        if seen.contains(name) {
+            if !repeated.contains(name) { repeated.push(name) }
+            continue
+        }
+        if name.starts_with("mcp-param-") && req.header(name) is .Some(v) { headers.params.push((name.clone(), v)) }
+        seen.push(name)
+    }
+    .Ok(Incoming { headers, authorization, repeated })
+}
+
+/// Checks a request before its handler runs: its token, and its headers against its body. Also
+/// opens listen streams. `.None` when the handler should run.
+priv fn prepare(body: [u8], incoming: Incoming, options: Options, mut ctx: bloody_mcp.Context) -> Option<Next> needs { bloody_mcp.Handler, Tokens, Hooks, std.sys.Clock } {
+    if options.auth is .Some(a) {
+        match authorize(incoming.authorization, a) {
+            .Ok(info) => ctx = ctx.with_auth(info),
+            .Err(reply) => return .Some(Next.Answer(reply)),
+        }
+    }
+    if header_refusal(body, incoming.headers, incoming.repeated, ctx.auth_info()) is .Some(reply) { return .Some(Next.Answer(reply)) }
+    let .Some(h) = bloody_mcp.peek_request(body) else { return .None }
+    let .Some(id) = h.id else { return .None }
+    if h.method == "subscriptions/listen" {
+        let opened: Result<bloody_mcp.Subscription, jsonrpc.RpcError> = try bloody_mcp.listen(body)
+        return match opened {
+            .Ok(sub) => .Some(Next.Listen(sub)),
+            .Err(e) => .Some(Next.Answer(error_reply(id, e))),
+        }
+    }
+    if h.method != "tools/call" && h.name is .Some(name) && Hooks.param_schema(h.method, name) is .Some(schema) {
+        let declared: Vec<ParamHeader> = match param_headers(schema) { .Ok(ps) => ps, .Err(_) => [] }
+        if params_mismatch(body, declared, incoming.headers, incoming.repeated) is .Some(message) {
+            return .Some(Next.Answer(error_reply(id, jsonrpc.RpcError.new(bloody_mcp.ERR_HEADER_MISMATCH, message))))
+        }
+    }
+    .None
+}
+
+/// The first of the headers `names` that was sent more than once, as an error message. Only one
+/// copy would be checked, and a proxy might act on another.
+priv fn sent_twice(names: Vec<str>, repeated: Vec<str>) -> Option<str> {
+    for n in names {
+        let lower: str = std.text.ascii_lower_str(n)
+        if repeated.contains(lower) { return .Some("Header mismatch: $lower header is sent more than once") }
+    }
+    .None
+}
+
+/// Serves [[bloody_mcp.Handler]] over Streamable HTTP on loopback `port` until the process stops.
+/// For bearer-token authorization, use [[serve_authorized]].
+pub fn serve(port: u16, options: Options = Options {}) needs { bloody_mcp.Handler, Hooks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
+    provide { Tokens.None } { serve_here(port, options)? }
+}
+
+/// Like [[serve]], checking bearer tokens with [[Tokens]] as `options.auth` says. Fails `Invalid`
+/// when it is unset.
+pub fn serve_authorized(port: u16, options: Options) needs { bloody_mcp.Handler, Hooks, Tokens, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
+    if options.auth.is_none() { fail std.sys.io(.Invalid, "serve_authorized without Options.auth") }
+    serve_here(port, options)?
+}
+
+priv fn serve_here(port: u16, options: Options) needs { bloody_mcp.Handler, Hooks, Tokens, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
+    let changes: std.sync.Channel<bloody_mcp.Change> = std.sync.Channel.unbounded()
+    defer { changes.release() }
+    let stop: std.tasks.CancelSource = std.tasks.CancelSource.new()
+    defer { stop.close() }
+    provide { Fanout.Memory } {
+        scope {
+            let watcher = fork { bloody_mcp.watch_changes(changes.sink(), stop.share()) }
+            let relay = fork { relay_changes(changes) }
+            defer {
+                stop.cancel()
+                watcher.join_ok()
+                relay.join_ok()
+            }
+            let listener: std.os.Fd = http.listen_on(ipv4(options.address)?, port)?
+            defer { std.sys.Net.close_quiet(move listener) }
+            serve_on(listener, options)?
+        }
+    }
+}
+
+/// Like [[serve]], on `threads` threads that each accept connections on `port`. The handler
+/// is called from all of them at once.
+pub fn serve_parallel(port: u16, threads: u64, options: Options = Options {}) needs { bloody_mcp.Handler, Hooks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError } {
+    provide { Tokens.None } { serve_threads(port, threads, options)? }
+}
+
+/// Like [[serve_parallel]], checking bearer tokens with [[Tokens]] as `options.auth` says. Fails
+/// `Invalid` when it is unset.
+pub fn serve_parallel_authorized(port: u16, threads: u64, options: Options) needs { bloody_mcp.Handler, Hooks, Tokens, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError } {
+    if options.auth.is_none() { fail std.sys.io(.Invalid, "serve_parallel_authorized without Options.auth") }
+    serve_threads(port, threads, options)?
+}
+
+priv fn serve_threads(port: u16, threads: u64, options: Options) needs { bloody_mcp.Handler, Hooks, Tokens, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError } {
+    let changes: std.sync.Channel<bloody_mcp.Change> = std.sync.Channel.unbounded()
+    defer { changes.release() }
+    let stop: std.tasks.CancelSource = std.tasks.CancelSource.new()
+    defer { stop.close() }
+    provide { Fanout.Memory } {
+        scope {
+            let watcher = fork { bloody_mcp.watch_changes(changes.sink(), stop.share()) }
+            let relay = fork { relay_changes(changes) }
+            defer {
+                stop.cancel()
+                watcher.join_ok()
+                relay.join_ok()
+            }
+            let shards: Vec<std.tasks.Task<(), std.sys.IoError>> = Vec.new_linear<std.tasks.Task<(), std.sys.IoError>>()
+            for _ in 0..(if threads == 0 { 1 } else { threads }) {
+                shards.push_linear(fork { serve_shard(port, options)? })
+            }
+            let failed: Option<std.sys.IoError> = .None
+            for t in move shards {
+                match std.tasks.Task.join(move t) {
+                    .Ok(_) => (),
+                    .Err(e) => if failed.is_none() { failed = .Some(e) },
+                }
+            }
+            if failed is .Some(e) { fail e.clone() }
+        }
+    }
+}
+
+/// Hands the changes [[bloody_mcp.Handler.watch]] announces to every server thread, which sends them
+/// to its listen streams on its next tick.
+priv fn relay_changes(changes: std.sync.Channel<bloody_mcp.Change>) needs { Fanout } {
+    loop {
+        let change: bloody_mcp.Change = try { changes.recv()? } catch { std.sync.ChannelClosed { .. } => return }
+        Fanout.publish(0, [change])
+    }
+}
+
+/// One thread of [[serve_parallel_authorized]]. Each thread numbers its own connections, so
+/// each runs its own tool calls.
+priv fn serve_shard(port: u16, options: Options) needs { bloody_mcp.Handler, Hooks, Tokens, Fanout, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError } {
+    let listener: std.os.Fd = http.listen_reuseport_on(ipv4(options.address)?, port)?
+    defer { std.sys.Net.close_quiet(move listener) }
+    try {
+        serve_on(listener, options)?
+    } catch {
+        std.sys.IoError { kind, path } => fail std.sys.io(kind, path),
+        _ => fail std.sys.io(std.sys.IoKind.Other { code: 0 }, "the MCP endpoint's routes conflict"),
+    }
+}
+
+/// Serves the endpoint on `listener` from the calling thread, with its request workers, until
+/// the process stops.
+priv fn serve_on(listener: std.os.Fd, options: Options) needs { bloody_mcp.Handler, Hooks, Tokens, Fanout, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
+    provide { Runner.Pool, http.SseHub.Memory(http.SseHubConfig {}), Listeners.Local, Relay, Lane(options), http.PipeLane.None, Endpoint(options) } {
+        scope {
+            let workers = fork { run_requests(options) }
+            defer {
+                Runner.close()
+                workers.join_ok()
+            }
+            let tick: u64 = std.num.min(Hooks.tick_ms() ?? RELAY_MS, RELAY_MS)
+            http.serve_exchange_on(listener, http.ServeOptions { tick_ms: .Some(tick) })?
+        }
+    }
+}
+
+/// The dotted IPv4 address `text` as `http.listen_on` takes it.
+priv fn ipv4(text: str) -> u32 fails { std.sys.IoError } {
+    let out: u32 = 0
+    let parts: u64 = 0
+    for p in text.split(".") {
+        let n: u64 = (try std.num.parse_u64(p)).ok() ?? fail std.sys.io(std.sys.IoKind.Invalid, "address $text")
+        if n > 255 || p.is_empty() || p.len() > 3 { fail std.sys.io(std.sys.IoKind.Invalid, "address $text") }
+        out = (out << 8) | n.to_u32()
+        parts += 1
+    }
+    if parts != 4 { fail std.sys.io(std.sys.IoKind.Invalid, "address $text") }
+    out
+}
+
+/// How often, in milliseconds, each thread of [[serve_parallel]] sends other threads' change
+/// notifications to its listen streams.
+priv const RELAY_MS: u64 = 20
+
+/// The request headers the endpoint reads.
+pub struct Headers {
+    pub host: Option<str> = .None
+    pub origin: Option<str> = .None
+    pub protocol_version: Option<str> = .None
+    pub method: Option<str> = .None
+    pub name: Option<str> = .None
+    pub accept: Option<str> = .None
+    /// `Mcp-Param-*` headers by name, for the tool's `x-mcp-header` arguments.
+    pub params: Vec<(str, str)> = []
+}
+
+/// The HTTP status, content type and body (empty for none) of the endpoint's answer.
+@derive(Eq, Show)
+pub struct Reply {
+    pub status: u16
+    pub body: str = ""
+    pub content_type: str = "application/json"
+    pub headers: Vec<(str, str)> = []
+}
+
+/// The reply as an `http.Response`.
+pub fn Reply.response(r: Reply) -> http.Response {
+    let res: http.Response = if r.body.is_empty() { http.Response.empty(r.status) } else { http.Response.text(r.status, r.body.clone()).with_header("Content-Type", r.content_type) }
+    for h in r.headers { res = res.with_header(h.0, h.1) }
+    res
+}
+
+/// Answers one `POST` to the MCP endpoint whose body is `body`. When the tool reported
+/// progress and the client accepts `text/event-stream`, the reply is an SSE stream of the
+/// progress, then the result.
+pub fn answer(body: [u8], headers: Headers, options: Options) -> Reply needs { bloody_mcp.Handler } {
+    if forbidden(headers, options) { return Reply { status: 403 } }
+    if header_refusal(body, headers, [], .None) is .Some(reply) { return reply }
+    let ctx: bloody_mcp.Context = bloody_mcp.Context.new()
+    let reply: Reply = reply_of(run_request(body, mut ctx), headers)
+    ctx.close()
+    reply
+}
+
+/// The reply to send for `done`: an SSE stream of its held progress and then its answer, when
+/// it has progress and the client accepts SSE.
+priv fn reply_of(done: Finished, headers: Headers) -> Reply {
+    if done.status == 0 { return Reply { status: 202 } }
+    if done.held.is_empty() || !accepts_sse(headers) { return Reply { status: done.status, body: done.body.clone() } }
+    let events: std.bytes.Bytes = std.bytes.Bytes.new()
+    for n in done.held { http.sse_event(mut events, "message", "", n) }
+    http.sse_event(mut events, "message", "", done.body)
+    Reply { status: 200, body: events.to_str() ?? "", content_type: "text/event-stream", headers: [("Cache-Control", "no-cache"), ("X-Accel-Buffering", "no")] }
+}
+
+/// Whether the request comes from a `Host` or `Origin` the endpoint doesn't serve.
+priv fn forbidden(headers: Headers, options: Options) -> bool {
+    headers.host is .Some(host) && !host_allowed(host, options) || headers.origin is .Some(origin) && !origin_allowed(origin, options)
+}
+
+/// The reply to a request whose mirrored headers don't match its body, are sent twice, or can't
+/// be checked because the handler's tool list fails.
+priv fn header_refusal(body: [u8], headers: Headers, repeated: Vec<str>, auth: Option<bloody_mcp.AuthInfo>) -> Option<Reply> needs { bloody_mcp.Handler } {
+    let .Some(head) = bloody_mcp.peek_request(body) else { return .None }
+    let .Some(id) = head.id else { return .None }
+    let message: Option<str> = sent_twice(["MCP-Protocol-Version", "Mcp-Method", "Mcp-Name"], repeated)
+    if message.is_none() { message = header_mismatch(head, headers) }
+    if message.is_none() && head.method == "tools/call" && head.name is .Some(tool) {
+        let ctx: bloody_mcp.Context = bloody_mcp.Context.lookup(body, auth)
+        let found: Result<Vec<ParamHeader>, jsonrpc.RpcError> = declared_params(tool, mut ctx)
+        ctx.close()
+        match found {
+            .Ok(declared) => message = params_mismatch(body, declared, headers, repeated),
+            .Err(e) => return .Some(Reply { status: 500, ..error_reply(id, e) }),
+        }
+    }
+    let .Some(m) = message else { return .None }
+    .Some(error_reply(id, jsonrpc.RpcError.new(bloody_mcp.ERR_HEADER_MISMATCH, m)))
+}
+
+priv fn error_reply(id: jsonrpc.Id, err: jsonrpc.RpcError) -> Reply {
+    let status: u16 = status_of(err.code)
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    jsonrpc.encode_error_into(id, err, mut out)
+    Reply { status, body: out.to_str() ?? "" }
+}
+
+/// Whether the client's `Accept` header takes `text/event-stream`.
+priv fn accepts_sse(headers: Headers) -> bool {
+    let .Some(accept) = headers.accept else { return false }
+    std.text.ascii_lower_str(accept).contains("text/event-stream")
+}
+
+/// The HTTP status for a request refused with `code` before it reached the handler: an unknown
+/// method is `404`, and any other refusal is `400`.
+priv fn status_of(code: i32) -> u16 {
+    if code == jsonrpc.ERR_METHOD_NOT_FOUND { 404 } else { 400 }
+}
+
+/// Why the mirrored headers don't match the request `head`, or `.None` when they do. A body
+/// without a protocol version is left to [[bloody_mcp.handle]], which refuses it with the supported
+/// version list.
+priv fn header_mismatch(head: bloody_mcp.RequestHead, headers: Headers) -> Option<str> {
+    let .Some(version) = head.version else { return .None }
+    let .Some(header) = headers.protocol_version else {
+        return .Some("Header mismatch: missing MCP-Protocol-Version header")
+    }
+    if header != version {
+        return .Some("Header mismatch: MCP-Protocol-Version header value '$header' does not match body value '$version'")
+    }
+    let .Some(method) = headers.method else {
+        return .Some("Header mismatch: missing Mcp-Method header")
+    }
+    if method != head.method {
+        return .Some("Header mismatch: Mcp-Method header value '$method' does not match body value '${head.method}'")
+    }
+    if head.name is .Some(name) {
+        let .Some(raw) = headers.name else {
+            return .Some("Header mismatch: missing Mcp-Name header")
+        }
+        let .Some(decoded) = decode_header_value(raw) else {
+            return .Some("Header mismatch: Mcp-Name header value is not valid")
+        }
+        if decoded != name {
+            return .Some("Header mismatch: Mcp-Name header value '$decoded' does not match body value '$name'")
+        }
+    }
+    .None
+}
+
+/// The `x-mcp-header` arguments of `tool`, from the handler's tool list, or why the list can't be
+/// read. Reads at most `MAX_TOOL_PAGES` pages, and stops early if a cursor repeats.
+priv fn declared_params(tool: str, mut ctx: bloody_mcp.Context) -> Result<Vec<ParamHeader>, jsonrpc.RpcError> needs { bloody_mcp.Handler } {
+    let cursor: Option<str> = .None
+    let seen: Vec<str> = []
+    for _ in 0..MAX_TOOL_PAGES {
+        let page: bloody_mcp.ListToolsResult = try { bloody_mcp.Handler.list_tools(cursor, mut ctx)? } catch { jsonrpc.RpcError { code, message, data } => return .Err(jsonrpc.RpcError { code, message, data }) }
+        for t in page.tools {
+            if t.name == tool { return .Ok(match param_headers(t.input_schema) { .Ok(ps) => ps, .Err(_) => [] }) }
+        }
+        let .Some(next) = page.next_cursor else { return .Ok([]) }
+        if seen.contains(next) { return .Ok([]) }
+        seen.push(next.clone())
+        cursor = .Some(next.clone())
+    }
+    .Ok([])
+}
+
+priv const MAX_TOOL_PAGES: u64 = 100
+
+/// Why the `Mcp-Param-*` headers don't carry the `declared` arguments of the request `body`.
+priv fn params_mismatch(body: [u8], declared: Vec<ParamHeader>, headers: Headers, repeated: Vec<str>) -> Option<str> {
+    if declared.is_empty() { return .None }
+    let names: Vec<str> = []
+    for p in declared { names.push(p.header.clone()) }
+    if sent_twice(names, repeated) is .Some(message) { return .Some(message) }
+    let arguments: str = try {
+        std.text.from_utf8_lossy(std.json.Cursor.new(body).field("params")?.field("arguments")?.raw()?)
+    } catch {
+        std.json.Bad { .. } => "{}",
+    }
+    for p in declared {
+        let sent: Option<str> = param_header(headers, p.header)
+        let value: Option<str> = param_value(arguments, p.path)
+        match (sent, value) {
+            (.None, .None) => (),
+            (.None, .Some(_)) => return .Some("Header mismatch: missing ${p.header} header"),
+            (.Some(_), .None) => return .Some("Header mismatch: ${p.header} header has no value in the body"),
+            (.Some(raw), .Some(v)) => {
+                let .Some(decoded) = decode_header_value(raw) else { return .Some("Header mismatch: ${p.header} header value is not valid") }
+                if !param_matches(decoded, v, p.kind) { return .Some("Header mismatch: ${p.header} header value does not match the body") }
+            },
+        }
+    }
+    .None
+}
+
+priv fn param_header(headers: Headers, name: str) -> Option<str> {
+    for h in headers.params {
+        if std.text.eq_ignore_ascii_case(h.0, name) { return .Some(h.1.clone()) }
+    }
+    .None
+}
+
+/// Whether `host`, a `Host` header, names a loopback host or one in `options.allowed_hosts`,
+/// with or without a port.
+priv fn host_allowed(host: str, options: Options) -> bool {
+    let name: str = std.text.ascii_lower_str(strip_port(host))
+    if name == "localhost" || name == "127.0.0.1" || name == "[::1]" { return true }
+    for allowed in options.allowed_hosts {
+        if std.text.eq_ignore_ascii_case(allowed, name) { return true }
+    }
+    false
+}
+
+/// `host` without its `:port`, keeping an IPv6 literal's brackets.
+priv fn strip_port(host: str) -> str {
+    let end: u64 = if host.starts_with("[") { (std.text.find_byte_from(host, 0, { b => b == ']' }) ?? (host.len() - 1)) + 1 } else { std.text.find_byte_from(host, 0, { b => b == ':' }) ?? host.len() }
+    host[..end].clone()
+}
+
+/// Whether a browser at `origin` may call the endpoint: a loopback origin, or one listed in
+/// `options.allowed_origins`.
+priv fn origin_allowed(origin: str, options: Options) -> bool {
+    for allowed in options.allowed_origins {
+        if allowed == origin { return true }
+    }
+    let rest: str = if origin.starts_with("http://") {
+        origin[7..]
+    } else if origin.starts_with("https://") {
+        origin[8..]
+    } else {
+        return false
+    }
+    for host in ["localhost", "127.0.0.1", "[::1]"] {
+        if rest == host || rest.starts_with("$host:") { return true }
+    }
+    false
+}

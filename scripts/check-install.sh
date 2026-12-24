@@ -23,7 +23,7 @@ lines = [l for f in files for l in open(f).read().replace("\\\n", " ").splitline
 for line in dict.fromkeys(l.strip() for l in lines):
     if not line.startswith("blood pkg add"):
         continue
-    line = re.sub(r"github:dbettin/blood-mcp-sdk(@\S+| --branch=\S+)", f"{shlex.quote(url)} --rev={rev}", line)
+    line = re.sub(r"github:dbettin/bloody-mcp(@\S+| --branch=\S+)", f"{shlex.quote(url)} --rev={rev}", line)
     print(line)
 EOF
 echo "Install commands:"
@@ -54,11 +54,11 @@ EOF
 done < add.sh
 
 # The README's server, with its stdio main and then the HTTP main in docs/http.md.
-for transport in "mcp.stdio.serve(" "mcp.http.serve("; do
+for transport in "bloody_mcp.stdio.serve(" "bloody_mcp.http.serve("; do
   python3 - "$transport" "$root/README.md" "$root/docs/http.md" > main.blood <<'EOF'
 import re, sys
 blocks = [b for f in sys.argv[2:] for b in re.findall(r"```rust\n(.*?)```", open(f).read(), re.S)]
-server = next(b for b in blocks if "pub fn main" in b and "mcp.stdio.serve(" in b)
+server = next(b for b in blocks if "pub fn main" in b and "bloody_mcp.stdio.serve(" in b)
 main = next(b for b in blocks if "pub fn main" in b and sys.argv[1] in b)
 server = re.sub(r"^namespace \w+\n", "", server)
 print("namespace app\n\n" + server[:server.index("pub fn main")] + main[main.index("pub fn main"):])

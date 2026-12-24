@@ -1,0 +1,524 @@
+/// The server side of MCP: implement [[Handler]] in a layer, then serve it with `bloody_mcp.stdio.serve`
+/// or `bloody_mcp.http.serve`, or answer single messages with [[handle]].
+///
+/// The protocol is stateless (2026-07-28), so a server answers each request on its own: there is
+/// no `initialize` handshake and no session. Each request names its protocol version in
+/// `params._meta`, and `handle` refuses any version but [[LATEST_PROTOCOL_VERSION]].
+namespace bloody_mcp
+
+/// What an MCP server does, one operation per protocol method. Write a layer for it and
+/// override the operations for the features your server offers; the rest keep their default
+/// bodies, which report nothing (for lists) or fail (for reads and calls). A layer can declare
+/// its own `needs`, such as `std.sys.Fs`, the way any Blood layer does.
+///
+/// A feature is only reachable when [[info]] lists it in `capabilities`.
+pub shareable service Handler {
+    /// The server's identity, capabilities and instructions.
+    fn info() -> ServerInfo
+
+    /// `tools/list`: the tools this server offers, from `cursor` on. The list may depend on who
+    /// asks, through `ctx`, but not on earlier requests. Over HTTP it is also called before a
+    /// `tools/call`, to check the call's `Mcp-Param-*` headers.
+    fn list_tools(_cursor: Option<str>, mut _ctx: Context) -> ListToolsResult fails { jsonrpc.RpcError } {
+        ListToolsResult {}
+    }
+
+    /// `tools/call`: runs one tool. A tool that fails returns [[CallToolResult.error]] so the
+    /// model sees why; fail with an `RpcError` only for an unknown tool. Arguments read with
+    /// [[CallToolParams.input]], or refused with [[invalid_arguments]], are answered as a tool
+    /// error too. Report progress, or changes to the server's tools, prompts and resources,
+    /// through `ctx`.
+    fn call_tool(params: CallToolParams, mut _ctx: Context) -> CallToolResult fails { jsonrpc.RpcError } {
+        fail unknown_tool(params.name)
+    }
+
+    /// `resources/list`: the resources this server offers, from `cursor` on.
+    fn list_resources(_cursor: Option<str>, mut _ctx: Context) -> ListResourcesResult fails { jsonrpc.RpcError } {
+        ListResourcesResult {}
+    }
+
+    /// `resources/templates/list`: the resource templates this server offers, from `cursor` on.
+    fn list_resource_templates(_cursor: Option<str>, mut _ctx: Context) -> ListResourceTemplatesResult fails { jsonrpc.RpcError } {
+        ListResourceTemplatesResult {}
+    }
+
+    /// `resources/read`: the contents of one resource.
+    fn read_resource(params: ReadResourceParams, mut _ctx: Context) -> ReadResourceResult fails { jsonrpc.RpcError } {
+        fail resource_not_found(params.uri)
+    }
+
+    /// `prompts/list`: the prompts this server offers, from `cursor` on.
+    fn list_prompts(_cursor: Option<str>, mut _ctx: Context) -> ListPromptsResult fails { jsonrpc.RpcError } {
+        ListPromptsResult {}
+    }
+
+    /// `prompts/get`: one prompt filled in with its arguments.
+    fn get_prompt(params: GetPromptParams, mut _ctx: Context) -> GetPromptResult fails { jsonrpc.RpcError } {
+        fail unknown_prompt(params.name)
+    }
+
+    /// `completion/complete`: suggestions for a prompt or resource-template argument. Reachable
+    /// when `capabilities.completions` is set.
+    fn complete(_params: CompleteParams, mut _ctx: Context) -> CompleteResult fails { jsonrpc.RpcError } {
+        CompleteResult {}
+    }
+
+    /// A method outside the core protocol, such as an extension's. Return the result as a JSON
+    /// object, or `.None` for Method not found. Reachable when `capabilities.extensions` is set.
+    fn extension_request(_method: str, _params: str, mut _ctx: Context) -> Option<str> fails { jsonrpc.RpcError } {
+        .None
+    }
+
+    /// Runs alongside the server for as long as it serves, to announce changes that don't come
+    /// from a request, such as a file the server watches. Tell listening clients with
+    /// [[Watch.announce]], wait with [[Watch.sleep]], and return once [[Watch.stopping]] is
+    /// true; the server waits for it before it returns.
+    fn watch(_w: Watch) {}
+}
+
+/// The error for a `tools/call` naming a tool the server doesn't have (Invalid params).
+pub fn unknown_tool(name: str) -> jsonrpc.RpcError {
+    jsonrpc.RpcError.invalid_params("Unknown tool: $name")
+}
+
+/// The error for a `resources/read` of a URI the server can't read (Invalid params, as
+/// 2026-07-28 requires).
+pub fn resource_not_found(uri: str) -> jsonrpc.RpcError {
+    jsonrpc.RpcError.with_data(jsonrpc.ERR_INVALID_PARAMS, "Resource not found: $uri", ResourceNotFound { uri: uri.clone() })
+}
+
+@derive(std.Json)
+priv struct ResourceNotFound {
+    uri: str
+}
+
+/// The error for a `prompts/get` naming a prompt the server doesn't have (Invalid params).
+pub fn unknown_prompt(name: str) -> jsonrpc.RpcError {
+    jsonrpc.RpcError.invalid_params("Unknown prompt: $name")
+}
+
+/// What [[handle]] did with one message.
+@derive(Copy, Eq, Show)
+pub enum Handled {
+    /// The message was a notification; nothing was written.
+    Notification
+    /// A result was written.
+    Result
+    /// The request was refused before reaching the handler: malformed, at another version, or
+    /// for a method the server doesn't offer. An error response with this code was written.
+    Rejected(i32)
+    /// The handler failed; an error response with this code was written.
+    Error(i32)
+}
+
+/// The routing fields of one request: what Streamable HTTP mirrors into headers.
+@derive(Eq, Show)
+pub struct RequestHead {
+    pub method: str
+    /// `params._meta["io.modelcontextprotocol/protocolVersion"]`, when present.
+    pub version: Option<str> = .None
+    /// `params.name` for `tools/call`, `prompts/get` and the `events/*` requests that name an
+    /// event type, `params.uri` for `resources/read`, `params.taskId` for `tasks/get`,
+    /// `tasks/update` and `tasks/cancel`.
+    pub name: Option<str> = .None
+    /// The request's `id`; `.None` for a notification.
+    pub id: Option<jsonrpc.Id> = .None
+}
+
+/// Reads the routing fields of one JSON-RPC message, or `.None` when it isn't a JSON object
+/// with a string `method`.
+pub fn peek_request(payload: [u8]) -> Option<RequestHead> {
+    let root: std.json.Cursor = std.json.Cursor.new(payload)
+    let method: str = try {
+        root.field("method")?.as_str()?
+    } catch {
+        std.json.Bad { .. } => return .None,
+    }
+    let id: Option<jsonrpc.Id> = try {
+        .Some(jsonrpc.parse_id_bytes(root.field("id")?.raw()?)?)
+    } catch {
+        std.json.Bad { .. } => .None,
+        jsonrpc.Error { .. } => .None,
+    }
+    let version: Option<str> = try {
+        .Some(root.field("params")?.field("_meta")?.field(META_PROTOCOL_VERSION)?.as_str()?)
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+    let key: str = if method == "resources/read" { "uri" } else if method.starts_with("tasks/") { "taskId" } else { "name" }
+    let named: bool = method == "tools/call" || method == "prompts/get" || method == "resources/read" || method == "tasks/get" || method == "tasks/update" || method == "tasks/cancel"
+        || method == "events/poll" || method == "events/stream" || method == "events/subscribe" || method == "events/unsubscribe"
+    let name: Option<str> = if named {
+        try {
+            .Some(root.field("params")?.field(key)?.as_str()?)
+        } catch {
+            std.json.Bad { .. } => .None,
+        }
+    } else {
+        .None
+    }
+    .Some(RequestHead { method, version, name, id })
+}
+
+/// Answers one JSON-RPC message, appending the response (without a trailing newline) to `out`.
+/// Batches are refused: MCP sends one message at a time. Use [[handle_with]] to send what a tool
+/// reports through its [[Context]].
+pub fn handle(payload: [u8], mut out: std.bytes.Bytes) -> Handled needs { Handler } {
+    let ctx: Context = Context.new()
+    let handled: Handled = handle_with(payload, mut out, mut ctx)
+    ctx.close()
+    handled
+}
+
+/// Like [[handle]], collecting in `ctx` the progress and changes the request reports, for the
+/// transport to send.
+pub fn handle_with(payload: [u8], mut out: std.bytes.Bytes, mut ctx: Context) -> Handled needs { Handler } {
+    let incoming: jsonrpc.Incoming = try {
+        jsonrpc.parse_incoming_bytes(payload)?
+    } catch {
+        jsonrpc.Error { .. } => return reject(jsonrpc.Id.Null, jsonrpc.RpcError.parse_error(), mut out),
+    }
+    let item: jsonrpc.IncomingItem = match move incoming {
+        jsonrpc.Incoming.Single { item } => item,
+        jsonrpc.Incoming.Batch { .. } => {
+            return reject(jsonrpc.Id.Null, jsonrpc.RpcError.invalid_request_msg("batches are not supported"), mut out)
+        },
+    }
+    match move item {
+        jsonrpc.IncomingItem.Notification { .. } => Handled.Notification,
+        jsonrpc.IncomingItem.Invalid { id, error } => reject(id, error, mut out),
+        jsonrpc.IncomingItem.Request { request } => {
+            let jsonrpc.Request { id, method, params } = move request
+            if id == jsonrpc.Id.Null { return reject(id, null_id(), mut out) }
+            let params_text: str = params ?? "{}"
+            ctx.start(params_text)
+            let id_text: std.bytes.Bytes = std.bytes.Bytes.new()
+            jsonrpc.encode_id_into(id, mut id_text)
+            ctx.request_id = id_text.to_str() ?? "null"
+            let checked: Result<(), jsonrpc.RpcError> = try check_request(method, params_text)
+            if checked is .Err(e) {
+                let code: i32 = e.code
+                let _ = write_error(id, e, mut out)
+                return Handled.Rejected(code)
+            }
+            let answered: Result<str, jsonrpc.RpcError> = try answer(method, params_text, mut ctx)
+            match answered {
+                .Ok(body) => {
+                    try {
+                        jsonrpc.encode_result_raw_into(id, body, mut out)?
+                        Handled.Result
+                    } catch {
+                        jsonrpc.Error { .. } => write_error(id, jsonrpc.RpcError.internal_error("handler wrote invalid JSON"), mut out),
+                    }
+                },
+                .Err(e) => if e.code == jsonrpc.ERR_METHOD_NOT_FOUND { reject(id, e, mut out) } else { write_error(id, e, mut out) },
+            }
+        },
+    }
+}
+
+priv fn null_id() -> jsonrpc.RpcError {
+    jsonrpc.RpcError.invalid_request_msg("the request id must not be null")
+}
+
+/// A context for looking something up on behalf of the request `payload`, such as the tool list
+/// a transport checks headers against: it has the request's capabilities and `auth`, and
+/// reports no progress or logs.
+pub fn Context.lookup(payload: [u8], auth: Option<AuthInfo>) -> Context {
+    let params: str = try {
+        std.text.from_utf8_lossy(std.json.Cursor.new(payload).field("params")?.raw()?)
+    } catch {
+        std.json.Bad { .. } => "{}",
+    }
+    let c: Context = Context.new()
+    c.start(params)
+    c.progress_token = ""
+    c.log_level = .None
+    c.auth = auth.clone()
+    c
+}
+
+/// Reads the progress token from the request `params`, dropping anything left from a previous
+/// request.
+priv fn Context.start(mut c: Context, params: str) {
+    c.sent = []
+    c.changed = []
+    let meta: Option<str> = raw_field(params, "_meta")
+    let m: str = meta ?? "{}"
+    // The spec allows a string or a number; anything else is ignored rather than echoed.
+    let token: str = raw_field(m, "progressToken") ?? ""
+    let kind: Option<std.json.Kind> = (try std.json.Cursor.new(token).kind()).ok()
+    c.progress_token = if kind == .Some(std.json.Kind.Str) || kind == .Some(std.json.Kind.Number) { token } else { "" }
+    c.client_capabilities = raw_field(m, META_CLIENT_CAPABILITIES) ?? "{}"
+    c.log_level = log_level_of(m)
+    c.inputs = raw_field(params, "inputResponses") ?? ""
+    c.state_in = try { std.json.Cursor.new(params).opt_str("requestState")? } catch { std.json.Bad { .. } => .None }
+    c.asked = []
+    c.state_out = .None
+    c.reply = .None
+    c.streamed = .None
+}
+
+/// The JSON text of member `key` of the object `json`, if it has one.
+priv fn raw_field(json: str, key: str) -> Option<str> {
+    try {
+        let .Some(v) = std.json.Cursor.new(json).opt_field(key)? else { return .None }
+        .Some(std.text.from_utf8_slice(v.raw()?)?)
+    } catch {
+        std.json.Bad { .. } => .None,
+        std.Malformed { .. } => .None,
+    }
+}
+
+priv fn log_level_of(meta: str) -> Option<LogLevel> {
+    let .Some(raw) = raw_field(meta, META_LOG_LEVEL) else { return .None }
+    (try std.json.decode<LogLevel>(raw)).ok()
+}
+
+priv fn reject(id: jsonrpc.Id, err: jsonrpc.RpcError, mut out: std.bytes.Bytes) -> Handled {
+    let code: i32 = err.code
+    let _ = write_error(id, err, mut out)
+    Handled.Rejected(code)
+}
+
+priv fn write_error(id: jsonrpc.Id, err: jsonrpc.RpcError, mut out: std.bytes.Bytes) -> Handled {
+    let code: i32 = err.code
+    jsonrpc.encode_error_into(id, err, mut out)
+    Handled.Error(code)
+}
+
+/// Refuses a request the server can't take: a protocol version it doesn't speak, a method its
+/// capabilities don't offer, or malformed input responses or arguments.
+priv fn check_request(method: str, params: str) needs { Handler } fails { jsonrpc.RpcError } {
+    check_version(method, params)?
+    let caps: ServerCapabilities = Handler.info().capabilities
+    let offered: bool = match method {
+        "server/discover" => true,
+        "tools/list" | "tools/call" => caps.tools.is_some(),
+        "resources/list" | "resources/templates/list" | "resources/read" => caps.resources.is_some(),
+        "prompts/list" | "prompts/get" => caps.prompts.is_some(),
+        "completion/complete" => !caps.completions.is_empty(),
+        _ => !caps.extensions.is_empty(),
+    }
+    if !offered { fail jsonrpc.RpcError.method_not_found_name(method) }
+    if method == "tools/call" || method == "prompts/get" || method == "resources/read" { check_input_responses(params)? }
+    if method == "prompts/get" { check_argument_count(params, ["arguments"])? }
+    if method == "completion/complete" { check_argument_count(params, ["context", "arguments"])? }
+}
+
+/// The most string arguments `prompts/get` and `completion/complete` accept. Their arguments
+/// decode into a `Map`, whose fixed hash a client could flood with colliding keys.
+pub const MAX_ARGUMENTS: u64 = 256
+
+priv fn check_argument_count(params: str, path: Vec<str>) fails { jsonrpc.RpcError } {
+    let count: u64 = try {
+        let at: str = params.clone()
+        for key in path {
+            let .Some(v) = std.json.Cursor.new(at).get_field(key)? else { return }
+            at = std.text.from_utf8_lossy(v.raw()?)
+        }
+        let c: std.json.Cursor = std.json.Cursor.new(at)
+        if c.kind()? != std.json.Kind.Object { return }
+        let n: u64 = 0
+        loop {
+            let .Some(_) = c.next_field()? else { break }
+            n += 1
+        }
+        n
+    } catch {
+        std.json.Bad { .. } => return,
+    }
+    if count > MAX_ARGUMENTS { fail jsonrpc.RpcError.invalid_params("Invalid params: more than $MAX_ARGUMENTS arguments") }
+}
+
+/// Refuses `inputResponses` that isn't an object whose members are objects.
+priv fn check_input_responses(params: str) fails { jsonrpc.RpcError } {
+    let bad: jsonrpc.RpcError = jsonrpc.RpcError.invalid_params("Invalid params: inputResponses must be an object of results")
+    let ok: bool = try {
+        let p: std.json.Cursor = std.json.Cursor.new(params)
+        let found: Option<std.json.Cursor> = p.get_field("inputResponses")?
+        if found is .Some(object) {
+            let f: std.json.Cursor = object
+            if f.kind()? != std.json.Kind.Object { false } else {
+                let all: bool = true
+                loop {
+                    let .Some(member) = f.next_field()? else { break }
+                    if member.value.kind()? != std.json.Kind.Object { all = false }
+                }
+                all
+            }
+        } else {
+            true
+        }
+    } catch {
+        std.json.Bad { .. } => false,
+    }
+    if !ok { fail bad }
+}
+
+/// The JSON text of the result of `method`, with `resultType` and the server's identity in
+/// `_meta`.
+priv fn answer(method: str, params: str, mut ctx: Context) -> str needs { Handler } fails { jsonrpc.RpcError } {
+    let info: ServerInfo = Handler.info()
+    let caps: ServerCapabilities = info.capabilities
+    if caps.logging.is_empty() { ctx.log_level = .None }
+    let body: str = match method {
+        "server/discover" => std.json.encode(DiscoverResult {
+            supported_versions: [LATEST_PROTOCOL_VERSION],
+            capabilities: caps.clone(),
+            instructions: info.instructions.clone(),
+        }),
+        "tools/list" => std.json.encode(Handler.list_tools(decode_params<ListParams>(params)?.cursor, mut ctx)?),
+        "tools/call" => std.json.encode(call_tool(decode_params<CallToolParams>(params)?, mut ctx)?),
+        "completion/complete" => std.json.encode(at_most_100(Handler.complete(decode_params<CompleteParams>(params)?, mut ctx)?)),
+        "resources/list" => std.json.encode(Handler.list_resources(decode_params<ListParams>(params)?.cursor, mut ctx)?),
+        "resources/templates/list" => std.json.encode(Handler.list_resource_templates(decode_params<ListParams>(params)?.cursor, mut ctx)?),
+        "resources/read" => std.json.encode(Handler.read_resource(decode_params<ReadResourceParams>(params)?, mut ctx)?),
+        "prompts/list" => std.json.encode(Handler.list_prompts(decode_params<ListParams>(params)?.cursor, mut ctx)?),
+        "prompts/get" => std.json.encode(Handler.get_prompt(decode_params<GetPromptParams>(params)?, mut ctx)?),
+        _ => {
+            let own: Option<str> = Handler.extension_request(method, params, mut ctx)?
+            if ctx.reply.is_none() && !ctx.needs_input() { ctx.reply = .Some(own ?? fail jsonrpc.RpcError.method_not_found_name(method)) }
+            ""
+        },
+    }
+    if ctx.needs_input() { return with_server_meta(ctx.input_required(), info.implementation) }
+    if ctx.reply is .Some(r) { return merge_result(r, info.implementation) ?? fail jsonrpc.RpcError.internal_error("handler wrote invalid JSON") }
+    if body.starts_with("{\"_meta\":") { return merge_result(body, info.implementation) ?? fail jsonrpc.RpcError.internal_error("handler wrote invalid JSON") }
+    with_result_fields(body, info.implementation)
+}
+
+/// The most completion values one result may carry.
+priv const MAX_COMPLETIONS: u64 = 100
+
+/// `r` cut to the number of values the schema allows, saying there are more.
+priv fn at_most_100(move r: CompleteResult) -> CompleteResult {
+    let n: u64 = r.completion.values.len()
+    if n <= MAX_COMPLETIONS { return r }
+    let values: Vec<str> = r.completion.values[0..MAX_COMPLETIONS].to_vec()
+    CompleteResult { completion: Completion { values, total: .Some(r.completion.total ?? n), has_more: .Some(true) }, ..r }
+}
+
+/// Calls the tool, answering [[invalid_arguments]] as a tool error.
+priv fn call_tool(params: CallToolParams, mut ctx: Context) -> CallToolResult needs { Handler } fails { jsonrpc.RpcError } {
+    try {
+        let r: CallToolResult = Handler.call_tool(params, mut ctx)?
+        // A tool that couldn't ask and failed answers with its error, not with a bare retry.
+        if r.is_error == .Some(true) && ctx.asked.is_empty() { ctx.state_out = .None }
+        r
+    } catch {
+        jsonrpc.RpcError { code, message, data } => {
+            let e: jsonrpc.RpcError = jsonrpc.RpcError { code, message, data }
+            if (try e.decode_data<InvalidArguments>()) is .Ok(.Some(_)) { return CallToolResult.error(e.message) }
+            fail e
+        },
+    }
+}
+
+/// Refuses a legacy `initialize` and any other version with Unsupported protocol version
+/// (`-32022`), and a request missing `_meta`, its version or its client capabilities with
+/// Invalid params (`-32602`).
+priv fn check_version(method: str, params: str) fails { jsonrpc.RpcError } {
+    let p: std.json.Cursor = std.json.Cursor.new(params)
+    let has_meta: bool = try {
+        p.opt_field("_meta")?.is_some()
+    } catch {
+        std.json.Bad { .. } => false,
+    }
+    if !has_meta {
+        let legacy: Option<str> = if method == "initialize" { try { p.opt_str("protocolVersion")? } catch { std.json.Bad { .. } => .None } } else { .None }
+        if legacy is .Some(_) {
+            fail unsupported_version("Unsupported protocol version: this server speaks only $LATEST_PROTOCOL_VERSION, which has no initialize handshake; send requests with the version in _meta", legacy)
+        }
+        fail jsonrpc.RpcError.invalid_params("Invalid params: the request has no _meta")
+    }
+    let version: Option<str> = try {
+        p.field("_meta")?.opt_str(META_PROTOCOL_VERSION)?
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+    let .Some(v) = version else { fail jsonrpc.RpcError.invalid_params("Invalid params: _meta has no $META_PROTOCOL_VERSION") }
+    let has_caps: bool = try {
+        p.field("_meta")?.opt_field(META_CLIENT_CAPABILITIES)? is .Some(c) && c.kind()? == std.json.Kind.Object
+    } catch {
+        std.json.Bad { .. } => false,
+    }
+    if v != LATEST_PROTOCOL_VERSION { fail unsupported_version("Unsupported protocol version", version) }
+    if !has_caps { fail jsonrpc.RpcError.invalid_params("Invalid params: _meta has no $META_CLIENT_CAPABILITIES") }
+    let meta: str = raw_field(params, "_meta") ?? "{}"
+    if raw_field(meta, META_LOG_LEVEL).is_some() && log_level_of(meta).is_none() {
+        fail jsonrpc.RpcError.invalid_params("Invalid params: unknown log level in _meta")
+    }
+}
+
+priv fn unsupported_version(move message: str, requested: Option<str>) -> jsonrpc.RpcError {
+    jsonrpc.RpcError.with_data(
+        ERR_UNSUPPORTED_PROTOCOL_VERSION,
+        message,
+        UnsupportedVersionData { supported: [LATEST_PROTOCOL_VERSION], requested: requested.clone() },
+    )
+}
+
+priv fn decode_params<P: std.Json>(params: str) -> P fails { jsonrpc.RpcError } {
+    try {
+        std.json.decode<P>(params)?
+    } catch {
+        std.json.Bad { field, expected, found, .. } => fail jsonrpc.RpcError.invalid_params("Invalid params: ${mismatch_text(field, expected, found, "the params")}"),
+    }
+}
+
+/// `body`, a JSON object starting with `resultType`, with `_meta` naming `server` after it.
+priv fn with_server_meta(body: str, server: Implementation) -> str {
+    let split: u64 = body.find(",") ?? body.len() - 1
+    let out: str = body[0..split].clone()
+    out.push(",\"_meta\":{\"$META_SERVER_INFO\":")
+    out.push(std.json.encode(server))
+    out.push("}")
+    out.push(body[split..])
+    out
+}
+
+/// `body`, a result a handler wrote or one that starts with its own `_meta`, with `resultType`
+/// (`"complete"` unless it has one) and `_meta` first, naming `server` next to its own `_meta`
+/// members. `.None` when `body` isn't a JSON object.
+priv fn merge_result(body: str, server: Implementation) -> Option<str> {
+    try {
+        let kind: str = "\"complete\""
+        let meta: str = ""
+        let rest: str = ""
+        let c: std.json.Cursor = std.json.Cursor.new(body)
+        if c.kind()? != std.json.Kind.Object { return .None }
+        loop {
+            let .Some(f) = c.next_field()? else { break }
+            let key: str = f.key_str()?
+            let value: str = std.text.from_utf8_lossy(f.value.raw()?)
+            if key == "resultType" {
+                kind = value
+            } else if key == "_meta" && f.value.kind()? == std.json.Kind.Object {
+                let m: std.json.Cursor = f.value
+                loop {
+                    let .Some(own) = m.next_field()? else { break }
+                    let name: str = own.key_str()?
+                    if name != META_SERVER_INFO { meta.push(",${std.json.encode(name)}:${std.text.from_utf8_lossy(own.value.raw()?)}") }
+                }
+            } else {
+                rest.push(",${std.json.encode(key)}:$value")
+            }
+        }
+        .Some("{\"resultType\":$kind,\"_meta\":{\"$META_SERVER_INFO\":${std.json.encode(server)}$meta}$rest}")
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+}
+
+/// `body`, a JSON object, with `"resultType":"complete"` and `_meta` naming `server` added in
+/// front of its own members.
+priv fn with_result_fields(body: str, server: Implementation) -> str {
+    let out: str = "{\"resultType\":\"complete\",\"_meta\":{\"$META_SERVER_INFO\":"
+    out.push(std.json.encode(server))
+    out.push("}")
+    let rest: view str = body[1..]
+    if rest != "}" { out.push(",") }
+    out.push(rest)
+    out
+}

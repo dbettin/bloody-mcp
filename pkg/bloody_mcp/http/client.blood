@@ -1,0 +1,539 @@
+/// The MCP Streamable HTTP transport (2026-07-28), client side: [[Client]] sends each request as
+/// its own `POST` and reads the answer, which is either one JSON object or an SSE stream of
+/// notifications ending in the response.
+///
+/// Calls need `http.Tls`, `std.sys.Net`, `std.sys.Poll`, `std.sys.Clock` and `http.HostLookup`.
+/// [[Plain]] provides the last two of those for `http://` servers; for `https://`, provide
+/// `http.tls.Live` from the `http.tls` package instead of `http.TlsNone`.
+namespace bloody_mcp.http
+
+/// Layers for talking to `http://` servers: no TLS, and host names resolved through DNS.
+pub bundle Plain = { http.TlsNone, http.DnsLookup }
+
+/// An MCP client for the Streamable HTTP endpoint at one URL.
+pub struct Client {
+    priv url: str
+    priv caller: bloody_mcp.Caller
+    priv config: http.StreamConfig
+    /// How long to wait for a response's headers, and for each piece of a streamed response.
+    priv headers_ms: u64 = 120_000
+    priv idle_ms: u64 = 60_000
+    /// The `x-mcp-header` arguments of each tool seen in `tools/list`.
+    priv params: Vec<(str, Vec<ParamHeader>)> = []
+    /// Headers sent on every request, such as `Authorization`.
+    priv headers: Vec<(str, str)> = []
+    priv oauth: Option<OAuth> = .None
+}
+
+/// A client for the endpoint at `url` that identifies itself as `info`. Cleartext `http://` and
+/// private addresses are allowed only when `url` names a loopback host (`localhost`,
+/// `127.0.0.1` or `[::1]`).
+pub fn Client.new(url: str, move info: bloody_mcp.Implementation) -> Client {
+    let local: bool = is_loopback_url(url)
+    Client {
+        url: url.clone(),
+        caller: bloody_mcp.Caller.new(info),
+        config: http.StreamConfig { allow_http: local, allow_private_ips: local },
+    }
+}
+
+/// The client with explicit stream settings, such as `allow_http` for a server on the local
+/// network.
+pub fn Client.with_config(move c: Client, config: http.StreamConfig) -> Client {
+    Client { config, ..c }
+}
+
+/// The client, waiting at most `timeout` for a response to start and for each piece of
+/// one that streams, so progress restarts the wait; `.None` waits forever. A request that times out
+/// fails and its connection closes, which cancels it. Without this the waits are 120 and 60
+/// seconds. [[Client.listen]] and [[Client.stream]] keep their own.
+pub fn Client.with_timeout(move c: Client, timeout: Option<std.time.Duration>) -> Client {
+    // `http` counts whole milliseconds and reads 0 as no limit.
+    let ms: u64 = if timeout is .Some(d) { if d.ns > 1_000_000 { (d.ns / 1_000_000).to_u64() } else { 1 } } else { 0 }
+    Client { headers_ms: ms, idle_ms: ms, ..c }
+}
+
+/// The client, declaring `capabilities` (a JSON object, such as `{"elicitation":{}}`) on every
+/// request. Answer the server's input requests in a [[bloody_mcp.ClientHandler]] layer.
+pub fn Client.with_capabilities(move c: Client, capabilities: str) -> Client {
+    Client { caller: c.caller.with_capabilities(capabilities), ..c }
+}
+
+/// The client, sending header `name: value` on every request, such as
+/// `with_header("Authorization", "Bearer $token")`.
+pub fn Client.with_header(move c: Client, name: str, value: str) -> Client {
+    let headers: Vec<(str, str)> = c.headers.clone()
+    headers.push((name.clone(), value.clone()))
+    Client { headers, ..c }
+}
+
+/// The client, getting access tokens through `oauth` when the server requires authorization.
+pub fn Client.with_oauth(move c: Client, move oauth: OAuth) -> Client {
+    Client { oauth: .Some(oauth), ..c }
+}
+
+/// The server's identity from the `_meta` of its latest result, once it has answered.
+pub fn Client.server_info(c: Client) -> Option<bloody_mcp.Implementation> {
+    c.caller.server_info()
+}
+
+/// `server/discover`: the server's supported versions, capabilities and instructions.
+pub fn Client.discover(mut c: Client) -> bloody_mcp.DiscoverResult needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, bloody_mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
+    c.request<bloody_mcp.DiscoverResult>("server/discover", "{}")?
+}
+
+/// `tools/list`: one page of tools, starting at `cursor`.
+pub fn Client.list_tools(mut c: Client, cursor: Option<str> = .None) -> bloody_mcp.ListToolsResult needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, bloody_mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
+    let page: bloody_mcp.ListToolsResult = c.request<bloody_mcp.ListToolsResult>("tools/list", std.json.encode(bloody_mcp.ListParams { cursor: cursor.clone() }))?
+    let kept: Vec<bloody_mcp.Tool> = []
+    for t in page.tools {
+        let .Ok(headers) = param_headers(t.input_schema) else { continue }
+        c.params.retain { p => p.0 != t.name }
+        c.params.push((t.name.clone(), headers))
+        kept.push(t.clone())
+    }
+    bloody_mcp.ListToolsResult { tools: kept, ..page }
+}
+
+/// `tools/call`: calls tool `name` with `arguments`, a JSON object as text (`""` for none).
+pub fn Client.call_tool(mut c: Client, name: str, arguments: str = "") -> bloody_mcp.CallToolResult needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, bloody_mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
+    c.call_tool_with(name, arguments) { _ => () }?
+}
+
+/// `tools/call` asking for progress: `on_notification` sees each notification the server
+/// streams while the tool runs, such as `notifications/progress` (read it with
+/// [[bloody_mcp.Progress.of]]).
+pub fn Client.call_tool_with(
+    mut c: Client,
+    name: str,
+    arguments: str,
+    on_notification: jsonrpc.Notification -> (),
+) -> bloody_mcp.CallToolResult needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, bloody_mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
+    let params: str = std.json.encode(bloody_mcp.CallToolParams { name: name.clone(), arguments: arguments.clone() })
+    let first: Result<bloody_mcp.CallToolResult, jsonrpc.Error> = try {
+        .Ok(c.send<bloody_mcp.CallToolResult>("tools/call", params, true, c.param_values(name, arguments), on_notification)?)
+    } catch {
+        jsonrpc.Error { kind, code, message, data, at } => .Err(jsonrpc.Error { kind, code, message, data, at }),
+        _ => ?,
+    }
+    match first {
+        .Ok(r) => return r,
+        .Err(e) => if e.code != bloody_mcp.ERR_HEADER_MISMATCH { fail e },
+    }
+    // The server refused the call before running it: the client hasn't seen the tool's schema,
+    // or has an old one.
+    c.learn_tool(name)?
+    c.send<bloody_mcp.CallToolResult>("tools/call", params, true, c.param_values(name, arguments), on_notification)?
+}
+
+/// The `Mcp-Param-*` headers for a call of `name`, from the schema last seen for it.
+priv fn Client.param_values(c: Client, name: str, arguments: str) -> Vec<(str, str)> {
+    let headers: Vec<(str, str)> = []
+    for p in c.params {
+        if p.0 != name { continue }
+        for h in p.1 {
+            if param_value(arguments, h.path) is .Some(v) { headers.push((h.header.clone(), encode_header_value(v))) }
+        }
+    }
+    headers
+}
+
+/// Reads the tool list up to `name`, for its current `x-mcp-header` arguments.
+priv fn Client.learn_tool(mut c: Client, name: str) needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, bloody_mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
+    let cursor: Option<str> = .None
+    for _ in 0..MAX_TOOL_PAGES {
+        let page: bloody_mcp.ListToolsResult = c.list_tools(cursor)?
+        if page.next_cursor.is_none() || page.tools.any({ t => t.name == name }) { return }
+        cursor = page.next_cursor.clone()
+    }
+}
+
+/// `resources/list`: one page of resources, starting at `cursor`.
+pub fn Client.list_resources(mut c: Client, cursor: Option<str> = .None) -> bloody_mcp.ListResourcesResult needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, bloody_mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
+    c.request<bloody_mcp.ListResourcesResult>("resources/list", std.json.encode(bloody_mcp.ListParams { cursor: cursor.clone() }))?
+}
+
+/// `resources/templates/list`: one page of resource templates, starting at `cursor`.
+pub fn Client.list_resource_templates(mut c: Client, cursor: Option<str> = .None) -> bloody_mcp.ListResourceTemplatesResult needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, bloody_mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
+    c.request<bloody_mcp.ListResourceTemplatesResult>("resources/templates/list", std.json.encode(bloody_mcp.ListParams { cursor: cursor.clone() }))?
+}
+
+/// `resources/read`: the contents of the resource at `uri`.
+pub fn Client.read_resource(mut c: Client, uri: str) -> bloody_mcp.ReadResourceResult needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, bloody_mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
+    c.request<bloody_mcp.ReadResourceResult>("resources/read", std.json.encode(bloody_mcp.ReadResourceParams { uri: uri.clone() }))?
+}
+
+/// `prompts/list`: one page of prompts, starting at `cursor`.
+pub fn Client.list_prompts(mut c: Client, cursor: Option<str> = .None) -> bloody_mcp.ListPromptsResult needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, bloody_mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
+    c.request<bloody_mcp.ListPromptsResult>("prompts/list", std.json.encode(bloody_mcp.ListParams { cursor: cursor.clone() }))?
+}
+
+/// `prompts/get`: prompt `name` filled in with `arguments`.
+pub fn Client.get_prompt(mut c: Client, name: str, arguments: Map<str, str> = Map.new()) -> bloody_mcp.GetPromptResult needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, bloody_mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
+    c.request<bloody_mcp.GetPromptResult>("prompts/get", std.json.encode(bloody_mcp.GetPromptParams { name: name.clone(), arguments: arguments.clone() }))?
+}
+
+/// Sends `method` with `params` (a JSON object as text) and decodes its result as `R`,
+/// skipping any notifications streamed before it.
+pub fn Client.request<R: std.Json>(mut c: Client, method: str, params: str) -> R needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, bloody_mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
+    c.request_with<R>(method, params, false, { _ => () })?
+}
+
+/// Sends `method` with `params` and decodes its result as `R`, passing each notification
+/// streamed before the result to `on_notification`. With `progress`, the request asks for
+/// `notifications/progress`.
+pub fn Client.request_with<R: std.Json>(
+    mut c: Client,
+    method: str,
+    params: str,
+    progress: bool,
+    on_notification: jsonrpc.Notification -> (),
+) -> R needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, bloody_mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
+    c.send<R>(method, params, progress, [], on_notification)?
+}
+
+priv fn Client.send<R: std.Json>(
+    mut c: Client,
+    method: str,
+    params: str,
+    progress: bool,
+    headers: Vec<(str, str)>,
+    on_notification: jsonrpc.Notification -> (),
+) -> R needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, bloody_mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
+    let sent: str = params.clone()
+    let extra: Vec<(str, str)> = c.headers.clone()
+    for h in headers { extra.push(h.clone()) }
+    let tries: AuthTries = AuthTries {}
+    let resent: bool = false
+    let timeout: http.ClientTimeout = http.ClientTimeout { headers_ms: c.headers_ms, idle_ms: c.idle_ms, ..http.ClientTimeout.streaming() }
+    for _ in 0..bloody_mcp.MAX_INPUT_ROUNDS {
+        let out: bloody_mcp.Outgoing = c.caller.start(method, sent, progress)?
+        let s: http.HttpStream = http.HttpStream.open(post(c.url, out.message, timeout, c.with_token(extra)?)?, c.config)?
+        defer http.HttpStream.close(move s)
+        if c.must_resend(s, method, mut tries)? { continue }
+        let reader: Reader = Reader.new(s.header("Content-Type") ?? "")
+        let needed: Option<bloody_mcp.InputRequired> = .None
+        let resend: bool = false
+        while needed.is_none() && !resend {
+            let chunk: Option<Vec<u8>> = s.next_chunk()?
+            for m in reader.next(chunk)? {
+                match c.caller.receive<R>(out, m)? {
+                    .Result(r) => return r,
+                    .Notification(n) => on_notification(n),
+                    .InputRequired(i) => needed = .Some(i),
+                    .Resend(e) => {
+                        if resent { fail e }
+                        resent = true
+                        resend = true
+                    },
+                    .Other => (),
+                }
+            }
+            if chunk.is_none() && needed.is_none() && !resend {
+                if !s.is_ok() { fail http_status_error(method, s.status()) }
+                fail bloody_mcp.closed_before_answer(method)
+            }
+        }
+        if needed is .Some(i) {
+            sent = c.caller.retry(sent, i)?
+            // Answering can take the user minutes, long enough for the nonce to change again.
+            tries.nonced = false
+        }
+    }
+    fail protocol_error("the server kept asking for input on `$method`")
+}
+
+/// Opens a `subscriptions/listen` stream asking for the notifications in `filter`, and passes
+/// each notification on it to `on_notification` until that returns `false` or the server ends
+/// the subscription. The first is `notifications/subscriptions/acknowledged`, naming the kinds
+/// the server agreed to send.
+pub fn Client.listen(
+    mut c: Client,
+    filter: bloody_mcp.SubscriptionFilter,
+    on_notification: jsonrpc.Notification -> bool,
+) needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, bloody_mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
+    let params: str = std.json.encode(bloody_mcp.ListenParams { notifications: filter.clone() })
+    let tries: AuthTries = AuthTries {}
+    loop {
+        let out: bloody_mcp.Outgoing = c.caller.start("subscriptions/listen", params)?
+        let s: http.HttpStream = http.HttpStream.open(post(c.url, out.message, LONG_POLL, c.with_token(c.headers)?)?, c.config)?
+        defer http.HttpStream.close(move s)
+        if c.must_resend(s, "subscriptions/listen", mut tries)? { continue }
+        let reader: Reader = Reader.new(s.header("Content-Type") ?? "")
+        loop {
+            let chunk: Option<Vec<u8>> = s.next_chunk()?
+            for m in reader.next(chunk)? {
+                match c.caller.receive<std.json.Value>(out, m)? {
+                    .Notification(n) => {
+                        if !on_notification(n) {
+                            s.abort()
+                            return
+                        }
+                    },
+                    .Result(_) => return,
+                    .InputRequired(_) => fail protocol_error("the server asked for input on `subscriptions/listen`"),
+                    .Resend(e) => fail e,
+                    .Other => (),
+                }
+            }
+            if chunk.is_none() {
+                if !s.is_ok() { fail http_status_error("subscriptions/listen", s.status()) }
+                return
+            }
+        }
+    }
+}
+
+/// How a [[Client.stream]] ended.
+@derive(Eq, Show, Copy)
+pub enum StreamEnd {
+    /// The server sent the final result or closed the response.
+    Finished,
+    /// `on_notification` asked to stop.
+    Stopped,
+    /// Nothing arrived within the wait `on_notification` last asked for.
+    Silent,
+}
+
+/// Sends `method` as a long-lived request whose response streams notifications, such as
+/// `events/stream`, and passes each to `on_notification`. That returns how long to wait for the
+/// next one, or `.None` to stop; `first_wait` bounds the wait for the first. A JSON-RPC error response fails.
+pub fn Client.stream(
+    mut c: Client,
+    method: str,
+    params: str,
+    first_wait: std.time.Duration,
+    on_notification: jsonrpc.Notification -> Option<std.time.Duration>,
+) -> StreamEnd needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, bloody_mcp.ClientHandler, std.tasks.Tasks } fails { jsonrpc.Error, http.ClientError } {
+    let tries: AuthTries = AuthTries {}
+    loop {
+        let out: bloody_mcp.Outgoing = c.caller.start(method, params)?
+        let s: http.HttpStream = http.HttpStream.open(post(c.url, out.message, LONG_POLL, c.with_token(c.headers)?)?, c.config)?
+        defer http.HttpStream.close(move s)
+        if c.must_resend(s, method, mut tries)? { continue }
+        return c.read_stream(mut s, out, method, first_wait, on_notification)?
+    }
+}
+
+/// Reads the response to a [[Client.stream]] request until it ends, stops or goes silent.
+priv fn Client.read_stream(
+    mut c: Client,
+    mut s: http.HttpStream,
+    out: bloody_mcp.Outgoing,
+    method: str,
+    first_wait: std.time.Duration,
+    on_notification: jsonrpc.Notification -> Option<std.time.Duration>,
+) -> StreamEnd needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { jsonrpc.Error, http.ClientError } {
+    let reader: Reader = Reader.new(s.header("Content-Type") ?? "")
+    let source: std.tasks.CancelSource = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move source)
+    let token: std.tasks.CancelToken = source.token()
+    let deadline: std.sync.Atomic<u64> = std.sync.Atomic.new(silence_deadline(first_wait))
+    scope {
+        let dog = fork { watch_silence(deadline, source) }
+        defer {
+            deadline.store(STREAM_DONE, std.sync.Ordering.Release)
+            dog.join_ok()
+        }
+        loop {
+            let read: Result<Option<Vec<u8>>, http.ClientError> = try s.next_chunk_with_cancel(token)
+            let chunk: Option<Vec<u8>> = match read {
+                .Ok(got) => got,
+                .Err(http.ClientError.Request { kind: http.RequestError.Cancelled, .. }) => return .Silent,
+                .Err(e) => fail e.clone(),
+            }
+            for m in reader.next(chunk)? {
+                match c.caller.receive<std.json.Value>(out, m)? {
+                    .Notification(n) => {
+                        let .Some(next) = on_notification(n) else {
+                            s.abort()
+                            return .Stopped
+                        }
+                        deadline.store(silence_deadline(next), std.sync.Ordering.Release)
+                    },
+                    .Result(_) => return .Finished,
+                    .InputRequired(_) => fail protocol_error("the server asked for input on `$method`"),
+                    .Resend(e) => fail e,
+                    .Other => (),
+                }
+            }
+            if chunk.is_none() {
+                if !s.is_ok() { fail http_status_error(method, s.status()) }
+                return .Finished
+            }
+        }
+    }
+}
+
+/// The timeouts for a request whose response stays open: a bounded wait for the headers, then
+/// no limit.
+priv const LONG_POLL: http.ClientTimeout = http.ClientTimeout { connect_ms: 10_000, headers_ms: 120_000, total_ms: 0, idle_ms: 0 }
+
+priv const STREAM_DONE: u64 = std.u64.MAX
+
+priv fn silence_deadline(wait: std.time.Duration) -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.now() + (if wait.ns > 0 { wait.ns.to_u64() } else { 0 })
+}
+
+/// Cancels `source` once the deadline in `deadline` (clock nanoseconds) passes.
+priv fn watch_silence(deadline: std.sync.Atomic<u64>, source: std.tasks.CancelSource) needs { std.sys.Clock } {
+    loop {
+        let at: u64 = deadline.load(std.sync.Ordering.Acquire)
+        if at == STREAM_DONE { return }
+        if std.sys.Clock.now() >= at {
+            source.cancel()
+            return
+        }
+        std.time.sleep(std.time.millis(20))
+    }
+}
+
+/// `headers` plus the headers that present the OAuth access token, when there is one.
+priv fn Client.with_token(c: Client, headers: Vec<(str, str)>) -> Vec<(str, str)> needs { std.sys.Clock, std.sys.Random } fails { jsonrpc.Error } {
+    let out: Vec<(str, str)> = headers.clone()
+    if c.oauth is .Some(o) {
+        for h in token_headers(o, "POST", c.url)? { out.push(h.clone()) }
+    }
+    out
+}
+
+/// Takes the nonce from a DPoP `use_dpop_nonce` challenge, returning whether to send again.
+priv fn Client.take_dpop_nonce(mut c: Client, s: http.HttpStream) -> bool {
+    let .Some(o) = c.oauth.clone() else { return false }
+    let again: bool = take_resource_nonce(mut o, s.header("WWW-Authenticate"), s.header("DPoP-Nonce"))
+    c.oauth = .Some(o)
+    again
+}
+
+/// The auth retries a request has used: one with a new DPoP nonce before and after
+/// reauthorizing, and one reauthorization, so a server that rejects every token or sends a new
+/// nonce every time can't keep the client retrying.
+@derive(Copy)
+priv struct AuthTries {
+    reauthorized: bool = false
+    nonced: bool = false
+}
+
+/// Whether to send a request again after its response `s`: once with a new DPoP nonce, and once
+/// after reauthorizing. Fails when the server refused the token or answered with an error page.
+priv fn Client.must_resend(mut c: Client, s: http.HttpStream, method: str, mut tries: AuthTries) -> bool needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, bloody_mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
+    let status: u16 = s.status()
+    if status == 401 && !tries.nonced && c.take_dpop_nonce(s) {
+        tries.nonced = true
+        return true
+    }
+    if (status == 401 || status == 403) && c.oauth.is_some() && !tries.reauthorized {
+        c.reauthorize(status, s.header("WWW-Authenticate"))?
+        tries = AuthTries { reauthorized: true }
+        return true
+    }
+    if status == 401 || status == 403 { fail auth_error(method, status, s.header("WWW-Authenticate")) }
+    if !s.is_ok() && !carries_messages(s) { fail http_status_error(method, status) }
+    false
+}
+
+/// Runs the OAuth flow after the server answered `status` with `challenge`.
+priv fn Client.reauthorize(mut c: Client, status: u16, challenge: Option<str>) needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, bloody_mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
+    let .Some(o) = c.oauth.clone() else { return }
+    o.authorize(c.url, status, challenge)?
+    c.oauth = .Some(o)
+}
+
+priv fn auth_error(method: str, status: u16, challenge: Option<str>) -> jsonrpc.Error {
+    let why: str = if status == 401 { "needs a valid access token" } else { "needs a token with more scopes" }
+    let detail: str = if challenge is .Some(c) { " (WWW-Authenticate: $c)" } else { "" }
+    protocol_error("the server answered `$method` with HTTP status $status: it $why$detail")
+}
+
+priv fn protocol_error(message: str) -> jsonrpc.Error {
+    jsonrpc.Error { kind: .InvalidResponse, message: message.clone() }
+}
+
+/// Whether a response's body is JSON-RPC: JSON or an SSE stream, not an error page from a proxy.
+priv fn carries_messages(s: http.HttpStream) -> bool {
+    let kind: str = std.text.ascii_lower_str(s.header("Content-Type") ?? "")
+    kind.starts_with("application/json") || kind.starts_with("text/event-stream")
+}
+
+priv fn http_status_error(method: str, status: u16) -> jsonrpc.Error {
+    protocol_error("the server answered `$method` with HTTP status $status and no JSON-RPC response")
+}
+
+/// The `POST` carrying `message` to `url`, with the headers 2026-07-28 requires and `extra`.
+priv fn post(url: str, message: str, timeout: http.ClientTimeout, extra: Vec<(str, str)> = []) -> http.ClientRequest fails { jsonrpc.Error } {
+    let r: http.ClientRequest = http.ClientRequest.post(url).with_json_body(message).with_timeout(timeout)
+    let all: Vec<(str, str)> = request_headers(message)
+    for h in extra { all.push(h.clone()) }
+    for h in all {
+        r = try {
+            r.with_header(h.0, h.1)?
+        } catch {
+            _ => fail jsonrpc.Error { kind: .InvalidRequest, message: "header `${h.0}` can't carry its value, which holds a line break or another character HTTP doesn't allow" },
+        }
+    }
+    r
+}
+
+/// The largest `application/json` response body the client reads, 16 MiB.
+pub const MAX_JSON_BODY: u64 = 16 << 20
+
+/// Splits a response body into JSON-RPC messages, chunk by chunk: one message for an
+/// `application/json` body, one per event for a `text/event-stream` body.
+pub struct Reader {
+    priv sse: bool
+    priv parser: http.SseParser
+    priv body: std.bytes.Bytes
+}
+
+/// A reader for a body of content type `content_type`.
+pub fn Reader.new(content_type: str) -> Reader {
+    let sse: bool = std.text.ascii_lower_str(content_type.trim()).starts_with("text/event-stream")
+    Reader { sse, parser: http.SseParser.new(), body: std.bytes.Bytes.new() }
+}
+
+/// The messages completed by `chunk`, the next piece of the body.
+pub fn Reader.feed(mut r: Reader, chunk: [u8]) -> Vec<str> fails { jsonrpc.Error } {
+    let out: Vec<str> = []
+    if !r.sse {
+        if r.body.len() + chunk.len() > MAX_JSON_BODY {
+            fail jsonrpc.Error { kind: .PayloadTooLarge, message: "the server's JSON response is over ${MAX_JSON_BODY} bytes" }
+        }
+        r.body.push_bytes(chunk)
+        return out
+    }
+    let at: u64 = 0
+    loop {
+        let event: Option<http.SseEvent> = try {
+            r.parser.step(chunk, mut at)?
+        } catch {
+            http.BadReply { .. } => fail jsonrpc.Error { kind: .InvalidResponse, message: "the server sent a malformed event stream" },
+        }
+        let .Some(e) = event else { break }
+        if e.event == "message" && !e.data.trim().is_empty() { out.push(e.data) }
+    }
+    out
+}
+
+/// The messages completed by `chunk`, or those left once the body has ended (`.None`).
+pub fn Reader.next(mut r: Reader, chunk: Option<Vec<u8>>) -> Vec<str> fails { jsonrpc.Error } {
+    match chunk {
+        .Some(bytes) => r.feed(bytes)?,
+        .None => r.finish(),
+    }
+}
+
+/// The messages left once the body has ended: the whole body, for a JSON response.
+pub fn Reader.finish(mut r: Reader) -> Vec<str> {
+    if r.sse { return [] }
+    let text: str = r.body.to_str() ?? ""
+    r.body.clear()
+    if text.trim().is_empty() { [] } else { [text] }
+}
+
+priv fn is_loopback_url(url: str) -> bool {
+    let rest: view str = if url.starts_with("http://") { url[7..] } else if url.starts_with("https://") { url[8..] } else { return false }
+    for host in ["localhost", "127.0.0.1", "[::1]"] {
+        if rest == host || rest.starts_with("$host:") || rest.starts_with("$host/") { return true }
+    }
+    false
+}

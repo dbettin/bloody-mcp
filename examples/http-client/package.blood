@@ -3,8 +3,8 @@ Package {
     version: "0.1.0"
     entry: "http_client.main"
     deps: [
-        Dep { name: "mcp" }
-        Dep { name: "mcp.http", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "bloody_mcp" }
+        Dep { name: "bloody_mcp.http", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "jsonrpc", source: .Blood }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]

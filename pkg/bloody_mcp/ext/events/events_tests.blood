@@ -1,0 +1,139 @@
+namespace bloody_mcp.ext.events
+
+test "webhook signatures match the Standard Webhooks test vector" {
+    let secret: str = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"
+    let body: str = r#"{"test": 2432232314}"#
+    let signature: str = sign_webhook([secret.clone()], "msg_p5jXN8AQM9LWM0D4loKWxJek", 1614265330, body)
+    assert signature == "v1,g0hM9SsE+OTPJTGt/tmIKtSyZlE3uFJELVlNIOLJ1OE="
+    assert verify_webhook_signature([new_secret(), secret.clone()], "msg_p5jXN8AQM9LWM0D4loKWxJek", 1614265330, body, "v1,bogus $signature")
+    assert !verify_webhook_signature([secret.clone()], "msg_p5jXN8AQM9LWM0D4loKWxJek", 1614265331, body, signature)
+    assert webhook_secret_key("whsec_c2hvcnQ=").is_none()
+    assert webhook_secret_key("MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw").is_none()
+}
+
+priv fn new_secret() -> str {
+    "whsec_${std.enc.base64_str(std.Vec.filled(32, 7u8), .Standard)}"
+}
+
+test "a receiver verifies the signature and timestamp and drops repeated deliveries" {
+    provide { std.sys.Clock.Test } { receives() }
+}
+
+priv fn receives() needs { std.sys.Clock } {
+    let secret: str = new_secret()
+    let body: str = r#"{"type":"verification","challenge":"abc"}"#
+    let now: i64 = std.time.wall_ns() / 1_000_000_000
+    let headers: Vec<(str, str)> = [("Webhook-Id", "msg_1"), ("webhook-timestamp", "$now"), ("webhook-signature", sign_webhook([secret.clone()], "msg_1", now, body)), ("X-MCP-Subscription-Id", "sub_x")]
+    let r: WebhookReceiver = WebhookReceiver { secrets: [secret.clone()] }
+    let .Ok(first) = r.receive(headers, body) else { assert false; return }
+    assert first.kind == "verification" && first.answer == r#"{"challenge":"abc"}"# && first.subscription_id == "sub_x" && !first.duplicate
+    let .Ok(again) = r.receive(headers, body) else { assert false; return }
+    assert again.duplicate
+    assert r.receive(headers, r#"{"type":"verification","challenge":"abd"}"#).is_err()
+    let stale: i64 = now - 600
+    assert r.receive([("webhook-id", "msg_2"), ("webhook-timestamp", "$stale"), ("webhook-signature", sign_webhook([secret.clone()], "msg_2", stale, body))], body).is_err()
+}
+
+test "a webhook subscription ID depends on the key, not on how its arguments are written" {
+    let sub: Subscriber = Subscriber { name: "conformance.counter", id: "", principal: "alice", mode: "webhook", arguments: r#"{"b": [2, 3], "a": 1}"# }
+    assert webhook_subscription_id(sub, "https://example.com/hook") == "sub_Zk5sOC8WjvXLaPsVw0GNSM"
+    let reordered: Subscriber = Subscriber { arguments: r#"{"a":1,"b":[2,3]}"#, ..sub.clone() }
+    assert webhook_subscription_id(reordered, "https://example.com/hook") == "sub_Zk5sOC8WjvXLaPsVw0GNSM"
+    assert webhook_subscription_id(sub, "https://example.com/other") != "sub_Zk5sOC8WjvXLaPsVw0GNSM"
+    assert webhook_subscription_id(Subscriber { principal: "bob", ..sub.clone() }, "https://example.com/hook") != "sub_Zk5sOC8WjvXLaPsVw0GNSM"
+    assert lease_key("alice", "t", r#"{"x":1,"y":2}"#) == lease_key("alice", "t", r#"{ "y": 2, "x": 1 }"#)
+    assert lease_key("alice", "t", "{}") != lease_key("", "t", "{}")
+}
+
+test "a webhook TTL is the cap without a suggestion, and clamped to the floor and cap" {
+    assert grant_ttl(.None, std.time.seconds(600)) == std.time.seconds(600)
+    assert grant_ttl(.Some(1_000), std.time.seconds(600)) == std.time.seconds(60)
+    assert grant_ttl(.Some(120_000), std.time.seconds(600)) == std.time.seconds(120)
+    assert grant_ttl(.Some(std.u64.MAX), std.time.seconds(600)) == std.time.seconds(600)
+}
+
+test "a buffer cursor past evicted events, or from another epoch, reads as truncated" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, Store.Memory(Options { buffer_events: 2 }) } {
+        let start: str = Store.buffer_head("t")
+        let fresh: BufferRead = Store.buffer_read("t", .Some(start.clone()), .None)
+        assert !fresh.truncated && fresh.entries.is_empty()
+        for i in 0..3 { emit("t", Event { event_id: "e$i" }) }
+        let late: BufferRead = Store.buffer_read("t", .Some(start.clone()), .None)
+        assert late.truncated && late.entries.len() == 2 && late.entries[0].event.event_id == "e1"
+        let caught_up: BufferRead = Store.buffer_read("t", .Some(late.entries[1].cursor.clone()), .None)
+        assert !caught_up.truncated && caught_up.entries.is_empty()
+        assert Store.buffer_read("t", .Some("eother.1"), .None).truncated
+        Store.close()
+    }
+}
+
+priv fn ev(method: str, params: str) -> str needs { Store, Source, std.sys.Clock, std.sys.Random } {
+    let ctx: bloody_mcp.Context = bloody_mcp.Context.new()
+    let out: str = try { request(method, params, mut ctx)? ?? "none" } catch { jsonrpc.RpcError { code, message, .. } => "err $code $message" }
+    ctx.close()
+    out
+}
+
+test "the largest maxAgeMs a client can send reads the whole buffer" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, Store.Memory(Options { buffer_events: 10 }), Source.None } {
+        let _ = Store.register(EventType { name: "t", emit_only: true })
+        let _ = ev("events/poll", r#"{"name":"t"}"#)
+        let got: str = ev("events/poll", r#"{"name":"t","cursor":"x","maxAgeMs":18446744073709551615}"#)
+        assert !got.starts_with("err") && got.contains("\"events\":[]")
+    }
+}
+
+test "expired poll leases are unsubscribed without an event worker" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, Store.Memory(Options { poll_lease: std.time.seconds(1), max_subscriptions: 8 }), Source.None } {
+        let _ = Store.register(EventType { name: "t", input_schema: r#"{"type":"object"}"# })
+        for round in 0..5 {
+            for i in 0..8 {
+                assert !ev("events/poll", "{\"name\":\"t\",\"arguments\":{\"k\":${round * 8 + i}}}").starts_with("err")
+            }
+            std.sys.Clock.Test.advance(std.time.Duration { ns: 2_000_000_000 })
+        }
+        let _ = ev("events/list", "{}")
+        assert Store.ended().is_empty()
+    }
+}
+
+test "one principal can't take every subscription or every verification slot" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, Store.Memory(Options { max_subscriptions_per_principal: 2 }), Source.None } {
+        let _ = Store.register(EventType { name: "t", input_schema: r#"{"type":"object"}"# })
+        assert !ev("events/poll", r#"{"name":"t","arguments":{"k":1}}"#).starts_with("err")
+        assert !ev("events/poll", r#"{"name":"t","arguments":{"k":2}}"#).starts_with("err")
+        assert ev("events/poll", r#"{"name":"t","arguments":{"k":3}}"#).starts_with("err $ERR_RESOURCE_EXHAUSTED")
+        assert !ev("events/poll", r#"{"name":"t","arguments":{"k":1}}"#).starts_with("err")
+        for i in 0..MAX_VERIFYING { assert Store.verify("alice", "h$i", "https://a.example/hook", "s", "w$i", "{}", "c") }
+        assert !Store.verify("alice", "hx", "https://a.example/hook", "s", "wx", "{}", "c")
+        assert Store.verify("bob", "hb", "https://b.example/hook", "s", "wb", "{}", "c")
+    }
+}
+
+test "one principal's webhook POSTs leave senders for the others" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, Store.Memory(Options {}) } {
+        for (id, who) in [("a1", "alice"), ("a2", "alice"), ("a3", "alice"), ("b1", "bob")] {
+            let sub: Subscriber = Subscriber { name: "t", id: id.clone(), principal: who.clone(), mode: "webhook" }
+            let _ = Store.put_hook(HookInfo { id: id.clone(), sub, url: "https://$who.example/$id", secret: "s", expires_ns: .None, watched: true }, .None, .None, false)
+            Store.hook_done(id, ReadDone { messages: ["{}"] })
+        }
+        let sending: Vec<str> = []
+        loop {
+            let .Some(s) = Store.take_send() else { break }
+            sending.push(s.hook.clone())
+        }
+        assert sending == ["a1", "a2", "b1"]
+    }
+}
+
+test "the longest durations there are don't overflow the store" {
+    let forever: std.time.Duration = std.time.nanos(std.u64.MAX)
+    provide { std.sys.Clock.Test, std.sys.Random.Live, Store.Memory(Options { poll_lease: forever, check_interval: forever, buffer_age: forever }), Source.None } {
+        let _ = Store.register(EventType { name: "t", emit_only: true, replay: false })
+        assert !ev("events/poll", r#"{"name":"t"}"#).starts_with("err")
+        emit("t", Event { event_id: "e1" })
+        std.sys.Clock.Test.advance(std.time.seconds(86_400))
+        assert ev("events/poll", r#"{"name":"t"}"#).contains("\"eventId\":\"e1\"")
+        let _ = Store.open_stream(StreamRead { sub: Subscriber { name: "t", id: "s", mode: "push" } }, forever, [])
+    }
+}

@@ -48,7 +48,7 @@ jobs:
         run: blood check
 
       - name: Lint
-        run: blood lint mcp mcp.stdio mcp.http mcp.ext.tasks mcp.ext.skills mcp.ext.events mcp.ext.apps conformance-client conformance-server demo-server http-client stdio-client
+        run: blood lint bloody_mcp bloody_mcp.stdio bloody_mcp.http bloody_mcp.ext.tasks bloody_mcp.ext.skills bloody_mcp.ext.events bloody_mcp.ext.apps conformance-client conformance-server demo-server http-client stdio-client
 
       - name: Test
         run: blood test

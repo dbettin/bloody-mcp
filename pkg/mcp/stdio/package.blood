@@ -1,9 +1,0 @@
-/// `mcp.stdio`: MCP over stdin and stdout, for servers run by a client and clients that run a
-/// server as a child process.
-Package {
-    name: "mcp.stdio"
-    deps: [
-        Dep { name: "mcp", caps: [.Clock, .Random, .Scheduler] }
-        Dep { name: "jsonrpc", source: .Blood }
-    ]
-}

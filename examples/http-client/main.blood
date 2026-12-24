@@ -16,12 +16,12 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Pol
     }
     let what: str = args.get_cloned(1) ?? ""
     let extra: str = args.get_cloned(2) ?? ""
-    let c: mcp.http.Client = mcp.http.Client.new(url, mcp.Implementation { name: "blood-http-client", version: "0.1.0" })
+    let c: bloody_mcp.http.Client = bloody_mcp.http.Client.new(url, bloody_mcp.Implementation { name: "blood-http-client", version: "0.1.0" })
     if std.sys.Env.var("MCP_TOKEN") is .Some(token) { c = c.with_header("Authorization", "Bearer $token") }
     let elicit: Option<str> = std.sys.Env.var("MCP_ELICIT")
     if elicit.is_some() { c = c.with_capabilities(r#"{"elicitation":{}}"#) }
     let ran: Result<(), str> = try {
-        provide { mcp.http.Plain, Elicit(move elicit) } {
+        provide { bloody_mcp.http.Plain, Elicit(move elicit) } {
             if what == "--listen" {
                 let count: u64 = if extra.is_empty() { 1 } else { std.num.parse_u64(extra)? }
                 listen(mut c, count)?
@@ -48,8 +48,8 @@ priv fn say(line: str) needs { std.sys.Stdio } {
 }
 
 /// Answers elicitation requests with `reply`, when there is one.
-priv layer Elicit(move reply: Option<str>): mcp.ClientHandler {
-    fn answer(request: mcp.InputRequest) -> str fails { jsonrpc.RpcError } {
+priv layer Elicit(move reply: Option<str>): bloody_mcp.ClientHandler {
+    fn answer(request: bloody_mcp.InputRequest) -> str fails { jsonrpc.RpcError } {
         if request.method == "elicitation/create" && reply is .Some(text) { return text.clone() }
         fail jsonrpc.RpcError.method_not_found_name(request.method)
     }
@@ -57,9 +57,9 @@ priv layer Elicit(move reply: Option<str>): mcp.ClientHandler {
 
 /// Lists the tools, resources and prompts, then calls `tool` with `arguments` when it is named,
 /// printing any progress.
-priv fn list_and_call(mut c: mcp.http.Client, tool: str, arguments: str) needs { std.sys.Stdio, http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
-    let found: mcp.DiscoverResult = c.discover()?
-    let server: mcp.Implementation = c.server_info() ?? mcp.Implementation { name: "?", version: "?" }
+priv fn list_and_call(mut c: bloody_mcp.http.Client, tool: str, arguments: str) needs { std.sys.Stdio, http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, bloody_mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
+    let found: bloody_mcp.DiscoverResult = c.discover()?
+    let server: bloody_mcp.Implementation = c.server_info() ?? bloody_mcp.Implementation { name: "?", version: "?" }
     say("server: ${server.name} ${server.version} (protocol ${std.text.join(found.supported_versions, ", ")})")
     for t in c.list_tools()?.tools {
         say("tool: ${t.name}")
@@ -71,8 +71,8 @@ priv fn list_and_call(mut c: mcp.http.Client, tool: str, arguments: str) needs {
         for p in c.list_prompts()?.prompts { say("prompt: ${p.name}") }
     }
     if tool.is_empty() { return }
-    let result: mcp.CallToolResult = c.call_tool_with(tool, arguments) { n =>
-        if mcp.Progress.of(n) is .Some(p) {
+    let result: bloody_mcp.CallToolResult = c.call_tool_with(tool, arguments) { n =>
+        if bloody_mcp.Progress.of(n) is .Some(p) {
             say("progress: ${std.text.show(p.progress)}/${std.text.show(p.total ?? 0.0)} ${p.message ?? ""}")
         } else {
             say("notification: ${n.method}")
@@ -85,8 +85,8 @@ priv fn list_and_call(mut c: mcp.http.Client, tool: str, arguments: str) needs {
 }
 
 /// Prints the first `count` change notifications after the acknowledgement, then stops.
-priv fn listen(mut c: mcp.http.Client, count: u64) needs { std.sys.Stdio, http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
-    let filter: mcp.SubscriptionFilter = mcp.SubscriptionFilter { tools_list_changed: .Some(true), resources_list_changed: .Some(true) }
+priv fn listen(mut c: bloody_mcp.http.Client, count: u64) needs { std.sys.Stdio, http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, bloody_mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
+    let filter: bloody_mcp.SubscriptionFilter = bloody_mcp.SubscriptionFilter { tools_list_changed: .Some(true), resources_list_changed: .Some(true) }
     let seen: u64 = 0
     c.listen(filter) { n =>
         say("notification: ${n.method} ${n.params ?? ""}")

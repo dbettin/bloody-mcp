@@ -1,0 +1,153 @@
+/// The client side of the skills extension: the entries `skills/list` and `skills/get` return,
+/// and the checks a host runs on each file before using it.
+namespace bloody_mcp.ext.skills
+
+/// One skill as `skills/list` and `skills/get` describe it.
+@derive(std.Json, Eq, Show)
+pub struct Entry {
+    /// The URI of the skill's `SKILL.md`.
+    pub uri: str
+    /// The `SKILL.md` frontmatter as a JSON object.
+    @std.Json(raw: true)
+    pub frontmatter: str = "{}"
+    /// The file manifest as a JSON array, or `"dynamic"` for generated content.
+    @std.Json(raw: true)
+    pub resources: str = "[]"
+}
+
+/// A page of `skills/list`.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct ListResult {
+    pub skills: Vec<Entry> = []
+    @std.Json(omit_empty: true)
+    pub next_cursor: Option<str> = .None
+}
+
+/// The answer to `skills/get`.
+@derive(std.Json, Eq, Show)
+pub struct GetResult {
+    pub skill: Entry
+}
+
+/// The URIs of the skill's files, `SKILL.md` included; none for a dynamic skill.
+pub fn Entry.files(e: Entry) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in manifest(e) { out.push(item.0.clone()) }
+    out
+}
+
+/// Checks `contents`, read from `uri`, against the entry before the host uses it: the file must
+/// be in the manifest with the same size and SHA-256 digest, and `SKILL.md` must carry the same
+/// frontmatter as the entry. A dynamic skill skips the size and digest. Returns why it fails.
+pub fn Entry.verify(e: Entry, uri: str, contents: bloody_mcp.ResourceContents) -> Result<(), str> {
+    let bytes: Vec<u8> = if contents.text is .Some(t) {
+        std.bytes.of_str(t)
+    } else if contents.blob is .Some(b) {
+        (try std.enc.base64_decode_vec(std.bytes.of_str(b), .Standard)).ok() ?? return .Err("$uri has an invalid base64 blob")
+    } else {
+        return .Err("$uri has no content")
+    }
+    if e.resources.trim() != "\"dynamic\"" {
+        let .Some(listed) = listed_file(e, uri) else { return .Err("$uri is not a file of the skill ${e.uri}") }
+        if bytes.len() != listed.1 { return .Err("$uri is ${bytes.len()} bytes; the skill entry lists ${listed.1}") }
+        let digest: str = "sha256:${std.enc.hex_str(std.crypto.sha256(bytes.view_of()))}"
+        if digest != listed.2 { return .Err("$uri has digest $digest; the skill entry lists ${listed.2}") }
+    }
+    if uri == e.uri {
+        let text: str = std.text.from_utf8(bytes) ?? return .Err("$uri is not valid UTF-8")
+        let found: str = frontmatter_json(text) ?? return .Err("the frontmatter of $uri cannot be read")
+        if !json_equal(found, e.frontmatter) { return .Err("the frontmatter of $uri differs from the skill entry") }
+    }
+    .Ok(())
+}
+
+/// The manifest as `(uri, size, digest)`.
+priv fn manifest(e: Entry) -> Vec<(str, u64, str)> {
+    let out: Vec<(str, u64, str)> = []
+    try {
+        let c: std.json.Cursor = std.json.Cursor.new(e.resources)
+        if c.kind()? != std.json.Kind.Array { return out }
+        loop {
+            let .Some(item) = c.next_elem()? else { break }
+            out.push((item.field("uri")?.as_str()?, item.field("size")?.as_u64()?, item.field("digest")?.as_str()?))
+        }
+    } catch {
+        std.json.Bad { .. } => return [],
+    }
+    out
+}
+
+priv fn listed_file(e: Entry, uri: str) -> Option<(str, u64, str)> {
+    for item in manifest(e) {
+        if item.0 == uri { return .Some(item.clone()) }
+    }
+    .None
+}
+
+/// Whether two JSON texts hold the same value, ignoring member order and number spelling.
+priv fn json_equal(a: str, b: str) -> bool {
+    try {
+        cursor_equal(std.json.Cursor.new(a), std.json.Cursor.new(b), 0)?
+    } catch {
+        std.json.Bad { .. } => false,
+    }
+}
+
+priv fn cursor_equal(a: std.json.Cursor, b: std.json.Cursor, depth: u64) -> bool fails { std.json.Bad } {
+    if depth > 64 { return false }
+    let kind: std.json.Kind = a.kind()?
+    if kind != b.kind()? { return false }
+    match kind {
+        std.json.Kind.Object => {
+            let left: Vec<(str, str)> = members_of(a)?
+            let right: Vec<(str, str)> = members_of(b)?
+            if left.len() != right.len() { return false }
+            for l in left {
+                let .Some(r) = lookup_member(right, l.0) else { return false }
+                if !cursor_equal(std.json.Cursor.new(l.1), std.json.Cursor.new(r), depth + 1)? { return false }
+            }
+            true
+        },
+        std.json.Kind.Array => {
+            let left: Vec<str> = elems_of(a)?
+            let right: Vec<str> = elems_of(b)?
+            if left.len() != right.len() { return false }
+            for i in 0..left.len() {
+                if !cursor_equal(std.json.Cursor.new(left[i]), std.json.Cursor.new(right[i]), depth + 1)? { return false }
+            }
+            true
+        },
+        std.json.Kind.Number => a.as_f64()? == b.as_f64()?,
+        std.json.Kind.Str => a.as_str()? == b.as_str()?,
+        std.json.Kind.Bool => a.as_bool()? == b.as_bool()?,
+        _ => true,
+    }
+}
+
+priv fn members_of(c: std.json.Cursor) -> Vec<(str, str)> fails { std.json.Bad } {
+    let out: Vec<(str, str)> = []
+    let at: std.json.Cursor = c
+    loop {
+        let .Some(f) = at.next_field()? else { break }
+        out.push((std.text.from_utf8_lossy(f.key_raw), std.text.from_utf8_lossy(f.value.raw()?)))
+    }
+    out
+}
+
+priv fn elems_of(c: std.json.Cursor) -> Vec<str> fails { std.json.Bad } {
+    let out: Vec<str> = []
+    let at: std.json.Cursor = c
+    loop {
+        let .Some(e) = at.next_elem()? else { break }
+        out.push(std.text.from_utf8_lossy(e.raw()?))
+    }
+    out
+}
+
+priv fn lookup_member(members: Vec<(str, str)>, key: str) -> Option<str> {
+    for m in members {
+        if m.0 == key { return .Some(m.1.clone()) }
+    }
+    .None
+}

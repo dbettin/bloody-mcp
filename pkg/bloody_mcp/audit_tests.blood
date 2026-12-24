@@ -1,0 +1,43 @@
+namespace bloody_mcp
+
+test "a clean tool list has no problems" {
+    let tools: Vec<Tool> = [
+        Tool.new("getUser", "", r#"{"type":"object","additionalProperties":false}"#),
+        Tool.new("DATA_EXPORT_v2", "", r#"{"type":"object"}"#),
+        Tool { name: "admin.tools.list", output_schema: r#"{"type":"object"}"#, meta: r#"{"k":1}"# },
+    ]
+    assert audit_tools(tools).is_empty()
+}
+
+test "each broken rule is reported once, naming the tool" {
+    let long: str = "a".repeat(129)
+    let tools: Vec<Tool> = [
+        Tool { name: "" },
+        Tool { name: "get user" },
+        Tool { name: "café" },
+        Tool { name: long.clone() },
+        Tool { name: "a".repeat(128) },
+        Tool { name: "dup" },
+        Tool { name: "dup" },
+        Tool { name: "Dup" },
+        Tool { name: "s1", input_schema: "null" },
+        Tool { name: "s2", input_schema: r#"{"type":"string"}"# },
+        Tool { name: "s3", input_schema: r#"{"properties":{}}"# },
+        Tool { name: "s4", input_schema: r#"{"type":"object""# },
+        Tool { name: "o1", output_schema: "[]" },
+        Tool { name: "m1", meta: "true" },
+    ]
+    assert audit_tools(tools) == [
+        "tool ``: a name must be 1 to 128 of A-Z a-z 0-9 _ - .",
+        "tool `get user`: a name must be 1 to 128 of A-Z a-z 0-9 _ - .",
+        "tool `café`: a name must be 1 to 128 of A-Z a-z 0-9 _ - .",
+        "tool `$long`: a name must be 1 to 128 of A-Z a-z 0-9 _ - .",
+        "tool `dup`: the name is used twice",
+        "tool `s1`: input_schema must be a JSON object with \"type\": \"object\"",
+        "tool `s2`: input_schema must be a JSON object with \"type\": \"object\"",
+        "tool `s3`: input_schema must be a JSON object with \"type\": \"object\"",
+        "tool `s4`: input_schema must be a JSON object with \"type\": \"object\"",
+        "tool `o1`: output_schema must be a JSON object",
+        "tool `m1`: meta must be a JSON object",
+    ]
+}

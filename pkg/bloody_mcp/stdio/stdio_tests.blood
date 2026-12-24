@@ -1,0 +1,125 @@
+namespace bloody_mcp.stdio
+
+@derive(std.Json, Copy)
+priv struct AddArgs {
+    a: i64
+    b: i64
+}
+
+/// A server with one tool that adds.
+priv layer Adder: bloody_mcp.Handler {
+    fn info() -> bloody_mcp.ServerInfo {
+        bloody_mcp.ServerInfo { implementation: bloody_mcp.Implementation { name: "test", version: "1.0.0" }, capabilities: bloody_mcp.ServerCapabilities {}.with_tools() }
+    }
+    fn call_tool(params: bloody_mcp.CallToolParams, mut _ctx: bloody_mcp.Context) -> bloody_mcp.CallToolResult fails { jsonrpc.RpcError } {
+        let args: AddArgs = params.args<AddArgs>()?
+        bloody_mcp.CallToolResult.text("${args.a + args.b}")
+    }
+}
+
+priv const META: str = r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}"#
+
+/// A request with `id` calling `method` with `params` (object members, without braces) and the
+/// 2026-07-28 `_meta`.
+priv fn req(id: str, method: str, params: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"$method\",\"params\":{$params${if params.is_empty() { "" } else { "," }}$META}}"
+}
+
+/// The success response to `id` whose result members, after the ones the server adds, are `body`.
+priv fn ok(id: str, body: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"result\":{\"resultType\":\"complete\",\"_meta\":{\"io.modelcontextprotocol/serverInfo\":{\"name\":\"test\",\"version\":\"1.0.0\"}},$body},\"id\":$id}"
+}
+
+/// A tool that waits until its request is cancelled, for up to five seconds.
+priv layer Patient: bloody_mcp.Handler needs { std.sys.Clock } {
+    fn info() -> bloody_mcp.ServerInfo {
+        bloody_mcp.ServerInfo { implementation: bloody_mcp.Implementation { name: "patient", version: "1.0.0" }, capabilities: bloody_mcp.ServerCapabilities { tools: .Some(bloody_mcp.ListChanged {}) } }
+    }
+
+    fn call_tool(params: bloody_mcp.CallToolParams, mut ctx: bloody_mcp.Context) -> bloody_mcp.CallToolResult fails { jsonrpc.RpcError } {
+        if params.name == "quick" { return bloody_mcp.CallToolResult.text("quick") }
+        for i in 0..500 {
+            if ctx.cancelled() { return bloody_mcp.CallToolResult.text("stopped") }
+            ctx.progress(i.to_f64(), .None, .None)
+            std.time.sleep(std.time.millis(10))
+        }
+        bloody_mcp.CallToolResult.text("waited")
+    }
+}
+
+/// Announces that its tools changed every 20 ms until the server stops.
+priv layer Watching: bloody_mcp.Handler needs { std.sys.Clock, std.tasks.Tasks } {
+    fn info() -> bloody_mcp.ServerInfo {
+        bloody_mcp.ServerInfo { implementation: bloody_mcp.Implementation { name: "watching", version: "1.0.0" }, capabilities: bloody_mcp.ServerCapabilities { tools: .Some(bloody_mcp.ListChanged { list_changed: .Some(true) }) } }
+    }
+
+    fn call_tool(params: bloody_mcp.CallToolParams, mut _ctx: bloody_mcp.Context) -> bloody_mcp.CallToolResult fails { jsonrpc.RpcError } {
+        std.time.sleep(std.time.millis(300))
+        bloody_mcp.CallToolResult.text(params.name.clone())
+    }
+
+    fn watch(w: bloody_mcp.Watch) {
+        while w.sleep(std.time.millis(20)) { w.announce(.ToolsListChanged) }
+    }
+}
+
+test "serve answers each line and skips notifications and blank lines" {
+    provide { Adder, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+        let input: str = req("1", "tools/call", r#""name":"add","arguments":{"a":1,"b":2}"#)
+        input.push("\r\n\n")
+        input.push(r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":99}}"#)
+        input.push("\n")
+        input.push(req("2", "tools/call", r#""name":"add","arguments":{"a":2,"b":2}"#))
+        std.sys.Stdio.Capture.feed_text(input)
+        serve()?
+        let lines: Vec<str> = []
+        for l in std.sys.Stdio.Capture.stdout_text()?.split("\n") { lines.push(l.clone()) }
+        lines.sort()
+        assert lines == ["", ok("1", r#""content":[{"type":"text","text":"3"}]"#), ok("2", r#""content":[{"type":"text","text":"4"}]"#)]
+    }
+}
+
+test "serve ends the connection on a line over MAX_LINE_BYTES" {
+    provide { Adder, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+        let long: std.bytes.Bytes = std.bytes.Bytes.new()
+        long.push_byte(' ')
+        while long.len() <= MAX_LINE_BYTES { long.push_bytes(long.clone().view_of()) }
+        std.sys.Stdio.Capture.feed_text(long.to_str() ?? "")
+        let ended: Option<std.sys.IoKind> = try { serve()?; .None } catch { std.sys.IoError { kind, .. } => .Some(kind) }
+        assert ended == .Some(.Invalid)
+    }
+}
+
+test "serve stops a cancelled request and sends no result for it" {
+    provide { Patient, std.sys.Clock.Live, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+        let input: str = r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"wait","_meta":{"progressToken":"p7","io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
+        input.push("\n")
+        input.push(req("8", "tools/call", r#""name":"quick""#))
+        input.push("\n")
+        input.push(r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7}}"#)
+        input.push("\n")
+        std.sys.Stdio.Capture.feed_text(input)
+        let started: i64 = std.time.wall_ns()
+        serve()?
+        assert std.time.wall_ns() - started < 4_000_000_000
+        let text: str = std.sys.Stdio.Capture.stdout_text()?
+        assert text.contains(r#""content":[{"type":"text","text":"quick"}]},"id":8}"#)
+        assert !text.contains("\"id\":7")
+        assert !text.contains("waited")
+    }
+}
+
+test "serve sends changes announced outside a request to listen streams" {
+    provide { Watching, std.sys.Clock.Live, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+        let input: str = r#"{"jsonrpc":"2.0","id":"l","method":"subscriptions/listen","params":{"notifications":{"toolsListChanged":true},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
+        input.push("\n")
+        input.push(req("1", "tools/call", r#""name":"slow""#))
+        input.push("\n")
+        std.sys.Stdio.Capture.feed_text(input)
+        serve()?
+        let text: str = std.sys.Stdio.Capture.stdout_text()?
+        assert text.contains("notifications/tools/list_changed")
+        assert text.contains(r#""text":"slow""#)
+        assert text.ends_with(r#"{"jsonrpc":"2.0","result":{"resultType":"complete","_meta":{"io.modelcontextprotocol/subscriptionId":"l"}},"id":"l"}"#.concat("\n"))
+    }
+}

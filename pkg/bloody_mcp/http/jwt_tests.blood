@@ -1,0 +1,10 @@
+namespace bloody_mcp.http
+
+test "a PKCS #8 key gives the public JWK of its scalar" {
+    let d: [u8; 32] = [0; 32]
+    for i in 0..32 { d[i] = (i + 1).to_u8() }
+    let pem: str = std.text.from_utf8(tls.p256_pkcs8_pem(d)?) ?? ""
+    let .Ok(k) = SigningKey.from_pem(pem) else { assert false; return }
+    assert k.public_jwk() == r#"{"crv":"P-256","kty":"EC","x":"UVw9brnjlrkE0_7Kf1T9zQzB6Ze_N13KUVrQpsO0A18","y":"RTa-OlDzGPv5pUdZAqIhUCvvDVfgjFOyzApW8X2fk1Q"}"#
+    assert SigningKey.from_pem("-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n").is_err()
+}

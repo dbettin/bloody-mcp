@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/dbettin/blood-mcp-sdk/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/dbettin/blood-mcp-sdk/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="https://github.com/dbettin/bloody-mcp/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/dbettin/bloody-mcp/actions/workflows/ci.yml/badge.svg"></a>
   <a href="https://modelcontextprotocol.io/specification/2026-07-28"><img alt="MCP 2026-07-28" src="https://img.shields.io/badge/MCP-2026--07--28-b91c1c"></a>
   <a href="https://github.com/anomalyco/blood"><img alt="Blood 0.0.22" src="https://img.shields.io/badge/Blood-0.0.22-7f1d1d"></a>
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-444"></a>
@@ -34,10 +34,10 @@ Only the 2026-07-28 spec is supported. Clients that open with `initialize` by de
 Add the SDK and its stdio transport to your project:
 
 ```sh
-blood pkg add github:dbettin/blood-mcp-sdk --branch=main --path=pkg/mcp --name=mcp \
+blood pkg add github:dbettin/bloody-mcp --branch=main --path=pkg/bloody_mcp --name=bloody_mcp \
   --caps=.Clock --caps=.Random --caps=.Scheduler
 blood pkg add jsonrpc
-blood pkg add github:dbettin/blood-mcp-sdk --branch=main --path=pkg/mcp/stdio --name=mcp.stdio \
+blood pkg add github:dbettin/bloody-mcp --branch=main --path=pkg/bloody_mcp/stdio --name=bloody_mcp.stdio \
   --caps=.Clock --caps=.Process --caps=.Random --caps=.Scheduler --caps=.Stdio
 ```
 
@@ -45,55 +45,55 @@ For HTTP and the extensions, see [Installation](docs/installation.md).
 
 ### Server
 
-Implement `mcp.Handler` and serve it:
+Implement `bloody_mcp.Handler` and serve it:
 
 ```rust
 namespace weather
 
-@derive(std.Json, mcp.Args)
+@derive(std.Json, bloody_mcp.Args)
 priv struct ForecastArgs {
     /// The city to forecast.
     city: str
 }
 
-priv layer Weather: mcp.Handler {
-    fn info() -> mcp.ServerInfo {
-        mcp.ServerInfo {
-            implementation: mcp.Implementation { name: "weather", version: "1.0.0" },
-            capabilities: mcp.ServerCapabilities {}.with_tools(),
+priv layer Weather: bloody_mcp.Handler {
+    fn info() -> bloody_mcp.ServerInfo {
+        bloody_mcp.ServerInfo {
+            implementation: bloody_mcp.Implementation { name: "weather", version: "1.0.0" },
+            capabilities: bloody_mcp.ServerCapabilities {}.with_tools(),
         }
     }
 
-    fn list_tools(_cursor: Option<str>, mut _ctx: mcp.Context) -> mcp.ListToolsResult fails { jsonrpc.RpcError } {
-        mcp.ListToolsResult { tools: [mcp.Tool.of<ForecastArgs>("forecast", "Gets the forecast for a city")] }
+    fn list_tools(_cursor: Option<str>, mut _ctx: bloody_mcp.Context) -> bloody_mcp.ListToolsResult fails { jsonrpc.RpcError } {
+        bloody_mcp.ListToolsResult { tools: [bloody_mcp.Tool.of<ForecastArgs>("forecast", "Gets the forecast for a city")] }
     }
 
-    fn call_tool(params: mcp.CallToolParams, mut ctx: mcp.Context) -> mcp.CallToolResult fails { jsonrpc.RpcError } {
+    fn call_tool(params: bloody_mcp.CallToolParams, mut ctx: bloody_mcp.Context) -> bloody_mcp.CallToolResult fails { jsonrpc.RpcError } {
         match params.name {
             "forecast" => {
                 let args: ForecastArgs = params.input<ForecastArgs>()?
-                mcp.CallToolResult.text("Sunny in ${args.city}")
+                bloody_mcp.CallToolResult.text("Sunny in ${args.city}")
             },
-            _ => fail mcp.unknown_tool(params.name),
+            _ => fail bloody_mcp.unknown_tool(params.name),
         }
     }
 }
 
 pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
-    provide { std.tasks.PoolTasks, Weather } { mcp.stdio.serve()? }
+    provide { std.tasks.PoolTasks, Weather } { bloody_mcp.stdio.serve()? }
 }
 ```
 
-`mcp.Args` writes the tool's input schema from `ForecastArgs`. To serve the same handler over HTTP, see [Serving](docs/http.md#serving).
+`bloody_mcp.Args` writes the tool's input schema from `ForecastArgs`. To serve the same handler over HTTP, see [Serving](docs/http.md#serving).
 
 ### Client
 
 Start a server and call its tool:
 
 ```rust
-let info = mcp.Implementation { name: "my-client", version: "1.0.0" }
-provide { mcp.ClientHandler.Refuse } {
-    let forecast: str = mcp.stdio.with_client(std.sys.command("/path/to/server"), info) { c =>
+let info = bloody_mcp.Implementation { name: "my-client", version: "1.0.0" }
+provide { bloody_mcp.ClientHandler.Refuse } {
+    let forecast: str = bloody_mcp.stdio.with_client(std.sys.command("/path/to/server"), info) { c =>
         c.call_tool("forecast", r#"{"city":"Oslo"}"#)?.text_content()
     }?
 }
@@ -103,13 +103,13 @@ provide { mcp.ClientHandler.Refuse } {
 
 | Package | What it has |
 |---|---|
-| [`mcp`](pkg/mcp) | Protocol types, `mcp.Handler` for servers and `mcp.Client` for clients |
-| [`mcp.stdio`](pkg/mcp/stdio) | The stdio transport |
-| [`mcp.http`](pkg/mcp/http) | Streamable HTTP server and client, OAuth and the authorization extensions |
-| [`mcp.ext.tasks`](pkg/mcp/ext/tasks) | Tool calls that finish later |
-| [`mcp.ext.skills`](pkg/mcp/ext/skills) | Skill folders a server offers to the client's model |
-| [`mcp.ext.events`](pkg/mcp/ext/events) | Events by polling, push stream or webhook |
-| [`mcp.ext.apps`](pkg/mcp/ext/apps) | Tools with a user interface |
+| [`bloody_mcp`](pkg/bloody_mcp) | Protocol types, `bloody_mcp.Handler` for servers and `bloody_mcp.Client` for clients |
+| [`bloody_mcp.stdio`](pkg/bloody_mcp/stdio) | The stdio transport |
+| [`bloody_mcp.http`](pkg/bloody_mcp/http) | Streamable HTTP server and client, OAuth and the authorization extensions |
+| [`bloody_mcp.ext.tasks`](pkg/bloody_mcp/ext/tasks) | Tool calls that finish later |
+| [`bloody_mcp.ext.skills`](pkg/bloody_mcp/ext/skills) | Skill folders a server offers to the client's model |
+| [`bloody_mcp.ext.events`](pkg/bloody_mcp/ext/events) | Events by polling, push stream or webhook |
+| [`bloody_mcp.ext.apps`](pkg/bloody_mcp/ext/apps) | Tools with a user interface |
 
 ## Documentation
 

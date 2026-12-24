@@ -1,15 +1,15 @@
 # HTTP and authorization
 
-`mcp.http` implements the 2026-07-28 Streamable HTTP transport. The protocol is stateless: each JSON-RPC message is its own `POST`, and there are no sessions or `Mcp-Session-Id`.
+`bloody_mcp.http` implements the 2026-07-28 Streamable HTTP transport. The protocol is stateless: each JSON-RPC message is its own `POST`, and there are no sessions or `Mcp-Session-Id`.
 
 ## Serving
 
 This serves the README's [`Weather` handler](../README.md#server) at `http://127.0.0.1:8000/mcp`:
 
 ```rust
-pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, mcp.http.Hooks } {
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, bloody_mcp.http.Hooks } {
     try {
-        provide { std.tasks.PoolTasks, Weather } { mcp.http.serve(8000)? }
+        provide { std.tasks.PoolTasks, Weather } { bloody_mcp.http.serve(8000)? }
         0
     } catch {
         std.sys.IoError { kind, path } => {
@@ -21,9 +21,9 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Cl
 }
 ```
 
-The function that calls `serve` lists `mcp.http.Hooks` in its `needs`; the program root fills it with `Hooks.None` unless an extension, such as events, provides its own.
+The function that calls `serve` lists `bloody_mcp.http.Hooks` in its `needs`; the program root fills it with `Hooks.None` unless an extension, such as events, provides its own.
 
-`serve` listens on loopback and answers `POST /mcp`. Pass `mcp.http.Options` to change it:
+`serve` listens on loopback and answers `POST /mcp`. Pass `bloody_mcp.http.Options` to change it:
 
 | Field | Default | Meaning |
 |---|---|---|
@@ -32,12 +32,12 @@ The function that calls `serve` lists `mcp.http.Hooks` in its `needs`; the progr
 | `allowed_hosts` | none | Host names allowed in the `Host` header besides loopback ones. Any other gets `403`. A server reached by name, such as `mcp.example.com`, lists it here. |
 | `allowed_origins` | none | Browser origins allowed besides loopback ones. Any other `Origin` gets `403`, which blocks DNS rebinding. The endpoint sends no CORS headers, so a page on another origin needs a proxy that adds them. |
 | `auth` | none | Require bearer tokens (below). |
-| `workers` | 16 | Requests each server thread runs at once on worker tasks, up to `mcp.http.HTTP_WORKERS`. `0` runs handlers on the server thread (below). |
+| `workers` | 16 | Requests each server thread runs at once on worker tasks, up to `bloody_mcp.http.HTTP_WORKERS`. `0` runs handlers on the server thread (below). |
 
 A server for other machines sets both `address` and `allowed_hosts`:
 
 ```rust
-mcp.http.serve(8000, mcp.http.Options { address: "0.0.0.0", allowed_hosts: ["mcp.example.com"] })?
+bloody_mcp.http.serve(8000, bloody_mcp.http.Options { address: "0.0.0.0", allowed_hosts: ["mcp.example.com"] })?
 ```
 
 The HTTP client is stricter about where it connects: it allows plain `http://` and private addresses only for a loopback URL ([Clients](clients.md#over-http)).
@@ -49,24 +49,24 @@ With `workers: 0`, handlers run on the server thread instead. That serves about 
 To use every core, call `serve_parallel` with a thread count:
 
 ```rust
-provide { std.tasks.PoolTasks, Notes } { mcp.http.serve_parallel(8000, std.tasks.Tasks.width())? }
+provide { std.tasks.PoolTasks, Notes } { bloody_mcp.http.serve_parallel(8000, std.tasks.Tasks.width())? }
 ```
 
 Each thread accepts its own connections on the same port (`SO_REUSEPORT`), and all of them call the same handler, so a handler layer may keep state only in `std.sync` types such as `Mutex`. A change notification reaches listen streams on the same thread at once and those on other threads within 20 ms. `serve_parallel_authorized` is the version that checks tokens.
 
 ### In your own server
 
-To serve MCP next to your own pages, provide the `mcp.http.Endpoint` layer in your `http` server and send it the requests for its path. With `workers: 0` it runs handlers on the server thread, so it needs no worker lane and leaves yours free for other routes:
+To serve MCP next to your own pages, provide the `bloody_mcp.http.Endpoint` layer in your `http` server and send it the requests for its path. With `workers: 0` it runs handlers on the server thread, so it needs no worker lane and leaves yours free for other routes:
 
 ```rust
 provide {
     Notes,
-    mcp.http.Hooks.None,
-    mcp.http.Tokens.None,
-    mcp.http.Fanout.None,
-    mcp.http.Listeners.Local,
-    mcp.http.Runner.Pool,
-    mcp.http.Endpoint(mcp.http.Options { workers: 0, allowed_hosts: ["mcp.example.com"] }),
+    bloody_mcp.http.Hooks.None,
+    bloody_mcp.http.Tokens.None,
+    bloody_mcp.http.Fanout.None,
+    bloody_mcp.http.Listeners.Local,
+    bloody_mcp.http.Runner.Pool,
+    bloody_mcp.http.Endpoint(bloody_mcp.http.Options { workers: 0, allowed_hosts: ["mcp.example.com"] }),
     http.WorkerLane.None,
     http.PipeLane.None,
     http.Ticker.None,
@@ -77,9 +77,9 @@ provide {
 
 The function needs `http.SseHub`; provide `http.SseHub.Memory(http.SseHubConfig {})` at the program root. List every public host name in `allowed_hosts`, or requests to it get `403`.
 
-To run handlers on workers instead, provide `mcp.http.Lane(options)` as the `http.WorkerLane` and fork `mcp.http.run_requests(options)` in the same scope as the server. Call `mcp.http.stop_requests()` when the server returns, so the workers end. `Handler.watch` runs only if you also fork `mcp.watch_changes`.
+To run handlers on workers instead, provide `bloody_mcp.http.Lane(options)` as the `http.WorkerLane` and fork `bloody_mcp.http.run_requests(options)` in the same scope as the server. Call `bloody_mcp.http.stop_requests()` when the server returns, so the workers end. `Handler.watch` runs only if you also fork `bloody_mcp.watch_changes`.
 
-`mcp.http.answer` answers a single request body without a server, which is how the tests drive it.
+`bloody_mcp.http.answer` answers a single request body without a server, which is how the tests drive it.
 
 ## What the endpoint checks
 
@@ -107,14 +107,14 @@ Header values must be printable ASCII; anything else arrives base64-encoded as `
 
 | Limit | Value | What happens past it |
 |---|---|---|
-| `mcp.stdio.MAX_LINE_BYTES`, one stdio line, both sides | 16 MiB | the connection ends with an `Invalid` I/O error |
-| `mcp.http.MAX_JSON_BODY`, a JSON response the HTTP client reads | 16 MiB | the request fails with `PayloadTooLarge` |
+| `bloody_mcp.stdio.MAX_LINE_BYTES`, one stdio line, both sides | 16 MiB | the connection ends with an `Invalid` I/O error |
+| `bloody_mcp.http.MAX_JSON_BODY`, a JSON response the HTTP client reads | 16 MiB | the request fails with `PayloadTooLarge` |
 | A response from an authorization server | 1 MiB | authorization fails |
-| `mcp.MAX_ARGUMENTS`, arguments to `prompts/get` or `completion/complete` | 256 | `-32602` Invalid params |
-| `mcp.MAX_INPUT_ROUNDS`, `input_required` rounds per request | 10 | the client gives up |
+| `bloody_mcp.MAX_ARGUMENTS`, arguments to `prompts/get` or `completion/complete` | 256 | `-32602` Invalid params |
+| `bloody_mcp.MAX_INPUT_ROUNDS`, `input_required` rounds per request | 10 | the client gives up |
 | Requests waiting for a worker, per server thread | 64 requests or 64 MiB | `503` with `Retry-After` |
-| `mcp.MAX_RESOURCE_SUBSCRIPTIONS`, resource URIs in one `subscriptions/listen` | 256 | `-32602` Invalid params |
-| `mcp.STATE_TTL`, how long sealed `requestState` stays valid | 10 minutes | `-32602` Invalid params |
+| `bloody_mcp.MAX_RESOURCE_SUBSCRIPTIONS`, resource URIs in one `subscriptions/listen` | 256 | `-32602` Invalid params |
+| `bloody_mcp.STATE_TTL`, how long sealed `requestState` stays valid | 10 minutes | `-32602` Invalid params |
 
 ## Responses
 
@@ -125,14 +125,14 @@ A request is answered with one JSON object. When the client accepts `text/event-
 Set `auth` and call `serve_authorized` to require an OAuth access token on every request:
 
 ```rust
-let auth = mcp.http.Auth {
+let auth = bloody_mcp.http.Auth {
     resource: "https://notes.example.com/mcp",
     authorization_servers: ["https://auth.example.com"],
     scopes_supported: ["notes:read", "notes:write"],
     required_scopes: ["notes:read"],
 }
 provide { std.tasks.PoolTasks, Notes, CheckTokens } {
-    mcp.http.serve_authorized(8000, mcp.http.Options { auth: .Some(auth) })?
+    bloody_mcp.http.serve_authorized(8000, bloody_mcp.http.Options { auth: .Some(auth) })?
 }
 ```
 
@@ -143,13 +143,13 @@ The endpoint then:
 - answers a token missing a required scope with `403`;
 - puts a `WWW-Authenticate` header on both that points clients at the metadata.
 
-Tokens are checked by the `mcp.http.Tokens` service. Implement it to introspect the token at your authorization server or to verify a signed JWT:
+Tokens are checked by the `bloody_mcp.http.Tokens` service. Implement it to introspect the token at your authorization server or to verify a signed JWT:
 
 ```rust
-priv layer CheckTokens: mcp.http.Tokens {
-    fn verify(token: str) -> mcp.AuthInfo fails { mcp.http.TokenError } {
+priv layer CheckTokens: bloody_mcp.http.Tokens {
+    fn verify(token: str) -> bloody_mcp.AuthInfo fails { bloody_mcp.http.TokenError } {
         // look the token up
-        mcp.AuthInfo {
+        bloody_mcp.AuthInfo {
             token: token.clone(),
             client_id: "my-app",
             subject: "user-42",
@@ -161,18 +161,18 @@ priv layer CheckTokens: mcp.http.Tokens {
 }
 ```
 
-The default layer, `mcp.http.Tokens.None`, refuses every token. A handler reads the verified token with `ctx.auth_info()`.
+The default layer, `bloody_mcp.http.Tokens.None`, refuses every token. A handler reads the verified token with `ctx.auth_info()`.
 
-If your authorization server issues JWT access tokens (RFC 9068), `mcp.http.Tokens.Jwt` checks them against the keys it publishes:
+If your authorization server issues JWT access tokens (RFC 9068), `bloody_mcp.http.Tokens.Jwt` checks them against the keys it publishes:
 
 ```rust
-let trust = mcp.http.Trust {
+let trust = bloody_mcp.http.Trust {
     issuer: "https://auth.example.com",
     audience: "https://notes.example.com/mcp",
-    keys: mcp.http.KeySet.fetch("https://auth.example.com/.well-known/jwks.json")?,
+    keys: bloody_mcp.http.KeySet.fetch("https://auth.example.com/.well-known/jwks.json")?,
 }
-provide { std.tasks.PoolTasks, Notes, mcp.http.Tokens.Jwt(trust) } {
-    mcp.http.serve_authorized(8000, mcp.http.Options { auth: .Some(auth) })?
+provide { std.tasks.PoolTasks, Notes, bloody_mcp.http.Tokens.Jwt(trust) } {
+    bloody_mcp.http.serve_authorized(8000, bloody_mcp.http.Options { auth: .Some(auth) })?
 }
 ```
 

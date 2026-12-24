@@ -1,0 +1,10 @@
+/// `bloody_mcp.ext.skills`: the skills extension (unofficial, from a draft SEP that may change), for
+/// servers that offer skills and clients that read them.
+Package {
+    name: "bloody_mcp.ext.skills"
+    deps: [
+        Dep { name: "bloody_mcp", caps: [.Clock, .Random, .Scheduler] }
+        Dep { name: "jsonrpc", source: .Blood }
+        Dep { name: "yaml", source: .Blood }
+    ]
+}

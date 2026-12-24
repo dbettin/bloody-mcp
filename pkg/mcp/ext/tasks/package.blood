@@ -1,9 +1,0 @@
-/// `mcp.ext.tasks`: the tasks extension (unofficial, from a draft SEP that may change). A tool
-/// call returns at once and the client polls for its result.
-Package {
-    name: "mcp.ext.tasks"
-    deps: [
-        Dep { name: "mcp", caps: [.Clock, .Random, .Scheduler] }
-        Dep { name: "jsonrpc", source: .Blood }
-    ]
-}

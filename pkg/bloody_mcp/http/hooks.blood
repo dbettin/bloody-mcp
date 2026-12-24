@@ -1,0 +1,30 @@
+/// What an extension adds to the endpoint: the input schemas behind `Mcp-Param-*` headers on its
+/// methods, and long-lived SSE answers to requests it streams.
+namespace bloody_mcp.http
+
+/// The messages a stream has ready, and whether it has ended after them.
+@derive(Eq, Show)
+pub struct Pulled {
+    /// JSON-RPC messages, oldest first.
+    pub messages: Vec<str> = []
+    pub done: bool = false
+}
+
+/// Extension hooks for [[Endpoint]]. A handler answers a request with a stream through
+/// `bloody_mcp.Context.stream`; the endpoint then sends it as an SSE response, pulling its messages
+/// every reactor turn until it ends or the client goes away.
+pub service Hooks default Hooks.None {
+    /// The input schema whose `x-mcp-header` arguments a request to `method` that names `name`
+    /// must mirror in `Mcp-Param-*` headers; `.None` when it has none. Tools are checked
+    /// without this.
+    fn param_schema(_method: str, _name: str) -> Option<str> { .None }
+    /// The messages of stream `id` ready to send.
+    fn pull(_id: u64) -> Pulled { Pulled { done: true } }
+    /// The client went away from stream `id`.
+    fn close(_id: u64) {}
+    /// How often, in milliseconds, the server should wake to pull streams when nothing else
+    /// happens; `.None` when nothing streams.
+    fn tick_ms() -> Option<u64> { .None }
+}
+
+pub layer Hooks.None: Hooks {}

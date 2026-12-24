@@ -17,12 +17,12 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Process } {
     let tool: str = args.get_cloned(1) ?? ""
     let arguments: str = args.get_cloned(2) ?? "{}"
     let cmd: std.sys.Command = std.sys.command(server)
-    let info: mcp.Implementation = mcp.Implementation { name: "blood-stdio-client", version: "0.1.0" }
+    let info: bloody_mcp.Implementation = bloody_mcp.Implementation { name: "blood-stdio-client", version: "0.1.0" }
     let elicit: Option<str> = std.sys.Env.var("MCP_ELICIT")
     let capabilities: str = if elicit.is_some() { r#"{"elicitation":{}}"# } else { "{}" }
     let report: Result<str, str> = try {
         provide { Elicit(move elicit) } {
-            .Ok(mcp.stdio.with_client(cmd, info) { c => run(mut c, capabilities, tool, arguments)? }?)
+            .Ok(bloody_mcp.stdio.with_client(cmd, info) { c => run(mut c, capabilities, tool, arguments)? }?)
         }
     } catch {
         jsonrpc.Error { message, code, .. } => .Err("$message (code $code)"),
@@ -41,8 +41,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Process } {
 }
 
 /// Answers elicitation requests with `reply`, when there is one.
-priv layer Elicit(move reply: Option<str>): mcp.ClientHandler {
-    fn answer(request: mcp.InputRequest) -> str fails { jsonrpc.RpcError } {
+priv layer Elicit(move reply: Option<str>): bloody_mcp.ClientHandler {
+    fn answer(request: bloody_mcp.InputRequest) -> str fails { jsonrpc.RpcError } {
         if request.method == "elicitation/create" && reply is .Some(text) { return text.clone() }
         fail jsonrpc.RpcError.method_not_found_name(request.method)
     }
@@ -50,10 +50,10 @@ priv layer Elicit(move reply: Option<str>): mcp.ClientHandler {
 
 /// Lists the server's tools, resources and prompts, then calls `tool` with `arguments` when it
 /// is named.
-priv fn run(mut c: mcp.Client<mcp.stdio.ChildProcess>, capabilities: str, tool: str, arguments: str) -> str needs { mcp.ClientHandler } fails { jsonrpc.Error, std.sys.IoError } {
+priv fn run(mut c: bloody_mcp.Client<bloody_mcp.stdio.ChildProcess>, capabilities: str, tool: str, arguments: str) -> str needs { bloody_mcp.ClientHandler } fails { jsonrpc.Error, std.sys.IoError } {
     c = c.with_capabilities(capabilities)
-    let found: mcp.DiscoverResult = c.discover()?
-    let server: mcp.Implementation = c.server_info() ?? mcp.Implementation { name: "?", version: "?" }
+    let found: bloody_mcp.DiscoverResult = c.discover()?
+    let server: bloody_mcp.Implementation = c.server_info() ?? bloody_mcp.Implementation { name: "?", version: "?" }
     let out: str = "server: ${server.name} ${server.version} (protocol ${std.text.join(found.supported_versions, ", ")})\n"
     for t in c.list_tools()?.tools {
         out.push("tool: ${t.name}: ${t.description ?? ""}\n")
@@ -65,7 +65,7 @@ priv fn run(mut c: mcp.Client<mcp.stdio.ChildProcess>, capabilities: str, tool: 
         for p in c.list_prompts()?.prompts { out.push("prompt: ${p.name}\n") }
     }
     if tool.is_empty() { return out }
-    let result: mcp.CallToolResult = c.call_tool(tool, arguments)?
+    let result: bloody_mcp.CallToolResult = c.call_tool(tool, arguments)?
     let failed: bool = result.is_error ?? false
     for block in result.content {
         if block is .Text { text, .. } {
