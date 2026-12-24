@@ -2,7 +2,7 @@
 
 ## Reporting a problem
 
-Report security problems privately through [GitHub's private vulnerability reporting](https://github.com/dbettin/blood-mcp-sdk/security/advisories/new), not in a public issue.
+Email security problems to [daveb@flurrydev.ai](mailto:daveb@flurrydev.ai). Please don't open a public issue for them.
 
 ## What to know before you deploy
 
