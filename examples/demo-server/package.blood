@@ -1,9 +1,10 @@
 Package {
-    name: "stdio_client"
+    name: "demo-server"
     version: "0.1.0"
-    entry: "stdio_client.main"
+    entry: "demo_server.main"
     deps: [
         Dep { name: "mcp" }
         Dep { name: "mcp.stdio", caps: [.Clock, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "mcp.http", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]
 }

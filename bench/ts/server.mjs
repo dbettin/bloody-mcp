@@ -1,4 +1,4 @@
-// The `add` tool from examples/demo_server, served over Streamable HTTP with the TypeScript SDK.
+// The `add` tool from examples/demo-server, served over Streamable HTTP with the TypeScript SDK.
 // Usage: node server.mjs PORT
 import { createServer } from 'node:http';
 import { localhostHostValidation, localhostOriginValidation, toNodeHandler } from '@modelcontextprotocol/node';

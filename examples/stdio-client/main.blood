@@ -11,7 +11,7 @@ namespace stdio_client
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Process } {
     let args: Vec<str> = std.os.args()
     let .Some(server) = args.get_cloned(0) else {
-        std.sys.Stdio.eprintln("usage: stdio_client SERVER [TOOL] [ARGUMENTS_JSON]")
+        std.sys.Stdio.eprintln("usage: stdio-client SERVER [TOOL] [ARGUMENTS_JSON]")
         return 2
     }
     let tool: str = args.get_cloned(1) ?? ""
@@ -34,7 +34,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Process } {
             0
         },
         .Err(message) => {
-            std.sys.Stdio.eprintln("stdio_client: $message")
+            std.sys.Stdio.eprintln("stdio-client: $message")
             1
         },
     }

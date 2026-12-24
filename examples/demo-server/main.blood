@@ -169,14 +169,14 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Pol
     let args: Vec<str> = std.os.args()
     let http_port: Option<str> = if args.len() == 2 && args[0] == "--http" { .Some(args[1].clone()) } else { .None }
     if args.len() > 0 && http_port.is_none() {
-        std.sys.Stdio.eprintln("usage: demo_server [--http PORT]")
+        std.sys.Stdio.eprintln("usage: demo-server [--http PORT]")
         return 2
     }
     let served: Result<(), str> = try {
         provide { std.tasks.PoolTasks, Demo } {
             if http_port is .Some(text) {
                 let port: u16 = std.num.parse_u64(text)?.to_u16()
-                std.sys.Stdio.eprintln("demo_server: serving MCP at http://127.0.0.1:$port/mcp")
+                std.sys.Stdio.eprintln("demo-server: serving MCP at http://127.0.0.1:$port/mcp")
                 {
                     let threads: u64 = if std.sys.Env.var("DEMO_THREADS") is .Some(n) { std.num.parse_u64(n)? } else { std.tasks.Tasks.width() }
                     let workers: u64 = if std.sys.Env.var("DEMO_WORKERS") is .Some(n) { std.num.parse_u64(n)? } else { mcp.http.HTTP_WORKERS }
@@ -203,7 +203,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Pol
         std.Overflow { .. } => .Err("PORT is too large"),
     }
     if served is .Err(message) {
-        std.sys.Stdio.eprintln("demo_server: $message")
+        std.sys.Stdio.eprintln("demo-server: $message")
         return 1
     }
     0

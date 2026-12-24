@@ -27,7 +27,7 @@ The machine was a 4-vCPU Linux sandbox (Intel Xeon, 2.6 GHz) with 8 GB of memory
 
 | Server | Code | Settings |
 |---|---|---|
-| Blood | [examples/demo_server](../examples/demo_server/main.blood) | `blood build demo_server.main`, Blood 0.0.20; `serve_parallel` with one thread per CPU, `DEMO_THREADS=1` for one server thread, or `DEMO_WORKERS=0` for handlers on the server threads |
+| Blood | [examples/demo-server](../examples/demo-server/main.blood) | `blood build demo_server.main`, Blood 0.0.20; `serve_parallel` with one thread per CPU, `DEMO_THREADS=1` for one server thread, or `DEMO_WORKERS=0` for handlers on the server threads |
 | TypeScript | [bench/ts/server.mjs](../bench/ts/server.mjs) | `createMcpHandler` with `@modelcontextprotocol/node` |
 | Rust | [bench/rust/src/main.rs](../bench/rust/src/main.rs) | `StreamableHttpService`, stateless, JSON responses, release build with LTO |
 

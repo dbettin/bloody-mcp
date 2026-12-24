@@ -7,7 +7,7 @@ namespace conformance_client
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Dns, std.sys.Random } {
     let args: Vec<str> = std.os.args()
     let .Some(url) = args.get_cloned(args.len() - 1) else {
-        std.sys.Stdio.eprintln("usage: MCP_CONFORMANCE_SCENARIO=NAME conformance_client URL")
+        std.sys.Stdio.eprintln("usage: MCP_CONFORMANCE_SCENARIO=NAME conformance-client URL")
         return 2
     }
     let scenario: str = std.sys.Env.var("MCP_CONFORMANCE_SCENARIO") ?? ""
@@ -28,7 +28,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Pol
         _ => .Err("the HTTP request failed"),
     }
     if ran is .Err(message) {
-        std.sys.Stdio.eprintln("conformance_client: $message")
+        std.sys.Stdio.eprintln("conformance-client: $message")
         return 1
     }
     0

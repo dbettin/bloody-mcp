@@ -2,7 +2,6 @@
 /// call returns at once and the client polls for its result.
 Package {
     name: "mcp.ext.tasks"
-    version: "0.3.0"
     deps: [
         Dep { name: "mcp", caps: [.Clock, .Random, .Scheduler] }
         Dep { name: "jsonrpc", source: .Blood }

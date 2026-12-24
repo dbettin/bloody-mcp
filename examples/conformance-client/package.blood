@@ -1,5 +1,5 @@
 Package {
-    name: "conformance_client"
+    name: "conformance-client"
     version: "0.1.0"
     entry: "conformance_client.main"
     deps: [

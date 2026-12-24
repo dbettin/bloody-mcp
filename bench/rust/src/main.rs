@@ -1,4 +1,4 @@
-// The `add` tool from examples/demo_server, served over Streamable HTTP with rmcp.
+// The `add` tool from examples/demo-server, served over Streamable HTTP with rmcp.
 // Usage: bench-server PORT
 use std::borrow::Cow;
 

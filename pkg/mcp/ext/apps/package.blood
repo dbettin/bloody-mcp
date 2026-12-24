@@ -2,7 +2,6 @@
 /// HTML view in the client.
 Package {
     name: "mcp.ext.apps"
-    version: "0.3.0"
     deps: [
         Dep { name: "mcp", caps: [.Clock, .Random, .Scheduler] }
         Dep { name: "jsonrpc", source: .Blood }

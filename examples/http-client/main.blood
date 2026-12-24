@@ -11,7 +11,7 @@ namespace http_client
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Dns, std.sys.Random } {
     let args: Vec<str> = std.os.args()
     let .Some(url) = args.get_cloned(0) else {
-        std.sys.Stdio.eprintln("usage: http_client URL [TOOL [ARGS_JSON] | --listen [COUNT]]")
+        std.sys.Stdio.eprintln("usage: http-client URL [TOOL [ARGS_JSON] | --listen [COUNT]]")
         return 2
     }
     let what: str = args.get_cloned(1) ?? ""
@@ -37,7 +37,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Pol
         _ => .Err("the HTTP request failed"),
     }
     if ran is .Err(message) {
-        std.sys.Stdio.eprintln("http_client: $message")
+        std.sys.Stdio.eprintln("http-client: $message")
         return 1
     }
     0

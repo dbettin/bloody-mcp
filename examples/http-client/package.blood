@@ -1,5 +1,5 @@
 Package {
-    name: "http_client"
+    name: "http-client"
     version: "0.1.0"
     entry: "http_client.main"
     deps: [

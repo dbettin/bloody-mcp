@@ -2,7 +2,6 @@
 /// poll, push and webhook delivery for servers and clients.
 Package {
     name: "mcp.ext.events"
-    version: "0.3.0"
     deps: [
         Dep { name: "mcp", caps: [.Clock, .Random, .Scheduler] }
         Dep { name: "mcp.http", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
