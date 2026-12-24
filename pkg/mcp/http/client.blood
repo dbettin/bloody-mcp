@@ -167,29 +167,18 @@ priv fn Client.send<R: std.Json>(
     let sent: str = params.clone()
     let extra: Vec<(str, str)> = c.headers.clone()
     for h in headers { extra.push(h.clone()) }
-    let authorized: bool = false
+    let tries: AuthTries = AuthTries {}
     for _ in 0..mcp.MAX_INPUT_ROUNDS {
         let out: mcp.Outgoing = c.caller.start(method, sent, progress)?
         let s: http.HttpStream = http.HttpStream.open(post(c.url, out.message, http.ClientTimeout.streaming(), c.with_token(extra)?)?, c.config)?
         defer http.HttpStream.close(move s)
-        if s.status() == 401 && c.take_dpop_nonce(s) { continue }
-        if s.status() == 401 || s.status() == 403 {
-            if authorized || c.oauth.is_none() { fail auth_error(method, s.status(), s.header("WWW-Authenticate")) }
-            authorized = true
-            c.reauthorize(s.status(), s.header("WWW-Authenticate"))?
-            continue
-        }
-        if !s.is_ok() && !carries_messages(s) { fail http_status_error(method, s.status()) }
+        if c.must_resend(s, method, mut tries)? { continue }
         let reader: Reader = Reader.new(s.header("Content-Type") ?? "")
         let needed: Option<mcp.InputRequired> = .None
         let resend: bool = false
         while needed.is_none() && !resend {
             let chunk: Option<Vec<u8>> = s.next_chunk()?
-            let messages: Vec<str> = match chunk {
-                .Some(bytes) => reader.feed(bytes)?,
-                .None => reader.finish(),
-            }
-            for m in messages {
+            for m in reader.next(chunk)? {
                 match c.caller.receive<R>(out, m)? {
                     .Result(r) => return r,
                     .Notification(n) => on_notification(n),
@@ -205,7 +194,7 @@ priv fn Client.send<R: std.Json>(
         }
         if needed is .Some(i) { sent = c.caller.retry(sent, i)? }
     }
-    fail jsonrpc.Error { kind: .InvalidResponse, message: "the server kept asking for input on `$method`" }
+    fail protocol_error("the server kept asking for input on `$method`")
 }
 
 /// Opens a `subscriptions/listen` stream asking for the notifications in `filter`, and passes
@@ -217,54 +206,34 @@ pub fn Client.listen(
     filter: mcp.SubscriptionFilter,
     on_notification: jsonrpc.Notification -> bool,
 ) needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
-    c.listen_once(filter, false, false, on_notification)?
-}
-
-priv fn Client.listen_once(
-    mut c: Client,
-    filter: mcp.SubscriptionFilter,
-    retried: bool,
-    nonced: bool,
-    on_notification: jsonrpc.Notification -> bool,
-) needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
     let params: str = std.json.encode(mcp.ListenParams { notifications: filter.clone() })
-    let out: mcp.Outgoing = c.caller.start("subscriptions/listen", params)?
-    let wait: http.ClientTimeout = http.ClientTimeout { connect_ms: 10_000, headers_ms: 120_000, total_ms: 0, idle_ms: 0 }
-    let s: http.HttpStream = http.HttpStream.open(post(c.url, out.message, wait, c.with_token(c.headers)?)?, c.config)?
-    defer http.HttpStream.close(move s)
-    // One retry with a new DPoP nonce before and after reauthorizing; a server that sends a new
-    // nonce every time would otherwise keep the client retrying.
-    if s.status() == 401 && !nonced && c.take_dpop_nonce(s) { return c.listen_once(filter, retried, true, on_notification)? }
-    if (s.status() == 401 || s.status() == 403) && c.oauth.is_some() && !retried {
-        c.reauthorize(s.status(), s.header("WWW-Authenticate"))?
-        return c.listen_once(filter, true, false, on_notification)?
-    }
-    if s.status() == 401 || s.status() == 403 { fail auth_error("subscriptions/listen", s.status(), s.header("WWW-Authenticate")) }
-    if !s.is_ok() && !carries_messages(s) { fail http_status_error("subscriptions/listen", s.status()) }
-    let reader: Reader = Reader.new(s.header("Content-Type") ?? "")
+    let tries: AuthTries = AuthTries {}
     loop {
-        let chunk: Option<Vec<u8>> = s.next_chunk()?
-        let messages: Vec<str> = match chunk {
-            .Some(bytes) => reader.feed(bytes)?,
-            .None => reader.finish(),
-        }
-        for m in messages {
-            match c.caller.receive<std.json.Value>(out, m)? {
-                .Notification(n) => {
-                    if !on_notification(n) {
-                        s.abort()
-                        return
-                    }
-                },
-                .Result(_) => return,
-                .InputRequired(_) => fail jsonrpc.Error { kind: .InvalidResponse, message: "the server asked for input on `subscriptions/listen`" },
-                .Resend => fail jsonrpc.Error { kind: .InvalidResponse, message: "the server refused this client's protocol version on `subscriptions/listen`" },
-                .Other => (),
+        let out: mcp.Outgoing = c.caller.start("subscriptions/listen", params)?
+        let s: http.HttpStream = http.HttpStream.open(post(c.url, out.message, LONG_POLL, c.with_token(c.headers)?)?, c.config)?
+        defer http.HttpStream.close(move s)
+        if c.must_resend(s, "subscriptions/listen", mut tries)? { continue }
+        let reader: Reader = Reader.new(s.header("Content-Type") ?? "")
+        loop {
+            let chunk: Option<Vec<u8>> = s.next_chunk()?
+            for m in reader.next(chunk)? {
+                match c.caller.receive<std.json.Value>(out, m)? {
+                    .Notification(n) => {
+                        if !on_notification(n) {
+                            s.abort()
+                            return
+                        }
+                    },
+                    .Result(_) => return,
+                    .InputRequired(_) => fail protocol_error("the server asked for input on `subscriptions/listen`"),
+                    .Resend => fail protocol_error("the server refused this client's protocol version on `subscriptions/listen`"),
+                    .Other => (),
+                }
             }
-        }
-        if chunk.is_none() {
-            if !s.is_ok() { fail http_status_error("subscriptions/listen", s.status()) }
-            return
+            if chunk.is_none() {
+                if !s.is_ok() { fail http_status_error("subscriptions/listen", s.status()) }
+                return
+            }
         }
     }
 }
@@ -291,29 +260,25 @@ pub fn Client.stream(
     first_wait_ms: u64,
     on_notification: jsonrpc.Notification -> Option<u64>,
 ) -> StreamEnd needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, mcp.ClientHandler, std.tasks.Tasks } fails { jsonrpc.Error, http.ClientError } {
-    c.stream_once(method, params, first_wait_ms, false, false, on_notification)?
+    let tries: AuthTries = AuthTries {}
+    loop {
+        let out: mcp.Outgoing = c.caller.start(method, params)?
+        let s: http.HttpStream = http.HttpStream.open(post(c.url, out.message, LONG_POLL, c.with_token(c.headers)?)?, c.config)?
+        defer http.HttpStream.close(move s)
+        if c.must_resend(s, method, mut tries)? { continue }
+        return c.read_stream(mut s, out, method, first_wait_ms, on_notification)?
+    }
 }
 
-priv fn Client.stream_once(
+/// Reads the response to a [[Client.stream]] request until it ends, stops or goes silent.
+priv fn Client.read_stream(
     mut c: Client,
+    mut s: http.HttpStream,
+    out: mcp.Outgoing,
     method: str,
-    params: str,
     first_wait_ms: u64,
-    retried: bool,
-    nonced: bool,
     on_notification: jsonrpc.Notification -> Option<u64>,
-) -> StreamEnd needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, mcp.ClientHandler, std.tasks.Tasks } fails { jsonrpc.Error, http.ClientError } {
-    let out: mcp.Outgoing = c.caller.start(method, params)?
-    let wait: http.ClientTimeout = http.ClientTimeout { connect_ms: 10_000, headers_ms: 120_000, total_ms: 0, idle_ms: 0 }
-    let s: http.HttpStream = http.HttpStream.open(post(c.url, out.message, wait, c.with_token(c.headers)?)?, c.config)?
-    defer http.HttpStream.close(move s)
-    if s.status() == 401 && !nonced && c.take_dpop_nonce(s) { return c.stream_once(method, params, first_wait_ms, retried, true, on_notification)? }
-    if (s.status() == 401 || s.status() == 403) && c.oauth.is_some() && !retried {
-        c.reauthorize(s.status(), s.header("WWW-Authenticate"))?
-        return c.stream_once(method, params, first_wait_ms, true, false, on_notification)?
-    }
-    if s.status() == 401 || s.status() == 403 { fail auth_error(method, s.status(), s.header("WWW-Authenticate")) }
-    if !s.is_ok() && !carries_messages(s) { fail http_status_error(method, s.status()) }
+) -> StreamEnd needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { jsonrpc.Error, http.ClientError } {
     let reader: Reader = Reader.new(s.header("Content-Type") ?? "")
     let source: std.tasks.CancelSource = std.tasks.CancelSource.new()
     defer std.tasks.CancelSource.close(move source)
@@ -332,11 +297,7 @@ priv fn Client.stream_once(
                 .Err(http.ClientError.Request { kind: http.RequestError.Cancelled, .. }) => return .Silent,
                 .Err(e) => fail e.clone(),
             }
-            let messages: Vec<str> = match chunk {
-                .Some(bytes) => reader.feed(bytes)?,
-                .None => reader.finish(),
-            }
-            for m in messages {
+            for m in reader.next(chunk)? {
                 match c.caller.receive<std.json.Value>(out, m)? {
                     .Notification(n) => {
                         let .Some(next) = on_notification(n) else {
@@ -346,8 +307,8 @@ priv fn Client.stream_once(
                         deadline.store(silence_deadline(next), std.sync.Ordering.Release)
                     },
                     .Result(_) => return .Finished,
-                    .InputRequired(_) => fail jsonrpc.Error { kind: .InvalidResponse, message: "the server asked for input on `$method`" },
-                    .Resend => fail jsonrpc.Error { kind: .InvalidResponse, message: "the server refused this client's protocol version on `$method`" },
+                    .InputRequired(_) => fail protocol_error("the server asked for input on `$method`"),
+                    .Resend => fail protocol_error("the server refused this client's protocol version on `$method`"),
                     .Other => (),
                 }
             }
@@ -358,6 +319,10 @@ priv fn Client.stream_once(
         }
     }
 }
+
+/// The timeouts for a request whose response stays open: a bounded wait for the headers, then
+/// no limit.
+priv const LONG_POLL: http.ClientTimeout = http.ClientTimeout { connect_ms: 10_000, headers_ms: 120_000, total_ms: 0, idle_ms: 0 }
 
 priv const STREAM_DONE: u64 = std.u64.MAX
 
@@ -395,6 +360,33 @@ priv fn Client.take_dpop_nonce(mut c: Client, s: http.HttpStream) -> bool {
     again
 }
 
+/// The auth retries a request has used: one with a new DPoP nonce before and after
+/// reauthorizing, and one reauthorization, so a server that rejects every token or sends a new
+/// nonce every time can't keep the client retrying.
+@derive(Copy)
+priv struct AuthTries {
+    reauthorized: bool = false
+    nonced: bool = false
+}
+
+/// Whether to send a request again after its response `s`: once with a new DPoP nonce, and once
+/// after reauthorizing. Fails when the server refused the token or answered with an error page.
+priv fn Client.must_resend(mut c: Client, s: http.HttpStream, method: str, mut tries: AuthTries) -> bool needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
+    let status: u16 = s.status()
+    if status == 401 && !tries.nonced && c.take_dpop_nonce(s) {
+        tries.nonced = true
+        return true
+    }
+    if (status == 401 || status == 403) && c.oauth.is_some() && !tries.reauthorized {
+        c.reauthorize(status, s.header("WWW-Authenticate"))?
+        tries = AuthTries { reauthorized: true }
+        return true
+    }
+    if status == 401 || status == 403 { fail auth_error(method, status, s.header("WWW-Authenticate")) }
+    if !s.is_ok() && !carries_messages(s) { fail http_status_error(method, status) }
+    false
+}
+
 /// Runs the OAuth flow after the server answered `status` with `challenge`.
 priv fn Client.reauthorize(mut c: Client, status: u16, challenge: Option<str>) needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
     let .Some(o) = c.oauth.clone() else { return }
@@ -405,7 +397,11 @@ priv fn Client.reauthorize(mut c: Client, status: u16, challenge: Option<str>) n
 priv fn auth_error(method: str, status: u16, challenge: Option<str>) -> jsonrpc.Error {
     let why: str = if status == 401 { "needs a valid access token" } else { "needs a token with more scopes" }
     let detail: str = if challenge is .Some(c) { " (WWW-Authenticate: $c)" } else { "" }
-    jsonrpc.Error { kind: .InvalidResponse, message: "the server answered `$method` with HTTP status $status: it $why$detail" }
+    protocol_error("the server answered `$method` with HTTP status $status: it $why$detail")
+}
+
+priv fn protocol_error(message: str) -> jsonrpc.Error {
+    jsonrpc.Error { kind: .InvalidResponse, message: message.clone() }
 }
 
 /// Whether a response's body is JSON-RPC: JSON or an SSE stream, not an error page from a proxy.
@@ -415,7 +411,7 @@ priv fn carries_messages(s: http.HttpStream) -> bool {
 }
 
 priv fn http_status_error(method: str, status: u16) -> jsonrpc.Error {
-    jsonrpc.Error { kind: .InvalidResponse, message: "the server answered `$method` with HTTP status $status and no JSON-RPC response" }
+    protocol_error("the server answered `$method` with HTTP status $status and no JSON-RPC response")
 }
 
 /// The `POST` carrying `message` to `url`, with the headers 2026-07-28 requires and `extra`.
@@ -497,6 +493,14 @@ pub fn Reader.feed(mut r: Reader, chunk: [u8]) -> Vec<str> fails { jsonrpc.Error
         if e.event == "message" && !e.data.trim().is_empty() { out.push(e.data) }
     }
     out
+}
+
+/// The messages completed by `chunk`, or those left once the body has ended (`.None`).
+pub fn Reader.next(mut r: Reader, chunk: Option<Vec<u8>>) -> Vec<str> fails { jsonrpc.Error } {
+    match chunk {
+        .Some(bytes) => r.feed(bytes)?,
+        .None => r.finish(),
+    }
 }
 
 /// The messages left once the body has ended: the whole body, for a JSON response.
