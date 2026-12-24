@@ -37,7 +37,7 @@ priv struct Finished {
 priv linear struct Call {
     flight: u64
     body: str
-    auth: Option<mcp.AuthInfo>
+    incoming: Incoming
     outbox: std.sync.Sink<str>
     stop: std.tasks.CancelSource
 }
@@ -96,12 +96,14 @@ priv struct Polled {
 priv shareable service Runner {
     /// Queues the request `body` from `conn` for a worker. Returns its flight ID, or `.None` when
     /// the queue is full.
-    fn start(conn: http.ConnId, body: str, auth: Option<mcp.AuthInfo>, headers: Headers) -> Option<u64>
+    fn start(conn: http.ConnId, body: str, incoming: Incoming) -> Option<u64>
     /// Answers `conn` without running the handler.
     fn answer(conn: http.ConnId, early: Next)
     /// The next request for `worker`, or `.None` once the endpoint has stopped.
     fn take(worker: u64) -> Option<Call>
     fn finish(flight: u64, done: Finished)
+    /// Answers `flight` with what was decided without running its handler.
+    fn decide(flight: u64, next: Next)
     /// What to send next on each connection that has something.
     fn ready() -> Vec<(http.ConnId, Next)>
     /// Takes a streamed request's ready messages, and its answer once it has one, after which
@@ -129,7 +131,7 @@ pub layer Runner.Pool: Runner {
     let flights: std.sync.Mutex<Flights> = std.sync.Mutex.new(Flights { all: Vec.new_linear<Flight>(), backlog: Vec.new_linear<Call>() })
     defer drop_flights(move flights)
 
-    fn start(conn: http.ConnId, body: str, auth: Option<mcp.AuthInfo>, headers: Headers) -> Option<u64> {
+    fn start(conn: http.ConnId, body: str, incoming: Incoming) -> Option<u64> {
         let handed: Handed = flights.with { f =>
             let full: bool = f.backlog.len_linear() >= MAX_QUEUED || f.queued_bytes + body.len() > MAX_QUEUED_BYTES
             if !f.closed && f.idle.is_empty() && full { return Handed { id: 0, refused: true } }
@@ -137,8 +139,8 @@ pub layer Runner.Pool: Runner {
             let id: u64 = LIVE_FLIGHT | f.next
             let messages: std.sync.Channel<str> = std.sync.Channel.unbounded()
             let stop: std.tasks.CancelSource = std.tasks.CancelSource.new()
-            let call: Call = Call { flight: id, body: body.clone(), auth: auth.clone(), outbox: messages.sink(), stop: stop.share() }
-            f.all.push_linear(Flight { id, conn, headers: headers.clone(), messages, stop })
+            let call: Call = Call { flight: id, body: body.clone(), incoming: incoming.clone(), outbox: messages.sink(), stop: stop.share() }
+            f.all.push_linear(Flight { id, conn, headers: incoming.headers.clone(), messages, stop })
             if f.closed { return Handed { id, call: .Some(move call) } }
             let worker: Result<u64, std.NotFound> = try f.idle.pop()
             match worker {
@@ -194,6 +196,15 @@ pub layer Runner.Pool: Runner {
         flights.with { f =>
             let .Some(i) = flight_index(f.all, flight) else { return }
             f.all[i].finished = .Some(done.clone())
+        }
+        wake_up(flights)
+    }
+
+    fn decide(flight: u64, next: Next) {
+        flights.with { f =>
+            let .Some(i) = flight_index(f.all, flight) else { return }
+            if !f.all.view_linear()[i].gone { f.early.push((f.all.view_linear()[i].conn, next.clone())) }
+            remove_flight(mut f.all, i)
         }
         wake_up(flights)
     }
@@ -392,7 +403,7 @@ priv fn release_flight(move f: Flight) {
 }
 
 priv fn drop_call(move c: Call) {
-    let Call { flight: _, body: _, auth: _, outbox, stop } = move c
+    let Call { flight: _, body: _, incoming: _, outbox, stop } = move c
     outbox.release()
     stop.close()
 }
@@ -424,18 +435,25 @@ priv fn drop_flights(move flights: std.sync.Mutex<Flights>) {
     release_wake(move wake)
 }
 
-/// Runs the endpoint's requests on `workers` tasks until it stops.
-pub fn run_requests(workers: u64) needs { mcp.Handler, Runner, std.tasks.Tasks } {
+/// Checks and runs the endpoint's requests on `options.workers` tasks until it stops, which
+/// [[stop_requests]] makes it do.
+pub fn run_requests(options: Options) needs { mcp.Handler, Tokens, Hooks, Runner, std.sys.Clock, std.tasks.Tasks } {
     scope {
         let running: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        for i in 0..workers {
-            let t = fork { work_calls(i) }
+        for i in 0..std.num.min(options.workers, HTTP_WORKERS) {
+            let t = fork { work_calls(i, options) }
             running.push_linear(move t)
         }
         let nudger = fork { nudge_while_open() }
         for t in move running { t.join_ok() }
         nudger.join_ok()
     }
+}
+
+/// Cancels the running requests and ends [[run_requests]], for a server that mounts [[Endpoint]]
+/// itself.
+pub fn stop_requests() needs { Runner } {
+    Runner.close()
 }
 
 /// How often, in milliseconds, the server thread is woken to send progress.
@@ -449,14 +467,20 @@ priv fn nudge_while_open() needs { Runner, std.tasks.Tasks } {
     }
 }
 
-priv fn work_calls(worker: u64) needs { mcp.Handler, Runner } {
+priv fn work_calls(worker: u64, options: Options) needs { mcp.Handler, Tokens, Hooks, Runner, std.sys.Clock } {
     loop {
         let .Some(call) = Runner.take(worker) else { return }
-        let Call { flight, body, auth, outbox, stop } = move call
+        let Call { flight, body, incoming, outbox, stop } = move call
         let ctx: mcp.Context = mcp.Context.new()
-        if auth is .Some(a) { ctx = ctx.with_auth(a) }
         ctx = ctx.live(move outbox, move stop)
-        let done: Finished = if ctx.cancelled() { Finished { status: 0, body: "" } } else { run_request(std.bytes.of_str(body), mut ctx) }
+        let bytes: [u8] = std.bytes.of_str(body)
+        let decided: Option<Next> = if ctx.cancelled() { .None } else { prepare(bytes, incoming, options, mut ctx) }
+        if decided is .Some(next) {
+            ctx.close()
+            Runner.decide(flight, next)
+            continue
+        }
+        let done: Finished = if ctx.cancelled() { Finished { status: 0, body: "" } } else { run_request(bytes, mut ctx) }
         ctx.close()
         Runner.finish(flight, done)
     }
@@ -485,9 +509,9 @@ priv fn run_request(body: [u8], mut ctx: mcp.Context) -> Finished needs { mcp.Ha
 }
 
 /// The [[http.WorkerLane]] that hands the endpoint's requests to [[Runner]]: the server thread
-/// checks a request's headers and token, a worker runs its handler, and the server thread sends
-/// the answer when it's ready.
-pub layer Lane(options: Options): http.WorkerLane needs { mcp.Handler, Tokens, Hooks, Listeners, Runner, std.sys.Clock } {
+/// reads a request's headers, a worker checks its token and headers and runs its handler, and the
+/// server thread sends the answer when it's ready.
+pub layer Lane(options: Options): http.WorkerLane needs { Hooks, Listeners, Runner } {
     fn is_active() -> bool { true }
 
     fn is_closed() -> bool { Runner.closed() }
@@ -502,15 +526,13 @@ pub layer Lane(options: Options): http.WorkerLane needs { mcp.Handler, Tokens, H
     fn release_reactor(_reactor_id: u64) { Runner.detach() }
 
     fn try_submit(_reactor_id: u64, conn: http.ConnId, _meta: http.RequestMeta, move req: http.Request, move _body: http.CompletedBody) -> Result<(), (http.Overloaded, http.Request)> {
-        let ctx: mcp.Context = mcp.Context.new()
-        let started: bool = match prepare(req, options, mut ctx) {
-            .Early(e) => {
-                Runner.answer(conn, e)
+        let started: bool = match screen(req, options) {
+            .Err(reply) => {
+                Runner.answer(conn, Next.Answer(reply))
                 true
             },
-            .Run(headers) => Runner.start(conn, std.text.from_utf8_slice(req.body_bytes()) ?? "", ctx.auth_info(), headers).is_some(),
+            .Ok(incoming) => Runner.start(conn, std.text.from_utf8_slice(req.body_bytes()) ?? "", incoming).is_some(),
         }
-        ctx.close()
         if started { .Ok(()) } else { .Err((http.Overloaded { in_flight: Runner.count(), max_in_flight: MAX_QUEUED, retry_after_secs: .Some(1) }, req)) }
     }
 

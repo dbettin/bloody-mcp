@@ -64,13 +64,17 @@ priv struct Place {
 }
 
 priv fn deliver(open: std.sync.Mutex<Vec<Listener>>, changes: Vec<mcp.Change>) needs { http.SseHub } {
-    let listeners: Vec<Listener> = open.with { all => all.clone() }
-    for change in changes {
-        for l in listeners {
-            if l.sub.notification(change) is .Some(n) {
-                let _ = http.SseHub.push_to(l.conn, http.SseFrame.data(n))
+    let due: Vec<(http.ConnId, str)> = open.with { all =>
+        let out: Vec<(http.ConnId, str)> = []
+        for change in changes {
+            for l in all {
+                if l.sub.notification(change) is .Some(n) { out.push((l.conn, n)) }
             }
         }
+        out
+    }
+    for d in due {
+        let _ = http.SseHub.push_to(d.0, http.SseFrame.data(d.1.clone()))
     }
 }
 

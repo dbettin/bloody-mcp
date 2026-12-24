@@ -71,10 +71,14 @@ priv fn resource_metadata(auth: Auth) -> str {
     })
 }
 
+priv fn no_token(auth: Auth) -> Reply {
+    challenge(401, "invalid_token", "Missing Authorization header", auth)
+}
+
 /// Checks the `Authorization` header of a request. Returns the verified token, or the `401` or
 /// `403` reply with a `WWW-Authenticate` challenge that points the client at the metadata.
 pub fn authorize(authorization: Option<str>, auth: Auth) -> Result<mcp.AuthInfo, Reply> needs { Tokens, std.sys.Clock } {
-    let .Some(header) = authorization else { return .Err(challenge(401, "invalid_token", "Missing Authorization header", auth)) }
+    let .Some(header) = authorization else { return .Err(no_token(auth)) }
     let h: str = header.trim().clone()
     let lower: str = std.text.ascii_lower_str(h)
     if h.len() < 8 || !std.text.matches_at(lower, 0, "bearer ") || h[7..].trim().is_empty() {
