@@ -134,9 +134,9 @@ priv fn watch_event_types(url: str, until: u64) needs { std.sys.Stdio, http.Tls,
     let params: str = std.json.encode(mcp.ListenParams { notifications: mcp.SubscriptionFilter { events_list_changed: .Some(true) } })
     while std.sys.Clock.now() < until {
         let ran: Result<mcp.http.StreamEnd, jsonrpc.Error> = try {
-            .Ok(c.stream("subscriptions/listen", params, left_ms(until)) { n =>
+            .Ok(c.stream("subscriptions/listen", params, left(until)) { n =>
                 if n.method == "notifications/events/list_changed" { changed = true }
-                if changed || std.sys.Clock.now() >= until { .None } else { .Some(left_ms(until)) }
+                if changed || std.sys.Clock.now() >= until { .None } else { .Some(left(until)) }
             }?)
         } catch {
             jsonrpc.Error { message, .. } => .Err(jsonrpc.Error { kind: .InvalidResponse, message }),
@@ -144,7 +144,7 @@ priv fn watch_event_types(url: str, until: u64) needs { std.sys.Stdio, http.Tls,
         }
         if ran is .Err(e) {
             std.sys.Stdio.eprintln("subscriptions/listen: ${e.message}")
-            pause(1_000, until)
+            pause(std.time.seconds(1), until)
         }
         if changed {
             changed = false
@@ -164,14 +164,13 @@ priv fn follow(url: str, t: mcp.ext.events.Descriptor, until: u64) needs { std.s
                 let s: mcp.ext.events.Streamer = mcp.ext.events.Streamer { name: t.name.clone() }
                 while std.sys.Clock.now() < until {
                     let _ = s.stream(mut c) { _ => std.sys.Clock.now() < until }?
-                    pause(100, until)
+                    pause(std.time.millis(100), until)
                 }
             },
             "webhook" => {
-                let w: mcp.ext.events.WebhookSubscription = mcp.ext.events.WebhookSubscription { name: t.name.clone(), url: EVENTS_WEBHOOK_URL, secret: mcp.ext.events.new_webhook_secret(), ttl_ms: .Some(60_000) }
+                let w: mcp.ext.events.WebhookSubscription = mcp.ext.events.WebhookSubscription { name: t.name.clone(), url: EVENTS_WEBHOOK_URL, secret: mcp.ext.events.new_webhook_secret(), ttl: .Some(std.time.seconds(60)) }
                 while std.sys.Clock.now() < until {
-                    let wait: u64 = w.subscribe(mut c)?
-                    if wait == 0 { break }
+                    let .Some(wait) = w.subscribe(mut c)? else { break }
                     pause(wait, until)
                 }
                 w.unsubscribe(mut c)?
@@ -180,7 +179,7 @@ priv fn follow(url: str, t: mcp.ext.events.Descriptor, until: u64) needs { std.s
                 let p: mcp.ext.events.Poller = mcp.ext.events.Poller { name: t.name.clone() }
                 while std.sys.Clock.now() < until {
                     let step: mcp.ext.events.PollStep = p.poll(mut c)?
-                    pause(step.wait_ms, until)
+                    pause(step.wait, until)
                 }
             },
         }
@@ -192,15 +191,15 @@ priv fn follow(url: str, t: mcp.ext.events.Descriptor, until: u64) needs { std.s
     if ran is .Err(why) { std.sys.Stdio.eprintln("${t.name}: $why") }
 }
 
-priv fn left_ms(until: u64) -> u64 needs { std.sys.Clock } {
+priv fn left(until: u64) -> std.time.Duration needs { std.sys.Clock } {
     let now: u64 = std.sys.Clock.now()
-    if now >= until { 1 } else { (until - now) / 1_000_000 + 1 }
+    std.time.nanos(if now >= until { 1_000_000 } else { until - now })
 }
 
-/// Sleeps `ms`, or until `until` if that comes first.
-priv fn pause(ms: u64, until: u64) needs { std.sys.Clock } {
-    let left: u64 = left_ms(until)
-    std.time.sleep(std.time.millis((if ms < left { ms } else { left }).to_i64()))
+/// Sleeps for `d`, or until `until` if that comes first.
+priv fn pause(d: std.time.Duration, until: u64) needs { std.sys.Clock } {
+    let rest: std.time.Duration = left(until)
+    std.time.sleep(if d.ns < rest.ns { d } else { rest })
 }
 
 /// Every skill the server lists, following the cursor.

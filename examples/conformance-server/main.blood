@@ -357,15 +357,15 @@ priv layer Work: mcp.ext.tasks.Work needs { mcp.ext.tasks.Store, std.sys.Clock }
                 let label: str = string_arg(job.input, "label") ?? "result"
                 let seconds: f64 = number_arg(job.input, "seconds")
                 mcp.ext.tasks.status(id, "computing $label")
-                if mcp.ext.tasks.sleep(id, (seconds * 1000.0).to_u64()) {
+                if mcp.ext.tasks.sleep(id, std.time.millis((seconds * 1000.0).to_i64())) {
                     mcp.ext.tasks.complete(id, mcp.CallToolResult.text("computed $label after ${seconds}s"))
                 }
             },
             "failing_job" => {
-                if mcp.ext.tasks.sleep(id, 1000) { mcp.ext.tasks.complete(id, mcp.CallToolResult.error("the job failed")) }
+                if mcp.ext.tasks.sleep(id, std.time.seconds(1)) { mcp.ext.tasks.complete(id, mcp.CallToolResult.error("the job failed")) }
             },
             "protocol_error_job" => {
-                if mcp.ext.tasks.sleep(id, 200) { mcp.ext.tasks.error(id, jsonrpc.RpcError.internal_error("internal failure while running the job")) }
+                if mcp.ext.tasks.sleep(id, std.time.millis(200)) { mcp.ext.tasks.error(id, jsonrpc.RpcError.internal_error("internal failure while running the job")) }
             },
             "confirm_delete" => {
                 let file: str = string_arg(job.input, "filename") ?? ""
@@ -379,7 +379,7 @@ priv layer Work: mcp.ext.tasks.Work needs { mcp.ext.tasks.Store, std.sys.Clock }
             },
             "greet_later" => {
                 let name: str = (try std.json.decode<str>(job.input)).ok() ?? ""
-                if mcp.ext.tasks.sleep(id, 100) { mcp.ext.tasks.complete(id, mcp.CallToolResult.text("Hello, $name!")) }
+                if mcp.ext.tasks.sleep(id, std.time.millis(100)) { mcp.ext.tasks.complete(id, mcp.CallToolResult.text("Hello, $name!")) }
             },
             _ => mcp.ext.tasks.error(id, jsonrpc.RpcError.internal_error("unknown job ${job.kind}")),
         }
@@ -437,7 +437,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Pol
                 return 1
             },
         }
-        provide { std.tasks.PoolTasks, mcp.ext.tasks.Store.Memory(.Some(600_000), 100), Work, mcp.ext.events.Store.Memory(events_options()), UpstreamMemory, Source, mcp.ext.events.Hooks, Conformance(key, skills) } {
+        provide { std.tasks.PoolTasks, mcp.ext.tasks.Store.Memory(.Some(std.time.seconds(600)), std.time.millis(100)), Work, mcp.ext.events.Store.Memory(events_options()), UpstreamMemory, Source, mcp.ext.events.Hooks, Conformance(key, skills) } {
             register_events()
             std.sys.Stdio.eprintln("conformance-server: serving MCP at http://localhost:$port/mcp")
             scope {

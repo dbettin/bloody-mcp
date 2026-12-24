@@ -48,13 +48,13 @@ Tasks run on workers. Write the work as an `mcp.ext.tasks.Work` layer, then star
 priv layer ReportWork: mcp.ext.tasks.Work needs { mcp.ext.tasks.Store, std.sys.Clock } {
     fn run(job: mcp.ext.tasks.Job) {
         mcp.ext.tasks.status(job.task_id, "building the report")
-        if mcp.ext.tasks.sleep(job.task_id, 2000) {
+        if mcp.ext.tasks.sleep(job.task_id, std.time.seconds(2)) {
             mcp.ext.tasks.complete(job.task_id, mcp.CallToolResult.text("done"))
         }
     }
 }
 
-provide { std.tasks.PoolTasks, mcp.ext.tasks.Store.Memory(.Some(600_000), 100), ReportWork, Reports } {
+provide { std.tasks.PoolTasks, mcp.ext.tasks.Store.Memory(.Some(std.time.seconds(600)), std.time.millis(100)), ReportWork, Reports } {
     scope {
         let workers = fork { mcp.ext.tasks.run_workers(4) }
         defer {
@@ -66,7 +66,7 @@ provide { std.tasks.PoolTasks, mcp.ext.tasks.Store.Memory(.Some(600_000), 100), 
 }
 ```
 
-`Store.Memory(ttl_ms, poll_interval_ms)` keeps tasks in memory for `ttl_ms` after they're created, and at most 1,000 per owner; past that, a new task replaces the owner's oldest finished one. A task belongs to the principal that created it; others get `Task not found`. `sleep` returns `false` once the task is cancelled, so work stops early. `input` asks the client for input and waits for `tasks/update`.
+`Store.Memory(ttl, poll_interval)` keeps tasks in memory for `ttl` after they're created, and at most 1,000 per owner; past that, a new task replaces the owner's oldest finished one. A task belongs to the principal that created it; others get `Task not found`. `sleep` returns `false` once the task is cancelled, so work stops early. `input` asks the client for input and waits for `tasks/update`.
 
 ## Skills
 
@@ -117,10 +117,10 @@ priv layer Server: mcp.Handler needs { mcp.ext.events.Store, mcp.ext.events.Sour
 
 Events come from one of two places. An `mcp.ext.events.Source` layer reads them from upstream on demand: `check(sub, cursor)` returns the events after `cursor` and the new cursor. Or mark a type `emit_only` and call `mcp.ext.events.emit(name, event)`; the store buffers emitted events and serves cursors into the buffer, and `matches` and `transform` on the source filter them per subscription. `register`, `update` and `remove` change types while serving and send `notifications/events/list_changed` to clients listening with `eventsListChanged`.
 
-Push streams need the `mcp.ext.events.Hooks` layer, which `mcp.http.serve` uses to keep `events/stream` responses open and send heartbeats. Webhooks need `webhook_ttl_ms` set and a worker that POSTs deliveries:
+Push streams need the `mcp.ext.events.Hooks` layer, which `mcp.http.serve` uses to keep `events/stream` responses open and send heartbeats. Webhooks need `webhook_ttl` set and a worker that POSTs deliveries:
 
 ```rust
-provide { std.tasks.PoolTasks, mcp.ext.events.Store.Memory(mcp.ext.events.Options { webhook_ttl_ms: .Some(3_600_000) }), Alerts, mcp.ext.events.Hooks, Server } {
+provide { std.tasks.PoolTasks, mcp.ext.events.Store.Memory(mcp.ext.events.Options { webhook_ttl: .Some(std.time.seconds(3600)) }), Alerts, mcp.ext.events.Hooks, Server } {
     scope {
         let worker = fork {
             provide { mcp.http.Plain, mcp.ext.events.WebhookSender.Http } { mcp.ext.events.run_workers() }
@@ -134,7 +134,7 @@ provide { std.tasks.PoolTasks, mcp.ext.events.Store.Memory(mcp.ext.events.Option
 }
 ```
 
-A webhook subscription belongs to the principal from the request's access token (or `default_principal`), and its ID is derived from the principal, callback URL, event name and arguments. Deliveries are signed as Standard Webhooks with the subscriber's `whsec_` secret and retried after the waits in `retry_delays_ms`. The callback must be `https` and resolve to a public address unless its origin is in `trusted_origins`. A new callback is verified first with a challenge it must echo.
+A webhook subscription belongs to the principal from the request's access token (or `default_principal`), and its ID is derived from the principal, callback URL, event name and arguments. Deliveries are signed as Standard Webhooks with the subscriber's `whsec_` secret and retried after the waits in `retry_delays`. The callback must be `https` and resolve to a public address unless its origin is in `trusted_origins`. A new callback is verified first with a challenge it must echo.
 
 The worker sends up to 8 POSTs at once, one at a time per subscription, and at most two per principal, so slow callbacks hold up only their owner; once 256 are queued for a subscription, its events wait in the source until it catches up. Each principal holds at most `max_subscriptions_per_principal` (64) subscriptions across modes and has at most two callback verifications under way.
 
@@ -149,11 +149,11 @@ loop {
     let step = p.poll(mut c)?
     for e in step.events { handle(e) }
     if done() { break }
-    std.time.sleep(std.time.millis(step.wait_ms.to_i64()))
+    std.time.sleep(step.wait)
 }
 ```
 
-`Streamer.stream` reads one `events/stream` until it ends or goes quiet for three heartbeat intervals; call it again to reconnect from the cursor. `WebhookSubscription.subscribe` returns how long to wait before refreshing. A webhook endpoint checks each POST with `WebhookReceiver.receive`, which verifies the signature and timestamp, flags repeated `webhook-id`s, and gives the answer to a verification challenge.
+`Streamer.stream` reads one `events/stream` until it ends or goes quiet for three heartbeat intervals; call it again to reconnect from the cursor. `WebhookSubscription.subscribe` returns how long to wait before refreshing, or `.None` when it never expires. A webhook endpoint checks each POST with `WebhookReceiver.receive`, which verifies the signature and timestamp, flags repeated `webhook-id`s, and gives the answer to a verification challenge.
 
 ## Apps
 

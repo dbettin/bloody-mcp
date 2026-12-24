@@ -12,8 +12,8 @@ pub trait Transport {
     /// Sends one message.
     fn send(mut t: Self, message: str) fails { std.sys.IoError };
     /// The next message from the server, or `.None` once it has closed the channel. Fails
-    /// `TimedOut` when none arrives within `timeout_ms`; `0` waits forever.
-    fn receive(mut t: Self, timeout_ms: u64) -> Option<str> fails { std.sys.IoError };
+    /// `TimedOut` when none arrives within `timeout`; `.None` waits forever.
+    fn receive(mut t: Self, timeout: Option<std.time.Duration>) -> Option<str> fails { std.sys.IoError };
 }
 
 /// The transport-free half of a client: it numbers requests, adds the 2026-07-28 `_meta`, and
@@ -244,14 +244,14 @@ pub fn closed_before_answer(method: str) -> jsonrpc.Error {
     protocol_error("the server closed the connection before answering `$method`")
 }
 
-/// How long, in milliseconds, a [[Client]] waits for each message unless told otherwise.
-pub const DEFAULT_TIMEOUT_MS: u64 = 120_000
+/// How long a [[Client]] waits for each message unless told otherwise.
+pub const DEFAULT_TIMEOUT: std.time.Duration = std.time.Duration { ns: 120_000_000_000 }
 
 /// An MCP client speaking over transport `T`.
 pub struct Client<T: Transport> {
     priv transport: T
     priv caller: Caller
-    priv timeout_ms: u64 = DEFAULT_TIMEOUT_MS
+    priv timeout: Option<std.time.Duration> = .Some(DEFAULT_TIMEOUT)
 }
 
 /// A client that identifies itself as `info` and speaks over `transport`.
@@ -261,16 +261,16 @@ pub fn Client.new<T: ?Discard + Transport>(move transport: T, move info: Impleme
 
 /// The client, declaring `capabilities` (a JSON object) on every request.
 pub fn Client.with_capabilities<T: ?Discard + Transport>(move c: Client<T>, capabilities: str) -> Client<T> {
-    let Client { transport, caller, timeout_ms } = move c
-    Client<T> { transport, caller: caller.with_capabilities(capabilities), timeout_ms }
+    let Client { transport, caller, timeout } = move c
+    Client<T> { transport, caller: caller.with_capabilities(capabilities), timeout }
 }
 
-/// The client, waiting at most `ms` milliseconds for each message from the server; `0` waits
+/// The client, waiting at most `timeout` for each message from the server; `.None` waits
 /// forever. Progress restarts the wait. A request that times out is cancelled and fails with a
 /// `TimedOut` I/O error; the client can still send others.
-pub fn Client.with_timeout<T: ?Discard + Transport>(move c: Client<T>, ms: u64) -> Client<T> {
+pub fn Client.with_timeout<T: ?Discard + Transport>(move c: Client<T>, timeout: Option<std.time.Duration>) -> Client<T> {
     let Client { transport, caller, .. } = move c
-    Client<T> { transport, caller, timeout_ms: ms }
+    Client<T> { transport, caller, timeout }
 }
 
 /// Gives back the transport, ending the client.
@@ -354,7 +354,7 @@ pub fn Client.request<T: ?Discard + Transport, R: std.Json>(mut c: Client<T>, me
 
 /// The next message, cancelling the request `out` when none arrives in time.
 priv fn Client.receive_or_cancel<T: ?Discard + Transport>(mut c: Client<T>, out: Outgoing) -> Option<str> fails { std.sys.IoError } {
-    let got: Result<Option<str>, std.sys.IoError> = try c.transport.receive(c.timeout_ms)
+    let got: Result<Option<str>, std.sys.IoError> = try c.transport.receive(c.timeout)
     match got {
         .Ok(line) => line,
         .Err(e) => {

@@ -43,11 +43,13 @@ pub fn Client.with_config(move c: Client, config: http.StreamConfig) -> Client {
     Client { config, ..c }
 }
 
-/// The client, waiting at most `ms` milliseconds for a response to start and for each piece of
-/// one that streams, so progress restarts the wait; `0` waits forever. A request that times out
+/// The client, waiting at most `timeout` for a response to start and for each piece of
+/// one that streams, so progress restarts the wait; `.None` waits forever. A request that times out
 /// fails and its connection closes, which cancels it. Without this the waits are 120 and 60
 /// seconds. [[Client.listen]] and [[Client.stream]] keep their own.
-pub fn Client.with_timeout(move c: Client, ms: u64) -> Client {
+pub fn Client.with_timeout(move c: Client, timeout: Option<std.time.Duration>) -> Client {
+    // `http` counts whole milliseconds and reads 0 as no limit.
+    let ms: u64 = if timeout is .Some(d) { if d.ns > 1_000_000 { (d.ns / 1_000_000).to_u64() } else { 1 } } else { 0 }
     Client { headers_ms: ms, idle_ms: ms, ..c }
 }
 
@@ -295,14 +297,13 @@ pub enum StreamEnd {
 
 /// Sends `method` as a long-lived request whose response streams notifications, such as
 /// `events/stream`, and passes each to `on_notification`. That returns how long to wait for the
-/// next one in milliseconds (`0` for no limit), or `.None` to stop; `first_wait_ms` bounds the
-/// wait for the first. A JSON-RPC error response fails.
+/// next one, or `.None` to stop; `first_wait` bounds the wait for the first. A JSON-RPC error response fails.
 pub fn Client.stream(
     mut c: Client,
     method: str,
     params: str,
-    first_wait_ms: u64,
-    on_notification: jsonrpc.Notification -> Option<u64>,
+    first_wait: std.time.Duration,
+    on_notification: jsonrpc.Notification -> Option<std.time.Duration>,
 ) -> StreamEnd needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, mcp.ClientHandler, std.tasks.Tasks } fails { jsonrpc.Error, http.ClientError } {
     let tries: AuthTries = AuthTries {}
     loop {
@@ -310,7 +311,7 @@ pub fn Client.stream(
         let s: http.HttpStream = http.HttpStream.open(post(c.url, out.message, LONG_POLL, c.with_token(c.headers)?)?, c.config)?
         defer http.HttpStream.close(move s)
         if c.must_resend(s, method, mut tries)? { continue }
-        return c.read_stream(mut s, out, method, first_wait_ms, on_notification)?
+        return c.read_stream(mut s, out, method, first_wait, on_notification)?
     }
 }
 
@@ -320,14 +321,14 @@ priv fn Client.read_stream(
     mut s: http.HttpStream,
     out: mcp.Outgoing,
     method: str,
-    first_wait_ms: u64,
-    on_notification: jsonrpc.Notification -> Option<u64>,
+    first_wait: std.time.Duration,
+    on_notification: jsonrpc.Notification -> Option<std.time.Duration>,
 ) -> StreamEnd needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { jsonrpc.Error, http.ClientError } {
     let reader: Reader = Reader.new(s.header("Content-Type") ?? "")
     let source: std.tasks.CancelSource = std.tasks.CancelSource.new()
     defer std.tasks.CancelSource.close(move source)
     let token: std.tasks.CancelToken = source.token()
-    let deadline: std.sync.Atomic<u64> = std.sync.Atomic.new(silence_deadline(first_wait_ms))
+    let deadline: std.sync.Atomic<u64> = std.sync.Atomic.new(silence_deadline(first_wait))
     scope {
         let dog = fork { watch_silence(deadline, source) }
         defer {
@@ -370,16 +371,16 @@ priv const LONG_POLL: http.ClientTimeout = http.ClientTimeout { connect_ms: 10_0
 
 priv const STREAM_DONE: u64 = std.u64.MAX
 
-priv fn silence_deadline(wait_ms: u64) -> u64 needs { std.sys.Clock } {
-    if wait_ms == 0 { 0 } else { std.sys.Clock.now() + wait_ms * 1_000_000 }
+priv fn silence_deadline(wait: std.time.Duration) -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.now() + (if wait.ns > 0 { wait.ns.to_u64() } else { 0 })
 }
 
-/// Cancels `source` once the deadline in `deadline` (clock nanoseconds, `0` for none) passes.
+/// Cancels `source` once the deadline in `deadline` (clock nanoseconds) passes.
 priv fn watch_silence(deadline: std.sync.Atomic<u64>, source: std.tasks.CancelSource) needs { std.sys.Clock } {
     loop {
         let at: u64 = deadline.load(std.sync.Ordering.Acquire)
         if at == STREAM_DONE { return }
-        if at != 0 && std.sys.Clock.now() >= at {
+        if std.sys.Clock.now() >= at {
             source.cancel()
             return
         }

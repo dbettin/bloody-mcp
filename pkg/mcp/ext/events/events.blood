@@ -50,7 +50,7 @@ pub struct EventType {
     pub replay: bool = true
     pub poll: bool = true
     pub push: bool = true
-    /// Offered only when the store has `webhook_ttl_ms` set.
+    /// Offered only when the store has `webhook_ttl` set.
     pub webhook: bool = true
     /// `_meta` as a JSON object; empty for none.
     pub meta: str = ""
@@ -81,7 +81,7 @@ pub struct Batch {
     /// More events wait after `cursor`.
     pub has_more: bool = false
     /// For poll: when the client should poll again.
-    pub next_poll_ms: Option<u64> = .None
+    pub next_poll: Option<std.time.Duration> = .None
 }
 
 /// One subscription, as the hooks of [[Source]] see it.
@@ -99,7 +99,7 @@ pub struct Subscriber {
     /// The most events one read should return.
     pub max_events: u64 = 100
     /// Skip events older than this, when replaying from a cursor.
-    pub max_age_ms: Option<u64> = .None
+    pub max_age: Option<std.time.Duration> = .None
 }
 
 /// Where events come from. Implement it in a layer; a server with only emit-only types can use
@@ -132,24 +132,24 @@ pub struct Options {
     /// Event types per `events/list` page.
     pub page_size: u64 = 50
     /// The longest push heartbeat granted, and the grant when the client suggests none.
-    pub heartbeat_ms: u64 = 30_000
+    pub heartbeat: std.time.Duration = std.time.seconds(30)
     /// How often push streams and webhook subscriptions read new events.
-    pub check_interval_ms: u64 = 5_000
+    pub check_interval: std.time.Duration = std.time.seconds(5)
     /// The `nextPollMs` sent when the source gives none.
-    pub next_poll_ms: u64 = 30_000
+    pub next_poll: std.time.Duration = std.time.seconds(30)
     /// How long a poll subscription lives after its last poll.
-    pub poll_lease_ms: u64 = 300_000
+    pub poll_lease: std.time.Duration = std.time.seconds(300)
     /// The longest webhook TTL granted; `.None` turns webhook delivery off.
-    pub webhook_ttl_ms: Option<u64> = .None
+    pub webhook_ttl: Option<std.time.Duration> = .None
     /// The waits between attempts of a failed webhook POST; its length bounds the retries.
-    pub retry_delays_ms: Vec<u64> = [5_000, 30_000, 120_000, 300_000]
+    pub retry_delays: Vec<std.time.Duration> = [std.time.seconds(5), std.time.seconds(30), std.time.seconds(120), std.time.seconds(300)]
     /// The most subscriptions held at once, across modes.
     pub max_subscriptions: u64 = 1024
     /// The most subscriptions one principal holds at once, across modes.
     pub max_subscriptions_per_principal: u64 = 64
     /// How many emitted events of each type, and for how long, the buffer keeps.
     pub buffer_events: u64 = 10_000
-    pub buffer_ms: u64 = 600_000
+    pub buffer_age: std.time.Duration = std.time.seconds(600)
     /// The principal of a request without a verified token; `.None` leaves it without one,
     /// which rules out webhooks.
     pub default_principal: Option<str> = .None

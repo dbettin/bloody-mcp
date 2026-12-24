@@ -34,10 +34,10 @@ A JSON-RPC error from the server fails with `jsonrpc.Error`, whose `code` and `m
 
 ## Timeouts
 
-`with_timeout(ms)` sets how long either client waits for the server; `0` waits forever, and progress restarts the wait.
+`with_timeout` sets how long either client waits for the server; `.None` waits forever, and progress restarts the wait.
 
 ```rust
-let c = mcp.http.Client.new(url, info).with_timeout(30_000)
+let c = mcp.http.Client.new(url, info).with_timeout(.Some(std.time.seconds(30)))
 ```
 
 `mcp.Client` waits 120 seconds for each message. When that runs out it sends `notifications/cancelled` and fails with a `TimedOut` I/O error, and you can keep using the client. `mcp.http.Client` waits 120 seconds for a response to start and 60 seconds between pieces of a streamed one, then closes the connection, which cancels the request.

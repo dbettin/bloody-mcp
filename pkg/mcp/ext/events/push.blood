@@ -7,11 +7,11 @@ priv fn open_push(params: str, principal: str, request_id: str) -> u64 needs { S
     let (t, args) = validate("push", params, principal)?
     check_arguments(t, args)?
     let cursor: Option<str> = optional_string(params, "cursor")?
-    let max_age: Option<u64> = max_age_of(params)?
+    let max_age: Option<std.time.Duration> = max_age_of(params)?
     let suggested: Option<u64> = optional_count(params, "heartbeatMs")?
     let options: Options = Store.options()
     check_room(principal)?
-    let longest: u64 = options.heartbeat_ms
+    let longest: u64 = millis_of(options.heartbeat)
     let asked: u64 = suggested ?? longest
     let grant: u64 = std.num.min(std.num.max(asked, HEARTBEAT_FLOOR_MS), longest)
     let sub: Subscriber = Subscriber { name: t.name.clone(), id: "str_${random_token(16)}", principal: principal.clone(), mode: "push", arguments: args.clone() }
@@ -29,7 +29,7 @@ priv fn open_push(params: str, principal: str, request_id: str) -> u64 needs { S
     let messages: Vec<str> = [notification("notifications/events/active", "{\"cursor\":${cursor_json(begun.cursor)},\"truncated\":${begun.truncated},\"heartbeatMs\":$grant}", .None, request_id)]
     for m in begun.done.messages { messages.push(m.clone()) }
     let opened: StreamRead = StreamRead { position: begun.done.position.clone(), skipping: begun.done.skipping, ..read.clone() }
-    Store.open_stream(opened, grant, messages)
+    Store.open_stream(opened, wire_millis(grant), messages)
 }
 
 /// Where a subscription starts: the cursor and truncation its confirmation reports, and the
@@ -42,7 +42,7 @@ priv struct Start {
 
 /// Starts a check type from `read.position` (`.None`: from now), or replays an emit-only type's
 /// buffer. Messages are push notifications, or webhook bodies when `webhook`.
-priv fn start(t: EventType, read: StreamRead, max_age: Option<u64>, webhook: bool) -> Start needs { Store, Source, std.sys.Clock } fails { jsonrpc.RpcError } {
+priv fn start(t: EventType, read: StreamRead, max_age: Option<std.time.Duration>, webhook: bool) -> Start needs { Store, Source, std.sys.Clock } fails { jsonrpc.RpcError } {
     if t.emit_only {
         if !t.replay { return Start { cursor: .None, truncated: false, done: ReadDone { position: .Some(Store.buffer_head(t.name)) } } }
         if read.position.is_none() {
@@ -57,7 +57,7 @@ priv fn start(t: EventType, read: StreamRead, max_age: Option<u64>, webhook: boo
         let batch: Batch = Source.check(read.sub, .None)?
         return Start { cursor: batch.cursor.clone(), truncated: false, done: ReadDone { position: batch.cursor.clone() } }
     }
-    let sub: Subscriber = Subscriber { max_age_ms: age_since(read.floor_ns), ..read.sub.clone() }
+    let sub: Subscriber = Subscriber { max_age: age_since(read.floor_ns), ..read.sub.clone() }
     let batch: Batch = Source.check(sub, read.position)?
     let paged: Paged = paged(t, read.position, batch, age_since(read.floor_ns), read, webhook)
     Start { cursor: paged.cursor, truncated: paged.truncated, done: paged.done }
@@ -65,15 +65,15 @@ priv fn start(t: EventType, read: StreamRead, max_age: Option<u64>, webhook: boo
 
 /// The oldest event time (ns) a replay from `cursor` may include under `maxAgeMs`; `.None`
 /// without a cursor, an age limit, or a buffer to replay from.
-priv fn replay_floor(t: EventType, cursor: Option<str>, max_age: Option<u64>) -> Option<i64> needs { std.sys.Clock } {
-    if cursor.is_some() && !t.emit_only && max_age is .Some(ms) { .Some(std.time.wall_ns() - ms_to_ns(ms)) } else { .None }
+priv fn replay_floor(t: EventType, cursor: Option<str>, max_age: Option<std.time.Duration>) -> Option<i64> needs { std.sys.Clock } {
+    if cursor.is_some() && !t.emit_only && max_age is .Some(d) { .Some(std.time.wall_ns() - d.ns) } else { .None }
 }
 
-/// The time since `floor`, in milliseconds.
-priv fn age_since(floor: Option<i64>) -> Option<u64> needs { std.sys.Clock } {
+/// The time since `floor`.
+priv fn age_since(floor: Option<i64>) -> Option<std.time.Duration> needs { std.sys.Clock } {
     let .Some(f) = floor else { return .None }
-    let ms: i64 = (std.time.wall_ns() - f) / 1_000_000
-    .Some(if ms < 0 { 0 } else { ms.to_u64() })
+    let ns: i64 = std.time.wall_ns() - f
+    .Some(std.time.Duration { ns: if ns < 0 { 0 } else { ns } })
 }
 
 /// One check page as messages. Its cursors stay at `from` until its last event, so none runs
@@ -84,7 +84,7 @@ priv struct Paged {
     done: ReadDone
 }
 
-priv fn paged(t: EventType, from: Option<str>, batch: Batch, max_age: Option<u64>, read: StreamRead, webhook: bool) -> Paged needs { std.sys.Clock } {
+priv fn paged(t: EventType, from: Option<str>, batch: Batch, max_age: Option<std.time.Duration>, read: StreamRead, webhook: bool) -> Paged needs { std.sys.Clock } {
     let checked: Checked = checked_events(t, batch, max_age)
     let messages: Vec<str> = []
     let n: u64 = checked.events.len()
@@ -133,24 +133,24 @@ priv fn notification_of(method: str, params: str, request_id: str) -> str {
 }
 
 /// The next read of a push stream or webhook subscription: new events, a gap, or an error.
-priv fn read_due(r: StreamRead, webhook: bool, grant_ms: u64) -> ReadDone needs { Store, Source, std.sys.Clock } {
+priv fn read_due(r: StreamRead, webhook: bool, grant: std.time.Duration) -> ReadDone needs { Store, Source, std.sys.Clock } {
     let .Some(t) = Store.find(r.sub.name) else { return ReadDone { position: r.position.clone() } }
     if t.emit_only {
         let buffered: BufferRead = Store.buffer_read(t.name, r.position, .None)
         let picked: Picked = pick(r.sub, buffered, Store.options().buffer_events, true)
         let messages: Vec<str> = []
-        if buffered.truncated && t.replay { messages.push(gap_message(.Some(buffered.start.clone()), r, webhook, grant_ms)) }
+        if buffered.truncated && t.replay { messages.push(gap_message(.Some(buffered.start.clone()), r, webhook, grant)) }
         for m in event_messages(t, picked, r, webhook) { messages.push(m.clone()) }
         return ReadDone { messages, position: .Some(picked.position) }
     }
-    let age: Option<u64> = age_since(r.floor_ns)
-    let sub: Subscriber = Subscriber { max_age_ms: age, ..r.sub.clone() }
+    let age: Option<std.time.Duration> = age_since(r.floor_ns)
+    let sub: Subscriber = Subscriber { max_age: age, ..r.sub.clone() }
     let checked: Result<Batch, jsonrpc.RpcError> = try Source.check(sub, r.position)
     match checked {
         .Ok(batch) => {
             let p: Paged = paged(t, r.position, batch, age, r, webhook)
             let messages: Vec<str> = []
-            if p.truncated && !r.skipping { messages.push(gap_message(p.cursor, r, webhook, grant_ms)) }
+            if p.truncated && !r.skipping { messages.push(gap_message(p.cursor, r, webhook, grant)) }
             for m in p.done.messages { messages.push(m.clone()) }
             ReadDone { messages, ..p.done.clone() }
         },
@@ -163,9 +163,9 @@ priv fn read_due(r: StreamRead, webhook: bool, grant_ms: u64) -> ReadDone needs 
 }
 
 /// A gap: a fresh `active` with `truncated` on a push stream, a `gap` envelope to a webhook.
-priv fn gap_message(cursor: Option<str>, r: StreamRead, webhook: bool, grant_ms: u64) -> str {
+priv fn gap_message(cursor: Option<str>, r: StreamRead, webhook: bool, grant: std.time.Duration) -> str {
     if webhook { return "{\"type\":\"gap\",\"cursor\":${cursor_json(cursor)}}" }
-    notification("notifications/events/active", "{\"cursor\":${cursor_json(cursor)},\"truncated\":true,\"heartbeatMs\":$grant_ms}", .None, r.request_id)
+    notification("notifications/events/active", "{\"cursor\":${cursor_json(cursor)},\"truncated\":true,\"heartbeatMs\":${millis_of(grant)}}", .None, r.request_id)
 }
 
 /// Serves push streams to `mcp.http.Endpoint`, and the input schemas of event types for its
@@ -179,7 +179,7 @@ pub layer Hooks: mcp.http.Hooks needs { Store, Source, std.sys.Clock } {
 
     fn pull(id: u64) -> mcp.http.Pulled {
         let turn: StreamTurn = Store.stream_turn(id)
-        if turn.read is .Some(r) { Store.stream_done(id, read_due(r, false, r.grant_ms)) }
+        if turn.read is .Some(r) { Store.stream_done(id, read_due(r, false, r.grant)) }
         mcp.http.Pulled { messages: turn.messages, done: turn.done }
     }
 

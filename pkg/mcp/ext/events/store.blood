@@ -55,7 +55,7 @@ pub struct StreamRead {
     /// The read continues a run of truncated pages the subscriber was already told of.
     pub skipping: bool = false
     /// A push stream's granted heartbeat.
-    pub grant_ms: u64 = 0
+    pub grant: std.time.Duration = std.time.Duration { ns: 0 }
 }
 
 /// What a read produced for a stream or webhook: messages or bodies to send, and the position
@@ -120,7 +120,7 @@ pub shareable service Store {
     fn count_of(principal: str) -> u64
 
     fn append(name: str, event: Event)
-    fn buffer_read(name: str, cursor: Option<str>, max_age_ms: Option<u64>) -> BufferRead
+    fn buffer_read(name: str, cursor: Option<str>, max_age: Option<std.time.Duration>) -> BufferRead
     fn buffer_head(name: str) -> str
 
     /// Finds or makes the poll lease `key`, renewing it.
@@ -129,7 +129,7 @@ pub shareable service Store {
     fn drop_lease(key: str)
 
     /// Opens a push stream; its first messages are `messages`.
-    fn open_stream(read: StreamRead, grant_ms: u64, messages: Vec<str>) -> u64
+    fn open_stream(read: StreamRead, grant: std.time.Duration, messages: Vec<str>) -> u64
     fn stream_turn(id: u64) -> StreamTurn
     fn stream_done(id: u64, done: ReadDone)
     /// The client went away; returns the stream's subscriber.
@@ -191,7 +191,7 @@ priv struct PollLease {
 priv struct Stream {
     id: u64
     read: StreamRead
-    grant_ms: u64
+    grant: std.time.Duration
     next_check_ns: i64
     last_sent_ns: i64
     reading: bool = false
@@ -342,17 +342,17 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
             s.rings[at].last += 1
             let cursor: str = "e${s.epoch}.${s.rings[at].last}"
             s.rings[at].entries.push(Buffered { event: event.clone(), cursor, at_ns: now })
-            evict(mut s.rings[at], now, options.buffer_events, options.buffer_ms)
+            evict(mut s.rings[at], now, options.buffer_events, options.buffer_age)
         }
     }
 
-    fn buffer_read(name: str, cursor: Option<str>, max_age_ms: Option<u64>) -> BufferRead {
+    fn buffer_read(name: str, cursor: Option<str>, max_age: Option<std.time.Duration>) -> BufferRead {
         let now: i64 = std.time.wall_ns()
         let epoch: str = random_token(4)
         state.with_mutex { s =>
             if s.epoch.is_empty() { s.epoch = epoch.clone() }
             let at: u64 = ring_of(mut s, name)
-            evict(mut s.rings[at], now, options.buffer_events, options.buffer_ms)
+            evict(mut s.rings[at], now, options.buffer_events, options.buffer_age)
             let r: Ring = s.rings[at].clone()
             let head: str = "e${s.epoch}.${r.last}"
             let .Some(c) = cursor else { return BufferRead { start: head } }
@@ -361,8 +361,8 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
             let dropped: bool = parsed is .Some(p) && p < r.evicted
             let index: u64 = if valid && parsed is .Some(p) { p - r.evicted } else { 0 }
             let truncated: bool = dropped
-            if max_age_ms is .Some(ms) {
-                let floor: i64 = now - ms_to_ns(ms)
+            if max_age is .Some(d) {
+                let floor: i64 = now - d.ns
                 while index < r.entries.len() && r.entries[index].at_ns < floor {
                     index += 1
                     truncated = true
@@ -386,7 +386,7 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
     fn lease(key: str, sub: Subscriber) -> Lease {
         let now: i64 = std.time.wall_ns()
         let id: str = random_token(16)
-        let ttl: i64 = ms_to_ns(options.poll_lease_ms)
+        let expires: i64 = after(now, options.poll_lease)
         state.with_mutex { s =>
             expire(mut s, now)
             for i in 0..s.leases.len() {
@@ -396,7 +396,7 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
                     let _ = remove_at(mut s.leases, i)
                     return Lease { sub: sub.clone(), refused: .Some(ended) }
                 }
-                s.leases[i].expires_ns = now + ttl
+                s.leases[i].expires_ns = expires
                 return Lease { sub: s.leases[i].sub.clone(), position: s.leases[i].position.clone() }
             }
             if s.leases.len() + s.streams.len() + s.hooks.len() >= options.max_subscriptions {
@@ -406,7 +406,7 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
                 return Lease { sub: sub.clone(), refused: .Some(exhausted(options.max_subscriptions_per_principal)) }
             }
             let made: Subscriber = Subscriber { id, ..sub.clone() }
-            s.leases.push(PollLease { key: key.clone(), sub: made.clone(), expires_ns: now + ttl })
+            s.leases.push(PollLease { key: key.clone(), sub: made.clone(), expires_ns: expires })
             Lease { sub: made, created: true }
         }
     }
@@ -425,13 +425,13 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
         }
     }
 
-    fn open_stream(read: StreamRead, grant_ms: u64, messages: Vec<str>) -> u64 {
+    fn open_stream(read: StreamRead, grant: std.time.Duration, messages: Vec<str>) -> u64 {
         let now: i64 = std.time.wall_ns()
-        let interval: i64 = ms_to_ns(options.check_interval_ms)
+        let next: i64 = after(now, options.check_interval)
         state.with_mutex { s =>
             let id: u64 = s.next_stream
             s.next_stream += 1
-            s.streams.push(Stream { id, read: StreamRead { grant_ms, ..read.clone() }, grant_ms, next_check_ns: now + interval, last_sent_ns: now, outbox: messages.clone() })
+            s.streams.push(Stream { id, read: StreamRead { grant, ..read.clone() }, grant, next_check_ns: next, last_sent_ns: now, outbox: messages.clone() })
             id
         }
     }
@@ -450,7 +450,7 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
                     return StreamTurn { messages, done: true }
                 }
                 let st: Stream = s.streams[i].clone()
-                if messages.is_empty() && now - st.last_sent_ns >= ms_to_ns(st.grant_ms) {
+                if messages.is_empty() && now - st.last_sent_ns >= st.grant.ns {
                     let cursor: str = cursor_json(exposed(s.types, st.read.sub.name, st.read.position))
                     messages.push(notification("notifications/events/heartbeat", "{\"cursor\":$cursor}", .None, st.read.request_id))
                 }
@@ -469,14 +469,14 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
 
     fn stream_done(id: u64, done: ReadDone) {
         let now: i64 = std.time.wall_ns()
-        let interval: i64 = ms_to_ns(options.check_interval_ms)
+        let next: i64 = after(now, options.check_interval)
         state.with_mutex { s =>
             for st in mut s.streams {
                 if st.id != id { continue }
                 st.reading = false
                 st.read.position = done.position.clone()
                 st.read.skipping = done.skipping
-                st.next_check_ns = if done.more { now } else { now + interval }
+                st.next_check_ns = if done.more { now } else { next }
                 for m in done.messages { st.outbox.push(m.clone()) }
                 if done.ended is .Some(e) {
                     st.outbox.push(notification("notifications/events/terminated", "{\"error\":${error_json(e)}}", .None, st.read.request_id))
@@ -534,7 +534,7 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
                 info: HookInfo { watched: true, watermark: position.clone(), ..info.clone() },
                 created_ns: now,
                 read: StreamRead { sub: info.sub.clone(), position: position.clone(), floor_ns },
-                next_check_ns: now + ms_to_ns(options.check_interval_ms),
+                next_check_ns: after(now, options.check_interval),
             }
             s.hooks.push(made.clone())
             hook_info(made)
@@ -602,7 +602,7 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
 
     fn hook_done(id: str, done: ReadDone) {
         let now: i64 = std.time.wall_ns()
-        let interval: i64 = ms_to_ns(options.check_interval_ms)
+        let next: i64 = after(now, options.check_interval)
         let ids: Vec<str> = []
         for _ in done.messages { ids.push("msg_${random_token(16)}") }
         let gap_id: str = "msg_gap_${random_token(16)}"
@@ -613,7 +613,7 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
                 s.hooks[i].reading = false
                 s.hooks[i].read.position = done.position.clone()
                 s.hooks[i].read.skipping = done.skipping
-                s.hooks[i].next_check_ns = if done.more { now } else { now + interval }
+                s.hooks[i].next_check_ns = if done.more { now } else { next }
                 let h: Hook = s.hooks[i].clone()
                 for j in 0..done.messages.len() {
                     let body: str = done.messages[j].clone()
@@ -679,7 +679,7 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
                 let ok: bool = status >= 200 && status < 300
                 if !d.challenge.is_empty() {
                     let outcome: str = if !category.is_empty() { category.clone() } else if ok && echoes(reply, d.challenge) { "" } else { "challenge_failed" }
-                    let late: i64 = now - ms_to_ns(VERIFY_WAIT_MS)
+                    let late: i64 = now - VERIFY_WAIT.ns
                     s.verdicts.retain { v => v.2 >= late }
                     s.verdicts.push((webhook_id.clone(), outcome, now))
                     let _ = remove_at(mut s.deliveries, i)
@@ -699,7 +699,7 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
                     }
                 }
                 let attempts: u64 = d.attempts + 1
-                let final: bool = ok || status == 410 || status == 413 || attempts > options.retry_delays_ms.len()
+                let final: bool = ok || status == 410 || status == 413 || attempts > options.retry_delays.len()
                 if final {
                     if !ok && d.event && d.cursor.is_some() {
                         for h in mut s.hooks {
@@ -710,7 +710,7 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
                 } else {
                     s.deliveries[i].attempts = attempts
                     s.deliveries[i].sending = false
-                    s.deliveries[i].next_ns = now + ms_to_ns(options.retry_delays_ms[attempts - 1])
+                    s.deliveries[i].next_ns = after(now, options.retry_delays[attempts - 1])
                 }
                 return
             }
@@ -874,8 +874,8 @@ priv fn ring_of(mut s: EventsState, name: str) -> u64 {
 }
 
 /// Drops events past the buffer's count and age limits.
-priv fn evict(mut r: Ring, now: i64, max_events: u64, max_ms: u64) {
-    let floor: i64 = now - ms_to_ns(max_ms)
+priv fn evict(mut r: Ring, now: i64, max_events: u64, max_age: std.time.Duration) {
+    let floor: i64 = now - max_age.ns
     let drop: u64 = 0
     while drop < r.entries.len() && (r.entries.len() - drop > max_events || r.entries[drop].at_ns < floor) { drop += 1 }
     if drop == 0 { return }
@@ -970,9 +970,4 @@ priv fn notification(method: str, params: str, meta: Option<str>, request_id: st
     let inner: str = if meta is .Some(m) && m.len() > 2 { "${m[1..m.len() - 1]}," } else { "" }
     let body: str = if params == "{}" { "{" } else { "${params[0..params.len() - 1]}," }
     "{\"jsonrpc\":\"2.0\",\"method\":\"$method\",\"params\":$body\"_meta\":{$inner\"${mcp.META_SUBSCRIPTION_ID}\":$request_id}}}"
-}
-
-/// `ms` milliseconds in nanoseconds, the unit of the store's clock.
-priv fn ms_to_ns(ms: u64) -> i64 {
-    (ms * 1_000_000).to_i64()
 }

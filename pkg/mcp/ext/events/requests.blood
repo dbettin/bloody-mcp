@@ -99,7 +99,7 @@ priv fn modes_of(t: EventType, webhook: bool) -> Vec<str> {
 
 priv fn list_types(params: str, principal: str) -> str needs { Store } fails { jsonrpc.RpcError } {
     let options: Options = Store.options()
-    let webhook: bool = options.webhook_ttl_ms.is_some() && !principal.is_empty()
+    let webhook: bool = options.webhook_ttl.is_some() && !principal.is_empty()
     let cursor: Option<str> = optional_string(params, "cursor")?
     let start: u64 = match cursor {
         .None => 0,
@@ -142,7 +142,7 @@ priv fn descriptor_json(t: EventType, webhook: bool) -> str {
 /// webhooks), a known event type offering `mode`, and arguments matching its input schema.
 /// Returns the type and the arguments.
 priv fn validate(mode: str, params: str, principal: str) -> (EventType, str) needs { Store } fails { jsonrpc.RpcError } {
-    let webhook_on: bool = Store.options().webhook_ttl_ms.is_some()
+    let webhook_on: bool = Store.options().webhook_ttl.is_some()
     if mode == "webhook" && !webhook_on { fail not_offered("This server does not offer webhook delivery", mode) }
     if mode == "webhook" && principal.is_empty() { fail error(ERR_FORBIDDEN, "Webhook subscriptions need an authenticated principal") }
     let name: str = optional_string(params, "name")? ?? fail jsonrpc.RpcError.invalid_params("Invalid params: name must be a string")
@@ -172,7 +172,7 @@ priv fn poll_events(params: str, principal: str) -> str needs { Store, Source, s
     let (t, args) = validate("poll", params, principal)?
     check_arguments(t, args)?
     let cursor: Option<str> = optional_string(params, "cursor")?
-    let max_age: Option<u64> = max_age_of(params)?
+    let max_age: Option<std.time.Duration> = max_age_of(params)?
     let wanted: u64 = optional_count(params, "maxEvents")? ?? 100
     let max_events: u64 = std.num.min(wanted, MAX_POLL_EVENTS)
     let options: Options = Store.options()
@@ -186,20 +186,20 @@ priv fn poll_events(params: str, principal: str) -> str needs { Store, Source, s
             fail e.clone()
         }
     }
-    let sub: Subscriber = Subscriber { max_events, max_age_ms: max_age, ..lease.sub.clone() }
-    let longest: u64 = options.poll_lease_ms / 2
+    let sub: Subscriber = Subscriber { max_events, max_age, ..lease.sub.clone() }
+    let longest: u64 = millis_of(options.poll_lease) / 2
     if t.emit_only {
         let from: Option<str> = if t.replay { cursor } else { lease.position.clone() }
         let read: BufferRead = Store.buffer_read(t.name, from, if t.replay { max_age } else { .None })
         let picked: Picked = pick(sub, read, max_events, false)
         if !t.replay { Store.lease_position(key, .Some(picked.position.clone())) }
-        let next: u64 = std.num.min(options.next_poll_ms, longest)
+        let next: u64 = std.num.min(millis_of(options.next_poll), longest)
         let c: str = if t.replay { std.json.encode(picked.position) } else { "null" }
         let truncated: bool = t.replay && read.truncated
         return "{\"events\":[${picked.events}],\"cursor\":$c,\"truncated\":$truncated,\"hasMore\":${picked.has_more},\"nextPollMs\":$next}"
     }
     let batch: Batch = Source.check(sub, cursor)?
-    let asked: u64 = batch.next_poll_ms ?? options.next_poll_ms
+    let asked: u64 = millis_of(batch.next_poll ?? options.next_poll)
     let next: u64 = std.num.min(asked, longest)
     let c: str = cursor_json(batch.cursor)
     if cursor.is_none() && (lease.created || batch.cursor.is_some()) {
@@ -266,10 +266,10 @@ priv struct Checked {
 }
 
 /// The events of a check result to send: ones without an `eventId` dropped, ones older than
-/// `max_age_ms` skipped with `truncated`. A result without replay is never truncated.
-priv fn checked_events(t: EventType, batch: Batch, max_age_ms: Option<u64>) -> Checked needs { std.sys.Clock } {
+/// `max_age` skipped with `truncated`. A result without replay is never truncated.
+priv fn checked_events(t: EventType, batch: Batch, max_age: Option<std.time.Duration>) -> Checked needs { std.sys.Clock } {
     let now: i64 = std.time.wall_ns()
-    let floor: Option<i64> = if batch.cursor.is_some() && max_age_ms is .Some(ms) { .Some(now - ms_to_ns(ms)) } else { .None }
+    let floor: Option<i64> = if batch.cursor.is_some() && max_age is .Some(d) { .Some(now - d.ns) } else { .None }
     let out: Checked = Checked { truncated: batch.truncated }
     for e in batch.events {
         if e.event_id.is_empty() { continue }

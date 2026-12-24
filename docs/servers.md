@@ -174,11 +174,11 @@ Code that makes its own `mcp.Context`, such as a test calling `mcp.handle_with`,
 
 ## Changes outside a request
 
-Override `watch` to announce changes that don't come from a request, such as a file the server serves changing on disk. The layer declares `needs { std.tasks.Tasks }` for `w.sleep`. The server runs `watch` alongside itself and waits for it when it stops, so return once `w.stopping()` is true. `w.sleep(ms)` waits and returns `false` when the server is stopping:
+Override `watch` to announce changes that don't come from a request, such as a file the server serves changing on disk. The layer declares `needs { std.tasks.Tasks }` for `w.sleep`. The server runs `watch` alongside itself and waits for it when it stops, so return once `w.stopping()` is true. `w.sleep(duration)` waits and returns `false` when the server is stopping:
 
 ```rust
 fn watch(w: mcp.Watch) {
-    while w.sleep(1000) {
+    while w.sleep(std.time.seconds(1)) {
         if notes_changed_on_disk() { w.announce(.ResourcesListChanged) }
     }
 }
@@ -210,7 +210,7 @@ In 2026-07-28 a server can't send requests to the client. Instead it returns an 
 - `mcp.InputRequest.sample(prompt, max_tokens)` asks the client's model (`sampling`).
 - `mcp.InputRequest.list_roots()` asks for the client's roots (`roots`).
 
-Between rounds the server keeps no memory. Use `ctx.keep_state(s)` to send state the client echoes back, and read it with `ctx.state()`. The client can change it, so sign anything you rely on with an `mcp.StateKey`. The second argument binds the state to one request, such as the tool and the user, so it can't be replayed on another; sealed state also expires after `mcp.STATE_TTL_SECONDS` (10 minutes).
+Between rounds the server keeps no memory. Use `ctx.keep_state(s)` to send state the client echoes back, and read it with `ctx.state()`. The client can change it, so sign anything you rely on with an `mcp.StateKey`. The second argument binds the state to one request, such as the tool and the user, so it can't be replayed on another; sealed state also expires after `mcp.STATE_TTL` (10 minutes).
 
 ```rust
 let key: mcp.StateKey = mcp.StateKey.random()?

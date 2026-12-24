@@ -19,12 +19,12 @@ priv const PLACEHOLDER_ORIGIN: str = "https://conformance.invalid"
 /// How the fixture serves events.
 priv fn events_options() -> mcp.ext.events.Options {
     mcp.ext.events.Options {
-        webhook_ttl_ms: .Some(3_600_000),
+        webhook_ttl: .Some(std.time.seconds(3600)),
         default_principal: .Some("mcp-conformance"),
-        heartbeat_ms: 1_000,
-        check_interval_ms: 1_000,
+        heartbeat: std.time.seconds(1),
+        check_interval: std.time.seconds(1),
         max_subscriptions: MAX_SUBSCRIPTIONS,
-        retry_delays_ms: [1_000, 2_000, 4_000],
+        retry_delays: [std.time.seconds(1), std.time.seconds(2), std.time.seconds(4)],
     }
 }
 

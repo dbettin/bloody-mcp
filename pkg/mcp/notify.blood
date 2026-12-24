@@ -98,9 +98,9 @@ pub fn Watch.stopping(w: Watch) -> bool {
     w.stop.is_cancelled()
 }
 
-/// Waits `ms` milliseconds, or less when the server starts shutting down. `false` once it has.
-pub fn Watch.sleep(w: Watch, ms: u64) -> bool needs { std.tasks.Tasks } {
-    !w.stop.token().wait_timeout(ms * 1_000_000)
+/// Waits for `d`, or less when the server starts shutting down. `false` once it has.
+pub fn Watch.sleep(w: Watch, d: std.time.Duration) -> bool needs { std.tasks.Tasks } {
+    !w.stop.token().wait_timeout(if d.ns > 0 { d.ns.to_u64() } else { 0 })
 }
 
 /// Runs [[Handler.watch]] with a [[Watch]] that sends changes to `changes` until `stop` is

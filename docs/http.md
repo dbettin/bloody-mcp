@@ -114,7 +114,7 @@ Header values must be printable ASCII; anything else arrives base64-encoded as `
 | `mcp.MAX_INPUT_ROUNDS`, `input_required` rounds per request | 10 | the client gives up |
 | Requests waiting for a worker, per server thread | 64 requests or 64 MiB | `503` with `Retry-After` |
 | `mcp.MAX_RESOURCE_SUBSCRIPTIONS`, resource URIs in one `subscriptions/listen` | 256 | `-32602` Invalid params |
-| `mcp.STATE_TTL_SECONDS`, how long sealed `requestState` stays valid | 600 | `-32602` Invalid params |
+| `mcp.STATE_TTL`, how long sealed `requestState` stays valid | 10 minutes | `-32602` Invalid params |
 
 ## Responses
 
@@ -176,7 +176,7 @@ provide { std.tasks.PoolTasks, Notes, mcp.http.Tokens.Jwt(trust) } {
 }
 ```
 
-It accepts ES256, ES384, RS256 to RS512 and PS256 to PS512 signatures, and refuses `none`, shared-secret algorithms and a key used with an algorithm it wasn't published for. `iss` must equal `issuer` and `aud` must hold `audience`. `exp` is required, and `exp`, `nbf` and `iat` allow `leeway_s` seconds of clock skew (60 by default). Scopes come from `scope` or `scp`, the client from `client_id` or `azp`, and the subject from `sub`. The keys are fetched once; build a new `Trust` when the authorization server rotates them. `KeySet.parse` reads a JWK Set you already have.
+It accepts ES256, ES384, RS256 to RS512 and PS256 to PS512 signatures, and refuses `none`, shared-secret algorithms and a key used with an algorithm it wasn't published for. `iss` must equal `issuer` and `aud` must hold `audience`. `exp` is required, and `exp`, `nbf` and `iat` allow `leeway` of clock skew (60 seconds by default). Scopes come from `scope` or `scp`, the client from `client_id` or `azp`, and the subject from `sub`. The keys are fetched once; build a new `Trust` when the authorization server rotates them. `KeySet.parse` reads a JWK Set you already have.
 
 A tool that needs more than the endpoint's `required_scopes` asks for them itself:
 

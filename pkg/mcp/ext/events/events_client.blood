@@ -104,8 +104,8 @@ pub struct Poller {
     pub arguments: str = "{}"
     pub cursor: Option<str> = .None
     /// The shortest wait between polls, whatever the server asks for.
-    pub floor_ms: u64 = 1_000
-    pub max_age_ms: Option<u64> = .None
+    pub floor: std.time.Duration = std.time.seconds(1)
+    pub max_age: Option<std.time.Duration> = .None
 }
 
 /// What one [[Poller.poll]] found.
@@ -115,19 +115,19 @@ pub struct PollStep {
     /// Events may have been missed before these.
     pub truncated: bool = false
     /// How long to wait before polling again.
-    pub wait_ms: u64
+    pub wait: std.time.Duration
 }
 
-/// Polls once and keeps the returned cursor, `null` included. The wait is `0` when more events
-/// wait and the poll made progress, else `nextPollMs`, never below `floor_ms`.
+/// Polls once and keeps the returned cursor, `null` included. The wait is zero when more events
+/// wait and the poll made progress, else `nextPollMs`, never below `floor`.
 pub fn Poller.poll(mut p: Poller, mut c: mcp.http.Client) -> PollStep needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
-    let extra: str = if p.max_age_ms is .Some(ms) { "\"maxAgeMs\":$ms" } else { "" }
+    let extra: str = if p.max_age is .Some(d) { "\"maxAgeMs\":${millis_of(d)}" } else { "" }
     let r: PollResult = c.request<PollResult>("events/poll", event_params(p.name, p.arguments, p.cursor, extra))?
     let progressed: bool = !r.events.is_empty() || (r.cursor.is_some() && r.cursor != p.cursor)
     p.cursor = r.cursor.clone()
-    let asked: u64 = r.next_poll_ms ?? p.floor_ms
-    let wait: u64 = if r.has_more && progressed { 0 } else if asked < p.floor_ms { p.floor_ms } else { asked }
-    PollStep { events: r.events.clone(), truncated: r.truncated, wait_ms: wait }
+    let asked: std.time.Duration = if r.next_poll_ms is .Some(ms) { wire_millis(ms) } else { p.floor }
+    let wait: std.time.Duration = if r.has_more && progressed { std.time.Duration { ns: 0 } } else if asked.ns < p.floor.ns { p.floor } else { asked }
+    PollStep { events: r.events.clone(), truncated: r.truncated, wait }
 }
 
 /// A push subscription: the cursor to reopen `events/stream` from, kept across streams.
@@ -138,8 +138,8 @@ pub struct Streamer {
     pub arguments: str = "{}"
     pub cursor: Option<str> = .None
     /// The heartbeat interval to suggest; `.None` leaves it to the server.
-    pub heartbeat_ms: Option<u64> = .None
-    pub max_age_ms: Option<u64> = .None
+    pub heartbeat: Option<std.time.Duration> = .None
+    pub max_age: Option<std.time.Duration> = .None
 }
 
 /// One message on an `events/stream`, as [[Streamer.stream]] passes it on.
@@ -155,7 +155,7 @@ pub enum StreamMessage {
 }
 
 /// How long a push stream may stay silent without any heartbeat grant or observed interval.
-pub const DEFAULT_HEARTBEAT_MS: u64 = 30_000
+pub const DEFAULT_HEARTBEAT: std.time.Duration = std.time.Duration { ns: 30_000_000_000 }
 
 /// Longer heartbeat grants than a day are ignored.
 priv const MAX_HEARTBEAT_MS: u64 = 86_400_000
@@ -167,14 +167,14 @@ priv const MAX_HEARTBEAT_MS: u64 = 86_400_000
 /// `notifications/events/terminated` fails with its error.
 pub fn Streamer.stream(mut p: Streamer, mut c: mcp.http.Client, on_message: StreamMessage -> bool) -> mcp.http.StreamEnd needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, mcp.ClientHandler, std.tasks.Tasks } fails { jsonrpc.Error, http.ClientError } {
     let extra: str = ""
-    if p.heartbeat_ms is .Some(ms) { extra.push("\"heartbeatMs\":$ms") }
-    if p.max_age_ms is .Some(ms) { extra.push("${if extra.is_empty() { "" } else { "," }}\"maxAgeMs\":$ms") }
+    if p.heartbeat is .Some(d) { extra.push("\"heartbeatMs\":${millis_of(d)}") }
+    if p.max_age is .Some(d) { extra.push("${if extra.is_empty() { "" } else { "," }}\"maxAgeMs\":${millis_of(d)}") }
     let params: str = event_params(p.name, p.arguments, p.cursor, extra)
-    let interval: u64 = DEFAULT_HEARTBEAT_MS
+    let interval: u64 = millis_of(DEFAULT_HEARTBEAT)
     let granted: bool = false
     let last_beat: u64 = 0
     let ended: Option<jsonrpc.RpcError> = .None
-    let end: mcp.http.StreamEnd = c.stream("events/stream", params, 3 * interval) { n =>
+    let end: mcp.http.StreamEnd = c.stream("events/stream", params, wire_millis(3 * interval)) { n =>
         let body: str = n.params ?? "{}"
         match n.method {
             "notifications/events/active" => {
@@ -183,28 +183,28 @@ pub fn Streamer.stream(mut p: Streamer, mut c: mcp.http.Client, on_message: Stre
                     interval = g
                     granted = true
                 }
-                if on_message(.Active { truncated: member_raw(body, "truncated") == .Some("true") }) { .Some(3 * interval) } else { .None }
+                if on_message(.Active { truncated: member_raw(body, "truncated") == .Some("true") }) { .Some(wire_millis(3 * interval)) } else { .None }
             },
             "notifications/events/event" => {
                 let event: Occurrence = (try std.json.decode<Occurrence>(body)).ok() ?? Occurrence {}
                 p.cursor = event.cursor.clone()
-                if on_message(.Event { event }) { .Some(3 * interval) } else { .None }
+                if on_message(.Event { event }) { .Some(wire_millis(3 * interval)) } else { .None }
             },
             "notifications/events/heartbeat" => {
                 p.cursor = string_member(body, "cursor")
                 let now: u64 = std.sys.Clock.now()
                 if !granted && last_beat != 0 { interval = (now - last_beat) / 1_000_000 + 1 }
                 last_beat = now
-                if on_message(.Heartbeat) { .Some(3 * interval) } else { .None }
+                if on_message(.Heartbeat) { .Some(wire_millis(3 * interval)) } else { .None }
             },
             "notifications/events/error" => {
-                if on_message(.Error { error: member_raw(body, "error") ?? "{}" }) { .Some(3 * interval) } else { .None }
+                if on_message(.Error { error: member_raw(body, "error") ?? "{}" }) { .Some(wire_millis(3 * interval)) } else { .None }
             },
             "notifications/events/terminated" => {
                 ended = .Some(rpc_error_of(member_raw(body, "error") ?? "{}"))
                 .None
             },
-            _ => .Some(3 * interval),
+            _ => .Some(wire_millis(3 * interval)),
         }
     }?
     if ended is .Some(e) { fail jsonrpc.Error.from_rpc_error(e) }
@@ -223,7 +223,7 @@ pub struct WebhookSubscription {
     pub secret: str
     pub cursor: Option<str> = .None
     /// The TTL to suggest; `.None` asks for no expiry.
-    pub ttl_ms: Option<u64> = .None
+    pub ttl: Option<std.time.Duration> = .None
     /// The subscription's ID, from the last subscribe.
     pub id: str = ""
     /// When the grant expires, wall-clock nanoseconds; `.None` for no expiry.
@@ -232,22 +232,22 @@ pub struct WebhookSubscription {
 
 /// Calls `events/subscribe`, first to create the subscription and then to refresh it before it
 /// expires, with the same key and the stored cursor. Returns how long to wait before
-/// refreshing: half the time left on the grant, or `0` for no expiry.
-pub fn WebhookSubscription.subscribe(mut w: WebhookSubscription, mut c: mcp.http.Client) -> u64 needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
-    let ttl: str = if w.ttl_ms is .Some(ms) { "$ms" } else { "null" }
+/// refreshing: half the time left on the grant, or `.None` for no expiry.
+pub fn WebhookSubscription.subscribe(mut w: WebhookSubscription, mut c: mcp.http.Client) -> Option<std.time.Duration> needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
+    let ttl: str = if w.ttl is .Some(d) { "${millis_of(d)}" } else { "null" }
     let delivery: str = "\"delivery\":{\"mode\":\"webhook\",\"url\":${std.json.encode(w.url)},\"secret\":${std.json.encode(w.secret)}},\"ttlMs\":$ttl"
     let r: SubscribeResult = c.request<SubscribeResult>("events/subscribe", event_params(w.name, w.arguments, w.cursor, delivery))?
     w.id = r.id.clone()
     w.cursor = r.cursor.clone()
     let .Some(at) = r.refresh_before.clone() else {
         w.refresh_before_ns = .None
-        return 0
+        return .None
     }
     let parsed: Option<std.time.Timestamp> = (try std.time.parse_rfc3339(at)).ok()
     let expires: i64 = if parsed is .Some(t) { t.ns } else { std.time.wall_ns() }
     w.refresh_before_ns = .Some(expires)
     let left: i64 = expires - std.time.wall_ns()
-    if left <= 0 { 1 } else { (left / 2_000_000).to_u64() + 1 }
+    .Some(std.time.Duration { ns: if left > 0 { left / 2 + 1 } else { 1_000_000 } })
 }
 
 /// Calls `events/unsubscribe` with the subscription's key.

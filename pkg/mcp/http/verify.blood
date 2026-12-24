@@ -25,8 +25,8 @@ pub struct Trust {
     /// The value `aud` must hold, usually [[Auth.resource]].
     pub audience: str
     pub keys: KeySet
-    /// Clock skew allowed on `exp`, `nbf` and `iat`, in seconds.
-    pub leeway_s: i64 = 60
+    /// Clock skew allowed on `exp`, `nbf` and `iat`, in whole seconds.
+    pub leeway: std.time.Duration = std.time.seconds(60)
 }
 
 /// The keys in a JWK Set document. Keys that aren't for signatures, or aren't P-256, P-384 or
@@ -82,7 +82,8 @@ pub layer Tokens.Jwt(trust: Trust): Tokens needs { std.sys.Clock } {
     fn verify(token: str) -> mcp.AuthInfo fails { TokenError } {
         let info: mcp.AuthInfo = verify_jwt(token, trust, std.time.wall_ns() / 1_000_000_000)?
         // The endpoint compares `expires_at` with the clock too, so it carries the leeway.
-        mcp.AuthInfo { expires_at: if info.expires_at > std.i64.MAX - trust.leeway_s { std.i64.MAX } else { info.expires_at + trust.leeway_s }, ..info }
+        let leeway: i64 = trust.leeway.ns / 1_000_000_000
+        mcp.AuthInfo { expires_at: if info.expires_at > std.i64.MAX - leeway { std.i64.MAX } else { info.expires_at + leeway }, ..info }
     }
 }
 
@@ -130,15 +131,16 @@ priv fn verify_jwt(token: str, trust: Trust, now: i64) -> mcp.AuthInfo fails { T
         .None => false,
     }
     if !aud_ok { fail refused("Token was not issued for this resource") }
+    let leeway: i64 = trust.leeway.ns / 1_000_000_000
     let exp: i64 = int_member(claims, "exp") ?? fail refused("Token has no expiry")
     // `now - leeway` can't overflow the way `exp + leeway` can for an `exp` near the maximum.
-    if now - trust.leeway_s > exp { fail refused("Token has expired") }
+    if now - leeway > exp { fail refused("Token has expired") }
     // A time claim that isn't an integer, such as `1e18`, is refused rather than skipped.
     for key in ["nbf", "iat"] {
         if claims.get_view(key).is_some() && int_member(claims, key).is_none() { fail refused("Token claims are malformed") }
     }
-    if int_member(claims, "nbf") is .Some(nbf) && now + trust.leeway_s < nbf { fail refused("Token is not valid yet") }
-    if int_member(claims, "iat") is .Some(iat) && now + trust.leeway_s < iat { fail refused("Token was issued in the future") }
+    if int_member(claims, "nbf") is .Some(nbf) && now + leeway < nbf { fail refused("Token is not valid yet") }
+    if int_member(claims, "iat") is .Some(iat) && now + leeway < iat { fail refused("Token was issued in the future") }
 
     let scopes: Vec<str> = []
     if str_member(claims, "scope") is .Some(s) {

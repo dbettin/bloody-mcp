@@ -72,15 +72,15 @@ pub fn StateKey.random() -> StateKey needs { std.sys.Random } fails { std.os.Err
     StateKey { secret: std.sys.Random.bytes(32)? }
 }
 
-/// How long a sealed `requestState` stays valid, in seconds.
-pub const STATE_TTL_SECONDS: i64 = 600
+/// How long a sealed `requestState` stays valid.
+pub const STATE_TTL: std.time.Duration = std.time.Duration { ns: 600_000_000_000 }
 
 /// `payload` signed as an opaque `requestState`. [[StateKey.open]] accepts it for
-/// `STATE_TTL_SECONDS`, and only with the same `binding`, such as the tool name and the user, so
+/// [[STATE_TTL]], and only with the same `binding`, such as the tool name and the user, so
 /// state issued for one request can't be replayed on another.
 pub fn StateKey.seal(k: StateKey, payload: str, binding: str) -> str needs { std.sys.Clock } {
     let body: str = std.enc.base64_str(std.bytes.of_str(payload), .UrlNoPad)
-    let signed: str = "$body.${now_seconds() + STATE_TTL_SECONDS}"
+    let signed: str = "$body.${now_seconds() + STATE_TTL.ns / 1_000_000_000}"
     let mac: str = std.enc.base64_str(k.mac(signed, binding), .UrlNoPad)
     "$signed.$mac"
 }

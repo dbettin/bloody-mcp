@@ -59,7 +59,7 @@ priv layer Watching: mcp.Handler needs { std.sys.Clock, std.tasks.Tasks } {
     }
 
     fn watch(w: mcp.Watch) {
-        while w.sleep(20) { w.announce(.ToolsListChanged) }
+        while w.sleep(std.time.millis(20)) { w.announce(.ToolsListChanged) }
     }
 }
 

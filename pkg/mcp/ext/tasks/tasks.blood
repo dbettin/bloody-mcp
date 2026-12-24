@@ -78,8 +78,8 @@ priv struct Record {
     message: Option<str> = .None
     created_ns: i64
     updated_ns: i64
-    ttl_ms: Option<u64>
-    poll_ms: u64
+    ttl: Option<std.time.Duration>
+    poll_interval: std.time.Duration
     /// The open input requests as a JSON object, or empty.
     requests: str = ""
     /// The answers to `requests` so far, by key.
@@ -101,15 +101,15 @@ priv struct Tables {
 /// oldest finished one, and is refused while all of them are still running.
 pub const MAX_PER_OWNER: u64 = 1000
 
-/// Tasks in memory. A task is dropped `ttl_ms` after it was created; `.None` keeps it until the
-/// process ends. Clients are told to poll every `poll_interval_ms`.
-pub layer Store.Memory(ttl_ms: Option<u64>, poll_interval_ms: u64): Store needs { std.sys.Clock, std.sys.Random } {
+/// Tasks in memory. A task is dropped `ttl` after it was created; `.None` keeps it until the
+/// process ends. Clients are told to poll every `poll_interval`.
+pub layer Store.Memory(ttl: Option<std.time.Duration>, poll_interval: std.time.Duration): Store needs { std.sys.Clock, std.sys.Random } {
     let tables: std.sync.Shared<std.sync.Mutex<Tables>> = std.sync.Shared.new_mutex(Tables {})
 
     fn create(kind: str, input: str, principal: str, capabilities: str) -> Option<str> {
         let now: i64 = std.time.wall_ns()
         let id: str = new_task_id()
-        let r: Record = Record { id: id.clone(), principal: principal.clone(), capabilities: capabilities.clone(), created_ns: now, updated_ns: now, ttl_ms, poll_ms: poll_interval_ms }
+        let r: Record = Record { id: id.clone(), principal: principal.clone(), capabilities: capabilities.clone(), created_ns: now, updated_ns: now, ttl, poll_interval }
         let json: str = task_json(r)
         let kept: bool = tables.with_mutex { t =>
             purge(mut t, now)
@@ -286,7 +286,7 @@ pub layer Store.Memory(ttl_ms: Option<u64>, poll_interval_ms: u64): Store needs 
 priv fn purge(mut t: Tables, now: i64) {
     let gone: Vec<str> = []
     for r in t.records {
-        if r.ttl_ms is .Some(ms) && now >= r.created_ns + (ms * 1_000_000).to_i64() { gone.push(r.id.clone()) }
+        if r.ttl is .Some(d) && now - r.created_ns >= d.ns { gone.push(r.id.clone()) }
     }
     if gone.is_empty() { return }
     t.records.retain { r => !gone.contains(r.id) }
@@ -300,6 +300,11 @@ priv fn new_task_id() -> str needs { std.sys.Random } {
     std.enc.base64_str(bytes, .UrlNoPad)
 }
 
+/// `d` in whole milliseconds, as the wire counts time.
+priv fn millis_of(d: std.time.Duration) -> i64 {
+    if d.ns > 0 { d.ns / 1_000_000 } else { 0 }
+}
+
 /// The task as `tasks/get` returns it, without `resultType`.
 priv fn task_json(r: Record) -> str {
     let out: str = "{\"taskId\":${std.json.encode(r.id)},\"status\":\"${r.status.wire()}\""
@@ -307,8 +312,8 @@ priv fn task_json(r: Record) -> str {
     out.push(",\"createdAt\":\"${std.time.format_rfc3339(std.time.Timestamp { ns: r.created_ns })}\"")
     out.push(",\"lastUpdatedAt\":\"${std.time.format_rfc3339(std.time.Timestamp { ns: r.updated_ns })}\"")
     out.push(",\"ttlMs\":")
-    out.push(if r.ttl_ms is .Some(ms) { "$ms" } else { "null" })
-    out.push(",\"pollIntervalMs\":${r.poll_ms}")
+    out.push(if r.ttl is .Some(d) { "${millis_of(d)}" } else { "null" })
+    out.push(",\"pollIntervalMs\":${millis_of(r.poll_interval)}")
     match r.status {
         .InputRequired => {
             let open: Vec<(str, str)> = []
@@ -488,13 +493,13 @@ pub fn status(task_id: str, message: str) needs { Store } {
     Store.set_status(task_id, message)
 }
 
-/// Sleeps `ms` milliseconds, waking early when the task is cancelled. `false` when it was.
-pub fn sleep(task_id: str, ms: u64) -> bool needs { Store, std.sys.Clock } {
-    let left: u64 = ms
+/// Sleeps for `d`, waking early when the task is cancelled. `false` when it was.
+pub fn sleep(task_id: str, d: std.time.Duration) -> bool needs { Store, std.sys.Clock } {
+    let left: i64 = d.ns
     while left > 0 {
         if !Store.is_live(task_id) { return false }
-        let step: u64 = if left < 20 { left } else { 20 }
-        std.time.sleep(std.time.millis(step.to_i64()))
+        let step: i64 = if left < 20_000_000 { left } else { 20_000_000 }
+        std.time.sleep(std.time.Duration { ns: step })
         left -= step
     }
     Store.is_live(task_id)

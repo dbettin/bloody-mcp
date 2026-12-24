@@ -1,7 +1,7 @@
 namespace mcp.ext.tasks
 
 test "a task is invisible to every principal but its owner" {
-    provide { std.sys.Clock.Test, std.sys.Random.Fixed, Store.Memory(.None, 100) } {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, Store.Memory(.None, std.time.millis(100)) } {
         let task: str = Store.create("job", "{}", "alice\ntoken-a", "{}") ?? ""
         let id: str = std.json.Cursor.new(task).field("taskId")?.as_str()?
         assert Store.get(id, "alice\ntoken-a").is_some()
@@ -40,7 +40,7 @@ test "requests reach only the tasks of their token's owner" {
         owners.push(principal(ctx))
         ctx.close()
     }
-    provide { std.sys.Clock.Test, std.sys.Random.Fixed, Store.Memory(.None, 100) } {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, Store.Memory(.None, std.time.millis(100)) } {
         let task: str = Store.create("job", "{}", owners[0], "{}") ?? ""
         let id: str = std.json.Cursor.new(task).field("taskId")?.as_str()?
         assert Store.get(id, owners[1]).is_some()
@@ -50,7 +50,7 @@ test "requests reach only the tasks of their token's owner" {
 }
 
 test "past MAX_PER_OWNER tasks, a new one replaces the owner's oldest finished task" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, Store.Memory(.None, 100) } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, Store.Memory(.None, std.time.millis(100)) } {
         let ids: Vec<str> = []
         for _ in 0..MAX_PER_OWNER {
             let task: str = Store.create("job", "{}", "alice", "{}") ?? ""
@@ -66,8 +66,8 @@ test "past MAX_PER_OWNER tasks, a new one replaces the owner's oldest finished t
     }
 }
 
-test "a task is dropped ttl_ms after it was created" {
-    provide { std.sys.Clock.Test, std.sys.Random.Fixed, Store.Memory(.Some(1000), 100) } {
+test "a task is dropped its ttl after it was created" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, Store.Memory(.Some(std.time.seconds(1)), std.time.millis(100)) } {
         let task: str = Store.create("job", "{}", "alice", "{}") ?? ""
         let id: str = std.json.Cursor.new(task).field("taskId")?.as_str()?
         std.sys.Clock.Test.advance(std.time.Duration { ns: 999_000_000 })
@@ -78,7 +78,7 @@ test "a task is dropped ttl_ms after it was created" {
 }
 
 test "a cancelled or expired task leaves no job behind" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, Store.Memory(.Some(1000), 100) } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, Store.Memory(.Some(std.time.seconds(1)), std.time.millis(100)) } {
         let task: str = Store.create("cancelled", "{}", "alice", "{}") ?? ""
         assert Store.cancel(std.json.Cursor.new(task).field("taskId")?.as_str()?, "alice")
         assert Store.take_job().is_none()
@@ -87,5 +87,13 @@ test "a cancelled or expired task leaves no job behind" {
         let _ = Store.create("live", "{}", "alice", "{}")
         assert Store.take_job() is .Some(j) && j.kind == "live"
         assert Store.take_job().is_none()
+    }
+}
+
+test "a task with the longest ttl there is never expires" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, Store.Memory(.Some(std.time.nanos(std.u64.MAX)), std.time.millis(100)) } {
+        let task: str = Store.create("job", "{}", "alice", "{}") ?? ""
+        std.sys.Clock.Test.advance(std.time.seconds(86_400))
+        assert Store.get(std.json.Cursor.new(task).field("taskId")?.as_str()?, "alice").is_some()
     }
 }

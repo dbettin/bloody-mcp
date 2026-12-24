@@ -23,12 +23,27 @@ priv fn optional_string(params: str, key: str) -> Option<str> fails { jsonrpc.Rp
 }
 
 /// The request's `maxAgeMs`, at most ten years, so that it converts to nanoseconds safely.
-priv fn max_age_of(params: str) -> Option<u64> fails { jsonrpc.RpcError } {
+priv fn max_age_of(params: str) -> Option<std.time.Duration> fails { jsonrpc.RpcError } {
     let .Some(ms) = optional_count(params, "maxAgeMs")? else { return .None }
-    .Some(std.num.min(ms, MAX_AGE_MS))
+    .Some(wire_millis(std.num.min(ms, MAX_AGE_MS)))
 }
 
 priv const MAX_AGE_MS: u64 = 315_360_000_000
+
+/// `d` in whole milliseconds, as the wire counts time.
+priv fn millis_of(d: std.time.Duration) -> u64 {
+    if d.ns > 0 { (d.ns / 1_000_000).to_u64() } else { 0 }
+}
+
+/// A millisecond count from the wire, held to the longest duration there is.
+priv fn wire_millis(ms: u64) -> std.time.Duration {
+    if ms > (std.i64.MAX / 1_000_000).to_u64() { std.time.Duration { ns: std.i64.MAX } } else { std.time.millis(ms.to_i64()) }
+}
+
+/// The time `d` after `now`, held to the last one there is.
+priv fn after(now: i64, d: std.time.Duration) -> i64 {
+    if d.ns > std.i64.MAX - now { std.i64.MAX } else { now + d.ns }
+}
 
 /// Member `key` of `params` as a whole number of at least 0; `.None` when absent or `null`.
 priv fn optional_count(params: str, key: str) -> Option<u64> fails { jsonrpc.RpcError } {

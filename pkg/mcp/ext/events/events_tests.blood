@@ -46,10 +46,10 @@ test "a webhook subscription ID depends on the key, not on how its arguments are
 }
 
 test "a webhook TTL is the cap without a suggestion, and clamped to the floor and cap" {
-    assert grant_ttl_ms(.None, 600_000) == 600_000
-    assert grant_ttl_ms(.Some(1_000), 600_000) == WEBHOOK_TTL_FLOOR_MS
-    assert grant_ttl_ms(.Some(120_000), 600_000) == 120_000
-    assert grant_ttl_ms(.Some(9_000_000), 600_000) == 600_000
+    assert grant_ttl(.None, std.time.seconds(600)) == std.time.seconds(600)
+    assert grant_ttl(.Some(1_000), std.time.seconds(600)) == std.time.seconds(60)
+    assert grant_ttl(.Some(120_000), std.time.seconds(600)) == std.time.seconds(120)
+    assert grant_ttl(.Some(std.u64.MAX), std.time.seconds(600)) == std.time.seconds(600)
 }
 
 test "a buffer cursor past evicted events, or from another epoch, reads as truncated" {
@@ -84,7 +84,7 @@ test "the largest maxAgeMs a client can send reads the whole buffer" {
 }
 
 test "expired poll leases are unsubscribed without an event worker" {
-    provide { std.sys.Clock.Test, std.sys.Random.Live, Store.Memory(Options { poll_lease_ms: 1_000, max_subscriptions: 8 }), Source.None } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, Store.Memory(Options { poll_lease: std.time.seconds(1), max_subscriptions: 8 }), Source.None } {
         let _ = Store.register(EventType { name: "t", input_schema: r#"{"type":"object"}"# })
         for round in 0..5 {
             for i in 0..8 {
@@ -123,5 +123,17 @@ test "one principal's webhook POSTs leave senders for the others" {
             sending.push(s.hook.clone())
         }
         assert sending == ["a1", "a2", "b1"]
+    }
+}
+
+test "the longest durations there are don't overflow the store" {
+    let forever: std.time.Duration = std.time.nanos(std.u64.MAX)
+    provide { std.sys.Clock.Test, std.sys.Random.Live, Store.Memory(Options { poll_lease: forever, check_interval: forever, buffer_age: forever }), Source.None } {
+        let _ = Store.register(EventType { name: "t", emit_only: true, replay: false })
+        assert !ev("events/poll", r#"{"name":"t"}"#).starts_with("err")
+        emit("t", Event { event_id: "e1" })
+        std.sys.Clock.Test.advance(std.time.seconds(86_400))
+        assert ev("events/poll", r#"{"name":"t"}"#).contains("\"eventId\":\"e1\"")
+        let _ = Store.open_stream(StreamRead { sub: Subscriber { name: "t", id: "s", mode: "push" } }, forever, [])
     }
 }

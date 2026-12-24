@@ -191,3 +191,12 @@ test "integer header values compare exactly, past 2^53 too" {
     assert !param_matches("100", "10", "integer")
     assert !param_matches("42.0", "42", "string")
 }
+
+test "a timeout under a millisecond still times out, and only .None waits forever" {
+    let c: Client = Client.new("http://127.0.0.1/mcp", mcp.Implementation { name: "t", version: "1" })
+    assert c.with_timeout(.Some(std.time.nanos(1))).idle_ms == 1
+    let c2: Client = Client.new("http://127.0.0.1/mcp", mcp.Implementation { name: "t", version: "1" })
+    assert c2.with_timeout(.Some(std.time.seconds(30))).headers_ms == 30_000
+    let c3: Client = Client.new("http://127.0.0.1/mcp", mcp.Implementation { name: "t", version: "1" })
+    assert c3.with_timeout(.None).idle_ms == 0
+}

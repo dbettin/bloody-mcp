@@ -284,7 +284,7 @@ test "requestState opens only with the key and binding that sealed it" {
         assert rejects(key, "${parts[0]}.9999999999.${parts[2]}", "tools/call:refund:alice")
         assert rejects(key, "${parts[0]}.${parts[2]}", "tools/call:refund:alice")
         assert StateKey.new(b"too short").is_none()
-        std.sys.Clock.Test.advance(std.time.Duration { ns: (STATE_TTL_SECONDS + 1) * 1_000_000_000 })
+        std.sys.Clock.Test.advance(std.time.Duration { ns: STATE_TTL.ns + 1_000_000_000 })
         assert rejects(key, state, "tools/call:refund:alice")
     }
 }

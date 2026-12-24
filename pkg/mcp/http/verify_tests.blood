@@ -91,7 +91,7 @@ test "a JWK Set keeps only usable signing keys" {
     assert KeySet.parse(enc).is_err()
 }
 
-test "an endpoint accepts a token until leeway_s after its exp" {
+test "an endpoint accepts a token until its leeway after its exp" {
     let auth: Auth = Auth { resource: "https://api.example.com/mcp", authorization_servers: ["https://as.example.com"] }
     provide { std.sys.Clock.Test } {
         let now: i64 = std.time.wall_ns() / 1_000_000_000

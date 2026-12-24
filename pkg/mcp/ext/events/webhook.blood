@@ -2,10 +2,10 @@
 namespace mcp.ext.events
 
 /// The shortest webhook TTL granted.
-pub const WEBHOOK_TTL_FLOOR_MS: u64 = 60_000
+pub const WEBHOOK_TTL_FLOOR: std.time.Duration = std.time.Duration { ns: 60_000_000_000 }
 priv const MAX_CALLBACK_URL_LENGTH: u64 = 2_048
 /// How long `events/subscribe` waits for the verification POST.
-priv const VERIFY_WAIT_MS: u64 = 15_000
+priv const VERIFY_WAIT: std.time.Duration = std.time.Duration { ns: 15_000_000_000 }
 /// Webhook verifications one principal may have under way at once.
 pub const MAX_VERIFYING: u64 = 2
 /// Event deliveries queued for one webhook subscription before its events stop being read.
@@ -19,11 +19,13 @@ pub const MAX_SENDING: u64 = 2
 pub const WEBHOOK_SENDERS: u64 = 8
 
 /// The TTL granted for a suggested `ttlMs`: the cap when the client suggests none or asks for
-/// no expiry, otherwise the suggestion clamped to at least [[WEBHOOK_TTL_FLOOR_MS]] and at most
+/// no expiry, otherwise the suggestion clamped to at least [[WEBHOOK_TTL_FLOOR]] and at most
 /// the cap.
-priv fn grant_ttl_ms(suggested: Option<u64>, cap: u64) -> u64 {
+priv fn grant_ttl(suggested: Option<u64>, cap: std.time.Duration) -> std.time.Duration {
     let .Some(ms) = suggested else { return cap }
-    std.num.min(std.num.max(ms, WEBHOOK_TTL_FLOOR_MS), cap)
+    let asked: std.time.Duration = wire_millis(ms)
+    let held: std.time.Duration = if asked.ns < WEBHOOK_TTL_FLOOR.ns { WEBHOOK_TTL_FLOOR } else { asked }
+    if held.ns < cap.ns { held } else { cap }
 }
 
 /// The key bytes of a Standard Webhooks secret: `whsec_` and padded base64 of 24 to 64 bytes.
@@ -152,15 +154,15 @@ priv fn subscribe(params: str, principal: str) -> str needs { Store, Source, std
     }
     check_arguments(t, args)?
     let cursor: Option<str> = optional_string(params, "cursor")?
-    let max_age: Option<u64> = max_age_of(params)?
+    let max_age: Option<std.time.Duration> = max_age_of(params)?
     let ttl_raw: Option<str> = member_raw(params, "ttlMs")
     let suggested: Option<u64> = if ttl_raw is .Some(raw) && raw != "null" { .Some(optional_count(params, "ttlMs")? ?? 0) } else { .None }
     let options: Options = Store.options()
-    let ttl: u64 = grant_ttl_ms(suggested, options.webhook_ttl_ms ?? WEBHOOK_TTL_FLOOR_MS)
+    let ttl: std.time.Duration = grant_ttl(suggested, options.webhook_ttl ?? WEBHOOK_TTL_FLOOR)
     let keyed: Subscriber = Subscriber { name: t.name.clone(), id: "", principal: principal.clone(), mode: "webhook", arguments: args.clone() }
     let id: str = webhook_subscription_id(keyed, url)
     let now: i64 = std.time.wall_ns()
-    let expires: i64 = now + ms_to_ns(ttl)
+    let expires: i64 = after(now, ttl)
     let refresh_before: str = std.json.encode(std.time.format_rfc3339(std.time.Timestamp { ns: expires }))
     let sub: Subscriber = Subscriber { id: id.clone(), ..keyed }
     let floor: Option<i64> = replay_floor(t, cursor, max_age)
@@ -209,7 +211,7 @@ priv fn verify_endpoint(hook: HookInfo) needs { Store, std.sys.Clock, std.sys.Ra
     let waited: u64 = 0
     let outcome: str = loop {
         if Store.verdict(webhook_id) is .Some(o) { break o }
-        if waited >= VERIFY_WAIT_MS { break "timeout" }
+        if waited >= millis_of(VERIFY_WAIT) { break "timeout" }
         std.time.sleep(std.time.millis(5))
         waited += 5
     }
@@ -252,7 +254,7 @@ pub fn run_workers() needs { Store, Source, WebhookSender, std.sys.Clock, std.ta
         loop {
             if Store.closed() { break }
             for sub in Store.ended() { Source.on_unsubscribe(sub) }
-            for r in Store.hook_reads() { Store.hook_done(r.sub.id, read_due(r, true, 0)) }
+            for r in Store.hook_reads() { Store.hook_done(r.sub.id, read_due(r, true, std.time.Duration { ns: 0 })) }
             if (try std.tasks.sleep(std.time.millis(10))).is_err() { break }
         }
         for t in move senders { t.join_ok() }

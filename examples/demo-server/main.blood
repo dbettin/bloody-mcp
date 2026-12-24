@@ -134,7 +134,7 @@ priv layer Demo: mcp.Handler needs { std.sys.Clock, std.tasks.Tasks } {
 
     /// Tells clients that listen to `demo://clock` that it changed, once a second.
     fn watch(w: mcp.Watch) {
-        while w.sleep(1000) { w.announce(.ResourceUpdated("demo://clock")) }
+        while w.sleep(std.time.seconds(1)) { w.announce(.ResourceUpdated("demo://clock")) }
     }
 
     fn list_prompts(_cursor: Option<str>, mut _ctx: mcp.Context) -> mcp.ListPromptsResult fails { jsonrpc.RpcError } {

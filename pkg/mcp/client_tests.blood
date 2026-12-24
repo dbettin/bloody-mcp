@@ -14,7 +14,7 @@ impl Transport for Loopback {
         if !(handled is .Notification) { t.replies.push(out.to_str() ?? "") }
     }
 
-    fn receive(mut t: Loopback, _timeout_ms: u64) -> Option<str> fails { std.sys.IoError } {
+    fn receive(mut t: Loopback, _timeout: Option<std.time.Duration>) -> Option<str> fails { std.sys.IoError } {
         (try t.replies.remove(0)).ok()
     }
 }
@@ -30,7 +30,7 @@ impl Transport for Script {
         t.sent.push(message.clone())
     }
 
-    fn receive(mut t: Script, _timeout_ms: u64) -> Option<str> fails { std.sys.IoError } {
+    fn receive(mut t: Script, _timeout: Option<std.time.Duration>) -> Option<str> fails { std.sys.IoError } {
         (try t.replies.remove(0)).ok()
     }
 }
@@ -249,24 +249,24 @@ test "an error without an id, or with a null one, reaches the caller" {
 /// A transport whose server never answers.
 priv struct Silent {
     sent: Vec<str> = []
-    waited: Vec<u64> = []
+    waited: Vec<Option<std.time.Duration>> = []
 }
 
 impl Transport for Silent {
     fn send(mut t: Silent, message: str) fails { std.sys.IoError } { t.sent.push(message.clone()) }
-    fn receive(mut t: Silent, timeout_ms: u64) -> Option<str> fails { std.sys.IoError } {
-        t.waited.push(timeout_ms)
+    fn receive(mut t: Silent, timeout: Option<std.time.Duration>) -> Option<str> fails { std.sys.IoError } {
+        t.waited.push(timeout)
         fail std.sys.IoError { kind: .TimedOut, path: "" }
     }
 }
 
 test "a request that times out is cancelled" {
     provide { ClientHandler.Refuse } {
-        let c: Client<Silent> = Client.new(Silent {}, client_info()).with_timeout(50)
+        let c: Client<Silent> = Client.new(Silent {}, client_info()).with_timeout(.Some(std.time.millis(50)))
         let timed_out: bool = try { let _ = c.list_tools()?; false } catch { std.sys.IoError { kind, .. } => kind is .TimedOut, _ => ? }
         assert timed_out
         let t: Silent = c.into_transport()
-        assert t.waited == [50]
+        assert t.waited == [.Some(std.time.millis(50))]
         assert t.sent[1] == r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1,"reason":"timed out"}}"#
     }
 }
