@@ -78,10 +78,13 @@ jobs:
       - name: Extension conformance
         run: |
           kit="@modelcontextprotocol/conformance@${CONFORMANCE_VERSION}"
-          for s in $(npx -y "$kit" list | sed -n '1,/Client scenarios/p' | awk '/\[extension\]/ {print $2}'); do
+          servers=$(npx -y "$kit" list | sed -n '1,/Client scenarios/p' | awk '/\[extension\]/ {print $2}')
+          clients=$(npx -y "$kit" list | sed -n '/Client scenarios/,$p' | awk '/\[extension\]/ {print $2}')
+          test -n "$servers" && test -n "$clients"
+          for s in $servers; do
             npx -y "$kit" server --url http://localhost:8765/mcp --scenario "$s" -o "conformance-results/ext-server"
           done
-          for s in $(npx -y "$kit" list | sed -n '/Client scenarios/,$p' | awk '/\[extension\]/ {print $2}'); do
+          for s in $clients; do
             npx -y "$kit" client --command "$PWD/bin/conformance-client" --scenario "$s" -o "conformance-results/ext-client"
           done
 
@@ -94,7 +97,9 @@ jobs:
           for s in events-discovery events-poll events-push events-webhook events-webhook-delivery; do
             node events-suite/dist/index.js server --url http://localhost:8765/mcp --scenario "$s" -o "conformance-results/events-server"
           done
-          for s in $(node events-suite/dist/index.js list | sed -n '/Client scenarios/,$p' | awk '/events-client/ {print $2}'); do
+          clients=$(node events-suite/dist/index.js list | sed -n '/Client scenarios/,$p' | awk '/events-client/ {print $2}')
+          test -n "$clients"
+          for s in $clients; do
             node events-suite/dist/index.js client --command "$PWD/bin/conformance-client" --scenario "$s" -o "conformance-results/events-client"
           done
 
