@@ -54,7 +54,32 @@ provide { std.tasks.PoolTasks, Notes } { mcp.http.serve_parallel(8000, std.tasks
 
 Each thread accepts its own connections on the same port (`SO_REUSEPORT`), and all of them call the same handler, so a handler layer may keep state only in `std.sync` types such as `Mutex`. A change notification reaches listen streams on the same thread at once and those on other threads within 20 ms. `serve_parallel_authorized` is the version that checks tokens.
 
-To mount the endpoint in a larger `http` server, provide the `mcp.http.Endpoint(options)` layer as its `http.Exchange`, with `mcp.http.Runner.Pool`, `mcp.http.Lane(options)`, `mcp.http.Fanout.None` and `mcp.http.Listeners.Local` next to it, and fork `mcp.http.run_requests(options.workers)` in the same scope as the server. `mcp.http.answer` answers a single request body without a server, which is how the tests drive it.
+### In your own server
+
+To serve MCP next to your own pages, provide the `mcp.http.Endpoint` layer in your `http` server and send it the requests for its path. With `workers: 0` it runs handlers on the server thread, so it needs no worker lane and leaves yours free for other routes:
+
+```rust
+provide {
+    Notes,
+    mcp.http.Hooks.None,
+    mcp.http.Tokens.None,
+    mcp.http.Fanout.None,
+    mcp.http.Listeners.Local,
+    mcp.http.Runner.Pool,
+    mcp.http.Endpoint(mcp.http.Options { workers: 0, allowed_hosts: ["mcp.example.com"] }),
+    http.WorkerLane.None,
+    http.PipeLane.None,
+    http.Ticker.None,
+} {
+    http.serve_exchange(port, http.ServeOptions { addr: http.ANY_ADDR })?
+}
+```
+
+The function needs `http.SseHub`; provide `http.SseHub.Memory(http.SseHubConfig {})` at the program root. List every public host name in `allowed_hosts`, or requests to it get `403`.
+
+To run handlers on workers instead, provide `mcp.http.Lane(options)` as the `http.WorkerLane` and fork `mcp.http.run_requests(options.workers)` in the same scope as the server.
+
+`mcp.http.answer` answers a single request body without a server, which is how the tests drive it.
 
 ## What the endpoint checks
 
