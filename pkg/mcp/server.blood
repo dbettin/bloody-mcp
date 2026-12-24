@@ -263,9 +263,8 @@ priv fn write_error(id: jsonrpc.Id, err: jsonrpc.RpcError, mut out: std.bytes.By
     Handled.Error(code)
 }
 
-
-/// The JSON text of the result of `method`, with `resultType` and the server's identity in
-/// `_meta`.
+/// Refuses a request the server can't take: a protocol version it doesn't speak, a method its
+/// capabilities don't offer, or malformed input responses or arguments.
 priv fn check_request(method: str, params: str) needs { Handler } fails { jsonrpc.RpcError } {
     check_version(method, params)?
     let caps: ServerCapabilities = Handler.info().capabilities
@@ -333,6 +332,8 @@ priv fn check_input_responses(params: str) fails { jsonrpc.RpcError } {
     if !ok { fail bad }
 }
 
+/// The JSON text of the result of `method`, with `resultType` and the server's identity in
+/// `_meta`.
 priv fn answer(method: str, params: str, mut ctx: Context) -> str needs { Handler } fails { jsonrpc.RpcError } {
     let info: ServerInfo = Handler.info()
     let caps: ServerCapabilities = info.capabilities

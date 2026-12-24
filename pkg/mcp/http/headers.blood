@@ -1,4 +1,5 @@
-/// Tool arguments mirrored into `Mcp-Param-{Name}` headers through `x-mcp-header`.
+/// The MCP request headers: `Mcp-Method` and `Mcp-Name`, tool arguments mirrored into
+/// `Mcp-Param-{Name}` headers through `x-mcp-header`, and the base64 sentinel for their values.
 namespace mcp.http
 
 /// One annotated argument: where it sits in the arguments and the header that carries it.
@@ -173,4 +174,48 @@ pub fn audit_tools(tools: Vec<mcp.Tool>) -> Vec<str> {
         if param_headers(t.input_schema) is .Err(why) { problems.push("tool `${t.name}`: $why") }
     }
     problems
+}
+
+/// The MCP headers for the request `message`: `Accept`, `MCP-Protocol-Version`, `Mcp-Method`,
+/// and `Mcp-Name` for `tools/call`, `prompts/get` and `resources/read`.
+pub fn request_headers(message: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = [("Accept", "application/json, text/event-stream")]
+    let .Some(head) = mcp.peek_request(message) else { return out }
+    out.push(("MCP-Protocol-Version", head.version ?? mcp.LATEST_PROTOCOL_VERSION))
+    out.push(("Mcp-Method", head.method.clone()))
+    if head.name is .Some(name) {
+        out.push(("Mcp-Name", encode_header_value(name)))
+    }
+    out
+}
+
+/// `value` as a header value: as-is when it is plain visible ASCII, otherwise base64 inside the
+/// `=?base64?…?=` sentinel, as the spec requires for non-ASCII text, control characters,
+/// leading or trailing whitespace, and values that look like the sentinel.
+pub fn encode_header_value(value: str) -> str {
+    let plain: bool = !value.is_empty() && value.trim() == value && !(value.starts_with("=?base64?") && value.ends_with("?="))
+    let safe: bool = for i in 0..value.len() {
+        let b: u8 = value.byte(i)
+        if b < 0x20 || b > 0x7e { break false }
+    } else { true }
+    if plain && safe { return value.clone() }
+    "=?base64?${std.enc.base64_str(std.bytes.of_str(value), .Standard)}?="
+}
+
+/// A header value with the `=?base64?…?=` sentinel decoded, or `.None` when the sentinel holds
+/// invalid base64 or UTF-8, or a plain value holds anything but printable ASCII and tabs.
+pub fn decode_header_value(raw: str) -> Option<str> {
+    let value: str = std.text.trim(raw).clone()
+    if !(value.starts_with("=?base64?") && value.ends_with("?=") && value.len() >= 11) {
+        for b in std.bytes.of_str(value) {
+            if b != '\t' && (b < 0x20 || b > 0x7e) { return .None }
+        }
+        return .Some(value)
+    }
+    let encoded: view str = value[9..value.len() - 2]
+    try {
+        .Some(std.text.from_utf8(std.enc.base64_decode_vec(std.bytes.of_str(encoded), .Standard)?)?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
 }

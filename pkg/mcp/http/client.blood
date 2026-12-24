@@ -429,32 +429,6 @@ pub fn post(url: str, message: str, timeout: http.ClientTimeout, extra: Vec<(str
     r
 }
 
-/// The MCP headers for the request `message`: `Accept`, `MCP-Protocol-Version`, `Mcp-Method`,
-/// and `Mcp-Name` for `tools/call`, `prompts/get` and `resources/read`.
-pub fn request_headers(message: str) -> Vec<(str, str)> {
-    let out: Vec<(str, str)> = [("Accept", "application/json, text/event-stream")]
-    let .Some(head) = mcp.peek_request(message) else { return out }
-    out.push(("MCP-Protocol-Version", head.version ?? mcp.LATEST_PROTOCOL_VERSION))
-    out.push(("Mcp-Method", head.method.clone()))
-    if head.name is .Some(name) {
-        out.push(("Mcp-Name", encode_header_value(name)))
-    }
-    out
-}
-
-/// `value` as a header value: as-is when it is plain visible ASCII, otherwise base64 inside the
-/// `=?base64?…?=` sentinel, as the spec requires for non-ASCII text, control characters,
-/// leading or trailing whitespace, and values that look like the sentinel.
-pub fn encode_header_value(value: str) -> str {
-    let plain: bool = !value.is_empty() && value.trim() == value && !(value.starts_with("=?base64?") && value.ends_with("?="))
-    let safe: bool = for i in 0..value.len() {
-        let b: u8 = value.byte(i)
-        if b < 0x20 || b > 0x7e { break false }
-    } else { true }
-    if plain && safe { return value.clone() }
-    "=?base64?${std.enc.base64_str(std.bytes.of_str(value), .Standard)}?="
-}
-
 /// The largest `application/json` response body the client reads, 16 MiB.
 pub const MAX_JSON_BODY: u64 = 16 << 20
 
