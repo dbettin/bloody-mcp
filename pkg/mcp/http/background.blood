@@ -57,12 +57,6 @@ priv linear struct Flight {
     gone: bool = false
 }
 
-/// An answer decided without running the handler.
-priv enum Early {
-    Answer(Reply)
-    Listen(mcp.Subscription)
-}
-
 /// What the endpoint sends next on a connection.
 priv enum Next {
     Answer(Reply)
@@ -79,7 +73,7 @@ priv enum Next {
 priv linear struct Flights {
     all: Vec<Flight>
     next: u64 = 0
-    early: Vec<(http.ConnId, Early)> = []
+    early: Vec<(http.ConnId, Next)> = []
     /// Listen streams waiting for their response head.
     listening: Vec<(http.ConnId, mcp.Subscription)> = []
     /// Extension streams, ended when their connection closes.
@@ -104,7 +98,7 @@ priv shareable service Runner {
     /// the queue is full.
     fn start(conn: http.ConnId, body: str, auth: Option<mcp.AuthInfo>, headers: Headers) -> Option<u64>
     /// Answers `conn` without running the handler.
-    fn answer(conn: http.ConnId, early: Early)
+    fn answer(conn: http.ConnId, early: Next)
     /// The next request for `worker`, or `.None` once the endpoint has stopped.
     fn take(worker: u64) -> Option<Call>
     fn finish(flight: u64, done: Finished)
@@ -174,7 +168,7 @@ pub layer Runner.Pool: Runner {
         if refused { .None } else { .Some(id) }
     }
 
-    fn answer(conn: http.ConnId, early: Early) {
+    fn answer(conn: http.ConnId, early: Next) {
         std.sync.Mutex.with<Flights, ()>(flights, |mut f: Flights| { f.early.push((conn, early.clone())) })
         wake_up(flights)
     }
@@ -208,13 +202,8 @@ pub layer Runner.Pool: Runner {
         std.sync.Mutex.with<Flights, Vec<(http.ConnId, Next)>>(flights, |mut f: Flights| -> Vec<(http.ConnId, Next)> {
             let out: Vec<(http.ConnId, Next)> = []
             for e in f.early {
-                match e.1 {
-                    .Answer(r) => out.push((e.0, Next.Answer(r.clone()))),
-                    .Listen(sub) => {
-                        f.listening.push((e.0, sub.clone()))
-                        out.push((e.0, Next.Listen(sub.clone())))
-                    },
-                }
+                if e.1 is .Listen(sub) { f.listening.push((e.0, sub.clone())) }
+                out.push((e.0, e.1.clone()))
             }
             f.early = []
             let i: u64 = 0
@@ -309,7 +298,7 @@ pub layer Runner.Pool: Runner {
                 drop_call(move c)
                 if flight_index(f.all, id) is .Some(k) { remove_flight(mut f.all, k) }
             }
-            f.early.retain(|e: (http.ConnId, Early)| -> bool { e.0.raw() != conn.raw() })
+            f.early.retain(|e: (http.ConnId, Next)| -> bool { e.0.raw() != conn.raw() })
             f.listening.retain(|l: (http.ConnId, mcp.Subscription)| -> bool { l.0.raw() != conn.raw() })
             let ended: Vec<u64> = []
             for s in f.streams {

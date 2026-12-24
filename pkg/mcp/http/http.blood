@@ -56,13 +56,12 @@ pub layer Endpoint(options: Options): http.Exchange needs { mcp.Handler, http.Ss
         // Without a worker lane the request runs here, on the server thread.
         let ctx: mcp.Context = mcp.Context.new()
         let next: Next = match prepare(req, options, mut ctx) {
-            .Early(.Answer(r)) => Next.Answer(r),
-            .Early(.Listen(sub)) => {
-                let _ = http.SseHub.push_to(meta.conn_id, http.SseFrame.data(sub.acknowledgement()))
-                Listeners.add(meta.conn_id, sub)
-                Next.Listen(sub)
-            },
+            .Early(next) => next.clone(),
             .Run(headers) => Next.Done(run_request(req.body_bytes(), mut ctx), headers),
+        }
+        if next is .Listen(sub) {
+            let _ = http.SseHub.push_to(meta.conn_id, http.SseFrame.data(sub.acknowledgement()))
+            Listeners.add(meta.conn_id, sub)
         }
         ctx.close()
         outcome_of(meta.conn_id, next, options)
@@ -99,7 +98,8 @@ pub layer Endpoint(options: Options): http.Exchange needs { mcp.Handler, http.Ss
 
 /// Where a `POST` to the endpoint goes after the server thread has checked it.
 priv enum Prepared {
-    Early(Early)
+    /// An answer or listen stream decided without running the handler.
+    Early(Next)
     /// Run the handler; these are the request's headers.
     Run(Headers)
 }
@@ -195,25 +195,9 @@ pub fn serve_authorized(port: u16, options: Options) needs { mcp.Handler, Hooks,
                 watcher.join_ok()
                 relay.join_ok()
             }
-            serve_one(port, options)?
-        }
-    }
-}
-
-/// [[serve_authorized]] on the calling thread, with [[Fanout]] carrying the changes
-/// [[mcp.Handler.watch]] announces.
-priv fn serve_one(port: u16, options: Options) needs { mcp.Handler, Hooks, Tokens, Fanout, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
-    provide { Runner.Pool, http.SseHub.Memory(http.SseHubConfig {}), Listeners.Local, Relay, Lane(options), http.PipeLane.None, Endpoint(options) } {
-        scope {
-            let workers = fork { run_requests(std.num.min(options.workers, HTTP_WORKERS)) }
-            defer {
-                Runner.close()
-                workers.join_ok()
-            }
-            let tick: u64 = Hooks.tick_ms() ?? RELAY_MS
             let listener: std.os.Fd = http.listen_on(ipv4(options.address)?, port)?
             defer { std.sys.Net.close_quiet(move listener) }
-            http.serve_exchange_on(listener, http.ServeOptions { tick_ms: .Some(if tick < RELAY_MS { tick } else { RELAY_MS }) })?
+            serve_on(listener, options)?
         }
     }
 }
@@ -269,6 +253,17 @@ priv fn relay_changes(changes: std.sync.Channel<mcp.Change>) needs { Fanout } {
 priv fn serve_shard(port: u16, options: Options) needs { mcp.Handler, Hooks, Tokens, Fanout, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError } {
     let listener: std.os.Fd = http.listen_reuseport_on(ipv4(options.address)?, port)?
     defer { std.sys.Net.close_quiet(move listener) }
+    try {
+        serve_on(listener, options)?
+    } catch {
+        std.sys.IoError { kind, path } => fail std.sys.io(kind, path),
+        _ => fail std.sys.io(std.sys.IoKind.Other { code: 0 }, "the MCP endpoint's routes conflict"),
+    }
+}
+
+/// Serves the endpoint on `listener` from the calling thread, with its request workers, until
+/// the process stops.
+priv fn serve_on(listener: std.os.Fd, options: Options) needs { mcp.Handler, Hooks, Tokens, Fanout, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
     provide { Runner.Pool, http.SseHub.Memory(http.SseHubConfig {}), Listeners.Local, Relay, Lane(options), http.PipeLane.None, Endpoint(options) } {
         scope {
             let workers = fork { run_requests(std.num.min(options.workers, HTTP_WORKERS)) }
@@ -276,12 +271,8 @@ priv fn serve_shard(port: u16, options: Options) needs { mcp.Handler, Hooks, Tok
                 Runner.close()
                 workers.join_ok()
             }
-            try {
-                http.serve_exchange_on(listener, http.ServeOptions { tick_ms: .Some(RELAY_MS) })?
-            } catch {
-                std.sys.IoError { kind, path } => fail std.sys.io(kind, path),
-                _ => fail std.sys.io(std.sys.IoKind.Other { code: 0 }, "the MCP endpoint's routes conflict"),
-            }
+            let tick: u64 = std.num.min(Hooks.tick_ms() ?? RELAY_MS, RELAY_MS)
+            http.serve_exchange_on(listener, http.ServeOptions { tick_ms: .Some(tick) })?
         }
     }
 }
@@ -332,20 +323,15 @@ pub fn Reply.response(r: Reply) -> http.Response {
     res
 }
 
-/// Answers one `POST` to the MCP endpoint whose body is `body`.
+/// Answers one `POST` to the MCP endpoint whose body is `body`. When the tool reported
+/// progress and the client accepts `text/event-stream`, the reply is an SSE stream of the
+/// progress, then the result.
 pub fn answer(body: [u8], headers: Headers, options: Options) -> Reply needs { mcp.Handler } {
+    if refusal(body, headers, options, tool_params(body)) is .Some(reply) { return reply }
     let ctx: mcp.Context = mcp.Context.new()
-    let reply: Reply = answer_with(body, headers, options, mut ctx)
+    let reply: Reply = reply_of(run_request(body, mut ctx), headers)
     ctx.close()
     reply
-}
-
-/// Like [[answer]], collecting the tool's reports in `ctx`. When it reported progress and the
-/// client accepts `text/event-stream`, the reply is an SSE stream of the progress, then the
-/// result.
-pub fn answer_with(body: [u8], headers: Headers, options: Options, mut ctx: mcp.Context) -> Reply needs { mcp.Handler } {
-    if refusal(body, headers, options, tool_params(body)) is .Some(reply) { return reply }
-    reply_of(run_request(body, mut ctx), headers)
 }
 
 /// The reply to send for `done`: an SSE stream of its held progress and then its answer, when
