@@ -103,13 +103,13 @@ provide { mcp.ClientHandler.Refuse } {
 
 | Package | What it has |
 |---|---|
-| `mcp` | Protocol types, `mcp.Handler` for servers and `mcp.Client` for clients |
-| `mcp.stdio` | The stdio transport |
-| `mcp.http` | Streamable HTTP server and client, OAuth and the authorization extensions |
-| `mcp.ext.tasks` | Tool calls that finish later |
-| `mcp.ext.skills` | Skill folders a server offers to the client's model |
-| `mcp.ext.events` | Events by polling, push stream or webhook |
-| `mcp.ext.apps` | Tools with a user interface |
+| [`mcp`](pkg/mcp) | Protocol types, `mcp.Handler` for servers and `mcp.Client` for clients |
+| [`mcp.stdio`](pkg/mcp/stdio) | The stdio transport |
+| [`mcp.http`](pkg/mcp/http) | Streamable HTTP server and client, OAuth and the authorization extensions |
+| [`mcp.ext.tasks`](pkg/mcp/ext/tasks) | Tool calls that finish later |
+| [`mcp.ext.skills`](pkg/mcp/ext/skills) | Skill folders a server offers to the client's model |
+| [`mcp.ext.events`](pkg/mcp/ext/events) | Events by polling, push stream or webhook |
+| [`mcp.ext.apps`](pkg/mcp/ext/apps) | Tools with a user interface |
 
 ## Documentation
 
