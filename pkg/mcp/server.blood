@@ -221,7 +221,10 @@ priv fn Context.start(mut c: Context, params: str) {
     c.changed = []
     let meta: Option<str> = raw_field(params, "_meta")
     let m: str = meta ?? "{}"
-    c.progress_token = raw_field(m, "progressToken") ?? ""
+    // The spec allows a string or a number; anything else is ignored rather than echoed.
+    let token: str = raw_field(m, "progressToken") ?? ""
+    let kind: Option<std.json.Kind> = (try std.json.Cursor.new(token).kind()).ok()
+    c.progress_token = if kind == .Some(std.json.Kind.Str) || kind == .Some(std.json.Kind.Number) { token } else { "" }
     c.client_capabilities = raw_field(m, META_CLIENT_CAPABILITIES) ?? "{}"
     c.log_level = log_level_of(m)
     c.inputs = raw_field(params, "inputResponses") ?? ""

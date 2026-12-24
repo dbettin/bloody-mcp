@@ -129,11 +129,14 @@ pub fn verify_jwt(token: str, trust: Trust, now: i64) -> mcp.AuthInfo fails { To
     }
     if !aud_ok { fail refused("Token was not issued for this resource") }
     let exp: i64 = int_member(claims, "exp") ?? fail refused("Token has no expiry")
-    if now > exp + trust.leeway_s { fail refused("Token has expired") }
+    // `now - leeway` can't overflow the way `exp + leeway` can for an `exp` near the maximum.
+    if now - trust.leeway_s > exp { fail refused("Token has expired") }
+    // A time claim that isn't an integer, such as `1e18`, is refused rather than skipped.
+    for key in ["nbf", "iat"] {
+        if claims.get_view(key).is_some() && int_member(claims, key).is_none() { fail refused("Token claims are malformed") }
+    }
     if int_member(claims, "nbf") is .Some(nbf) && now + trust.leeway_s < nbf { fail refused("Token is not valid yet") }
     if int_member(claims, "iat") is .Some(iat) && now + trust.leeway_s < iat { fail refused("Token was issued in the future") }
-    if claims.get_view("nbf") is .Some(v) && !v.is_number() { fail refused("Token claims are malformed") }
-    if claims.get_view("iat") is .Some(v) && !v.is_number() { fail refused("Token claims are malformed") }
 
     let scopes: Vec<str> = []
     if str_member(claims, "scope") is .Some(s) {

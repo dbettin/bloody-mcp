@@ -43,8 +43,8 @@ pub linear struct Context {
     priv stop: Option<std.tasks.CancelSource> = .None
 }
 
-/// A verified access token, for a request that came with one.
-@derive(Eq, Show)
+/// A verified access token, for a request that came with one. Showing it leaves out the token.
+@derive(Eq)
 pub struct AuthInfo {
     pub token: str
     pub client_id: str = ""
@@ -55,6 +55,12 @@ pub struct AuthInfo {
     pub expires_at: i64
     /// The resource the token was issued for, such as `https://api.example.com/mcp`.
     pub resource: Option<str> = .None
+}
+
+impl std.Show for AuthInfo {
+    fn show(x: Self, mut out: str) {
+        out.push("AuthInfo { client_id: ${std.json.encode(x.client_id)}, subject: ${std.json.encode(x.subject)}, scopes: ${std.text.join(x.scopes, " ")}, expires_at: ${x.expires_at} }")
+    }
 }
 
 /// Who owns what a request creates, such as a task: the client and subject when the token
@@ -213,14 +219,17 @@ pub fn Context.missing_scopes(c: Context) -> Vec<str> {
     c.missing_scopes.clone()
 }
 
-/// Sends `notifications/message` with `data` (JSON text) when the client asked for logs at
-/// `level` or a less severe one. Logging is deprecated in 2026-07-28; prefer stderr.
+/// Sends `notifications/message` with `data` when the client asked for logs at `level` or a
+/// less severe one. `data` is JSON text; anything else is sent as a JSON string. Logging is
+/// deprecated in 2026-07-28; prefer stderr.
 pub fn Context.log(mut c: Context, level: LogLevel, logger: Option<str>, data: str) {
     let .Some(wanted) = c.log_level else { return }
     if level.rank() < wanted.rank() { return }
     let name: str = std.json.encode(level)
     let source: str = if logger is .Some(l) { ",\"logger\":${std.json.encode(l)}" } else { "" }
-    c.send(notification_json("notifications/message", "{\"level\":$name$source,\"data\":$data}"))
+    let valid: bool = (try std.json.decode_value_bytes(std.bytes.of_str(data), 64)).is_ok()
+    let value: str = if valid { data.clone() } else { std.json.encode(data) }
+    c.send(notification_json("notifications/message", "{\"level\":$name$source,\"data\":$value}"))
 }
 
 /// The client's answer to the input request `key`, as JSON text, when this is a retry that

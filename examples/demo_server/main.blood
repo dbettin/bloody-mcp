@@ -160,7 +160,7 @@ priv layer Demo: mcp.Handler needs { std.sys.Clock, std.tasks.Tasks } {
 /// `resource`. Set `DEMO_TOKEN` to require it over HTTP and `DEMO_SCOPES` to grant scopes.
 priv layer OneToken(move token: str, move scopes: Vec<str>, move resource: str): mcp.http.Tokens {
     fn verify(given: str) -> mcp.AuthInfo fails { mcp.http.TokenError } {
-        if given != token { fail mcp.http.TokenError { message: "unknown token" } }
+        if !std.crypto.ct_eq(std.bytes.of_str(given), std.bytes.of_str(token)) { fail mcp.http.TokenError { message: "unknown token" } }
         mcp.AuthInfo { token: given.clone(), scopes: scopes.clone(), expires_at: std.i64.MAX, resource: .Some(resource.clone()) }
     }
 }

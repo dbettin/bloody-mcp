@@ -69,6 +69,8 @@ test "issuer, audience and time claims are checked with leeway" {
     assert jwt_refusal(good, t, 1061) == "Token has expired"
     assert jwt_refusal(good, t, 439) == "Token is not valid yet"
     assert jwt_refusal(good, t, 441) == "accepted"
+    assert jwt_refusal(own(r#"{"iss":"https://as.example.com","aud":"https://api.example.com/mcp","exp":1000,"nbf":1e18}"#)?, t, 900) == "Token claims are malformed"
+    assert jwt_refusal(own(r#"{"iss":"https://as.example.com","aud":"https://api.example.com/mcp","exp":9223372036854775807}"#)?, t, 900) == "accepted"
     assert jwt_refusal(own(r#"{"iss":"https://as.example.com/","aud":"https://api.example.com/mcp","exp":1000}"#)?, t, 900) == "Token was issued by another authorization server"
     assert jwt_refusal(own(r#"{"iss":"https://as.example.com","aud":"https://api.example.com/mcp/other","exp":1000}"#)?, t, 900) == "Token was not issued for this resource"
     assert jwt_refusal(own(r#"{"iss":"https://as.example.com","aud":["x","y"],"exp":1000}"#)?, t, 900) == "Token was not issued for this resource"

@@ -183,3 +183,13 @@ test "a grant without a user needs an issuer before it sends credentials" {
     assert server_refused(OAuth.client_credentials("app", "secret").with_issuer("https://other.example.com"), issuer, doc)
     assert !server_refused(OAuth.client_credentials("app", "secret").with_any_issuer(), issuer, doc)
 }
+
+test "secrets stay out of shown values and error messages" {
+    let r: Registration = Registration { client_id: "app", client_secret: .Some("s3cret"), method: "client_secret_basic" }
+    assert !std.text.show(r).contains("s3cret")
+    let a: mcp.AuthInfo = mcp.AuthInfo { token: "tok3n", client_id: "app", expires_at: 0 }
+    assert !std.text.show(a).contains("tok3n") && std.text.show(a).contains("app")
+    let long: str = "é".repeat(300)
+    let cut: str = excerpt(long)
+    assert cut.len() < 300 && cut.ends_with("...")
+}

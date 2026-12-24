@@ -107,6 +107,9 @@ priv enum Prepared {
 /// Checks a `POST` on the server thread: its token, its `Host`, `Origin` and mirrored headers,
 /// and opens a listen stream. Everything else goes to the handler.
 priv fn prepare(req: http.Request, options: Options, mut ctx: mcp.Context) -> Prepared needs { mcp.Handler, Tokens, Hooks, std.sys.Clock } {
+    // A page on another origin gets 403 before it learns anything about authorization.
+    if req.header("Host") is .Some(host) && !host_allowed(host, options) { return .Early(.Answer(Reply { status: 403 })) }
+    if req.header("Origin") is .Some(origin) && !origin_allowed(origin, options) { return .Early(.Answer(Reply { status: 403 })) }
     if options.auth is .Some(a) {
         match authorize(req.header("Authorization"), a) {
             .Ok(info) => ctx = ctx.with_auth(info),
@@ -115,7 +118,8 @@ priv fn prepare(req: http.Request, options: Options, mut ctx: mcp.Context) -> Pr
     }
     let body: [u8] = req.body_bytes()
     let head: Option<mcp.RequestHead> = mcp.peek_request(body)
-    if head is .Some(h) && h.id is .Some(id) && repeated_header(req, body_tool(body)) is .Some(name) {
+    let declared: Vec<ParamHeader> = tool_params(body)
+    if head is .Some(h) && h.id is .Some(id) && repeated_header(req, declared) is .Some(name) {
         return .Early(.Answer(error_reply(id, jsonrpc.RpcError.new(mcp.ERR_HEADER_MISMATCH, "Header mismatch: $name header is sent more than once"))))
     }
     let headers: Headers = Headers {
@@ -125,9 +129,9 @@ priv fn prepare(req: http.Request, options: Options, mut ctx: mcp.Context) -> Pr
         method: req.header("Mcp-Method"),
         name: req.header("Mcp-Name"),
         accept: req.header("Accept"),
-        params: param_headers_of(req, body_tool(body)),
+        params: param_headers_of(req, declared),
     }
-    if refusal(body, headers, options) is .Some(reply) { return .Early(.Answer(reply)) }
+    if refusal(body, headers, options, declared) is .Some(reply) { return .Early(.Answer(reply)) }
     let .Some(h) = head else { return .Run(headers) }
     let .Some(id) = h.id else { return .Run(headers) }
     if h.method == "subscriptions/listen" {
@@ -153,11 +157,9 @@ priv fn prepare(req: http.Request, options: Options, mut ctx: mcp.Context) -> Pr
 /// The first of the headers the server checks against the body (`MCP-Protocol-Version`,
 /// `Mcp-Method`, `Mcp-Name`, and the `Mcp-Param-*` headers of `tool`) that `req` sends more than
 /// once. Only one copy would be checked, and a proxy might act on another.
-priv fn repeated_header(req: http.Request, tool: Option<str>) -> Option<str> needs { mcp.Handler } {
+priv fn repeated_header(req: http.Request, declared: Vec<ParamHeader>) -> Option<str> {
     let checked: Vec<str> = ["mcp-protocol-version", "mcp-method", "mcp-name"]
-    if tool is .Some(t) {
-        for p in declared_params(t) { checked.push(std.text.ascii_lower_str(p.header)) }
-    }
+    for p in declared { checked.push(std.text.ascii_lower_str(p.header)) }
     let span: std.bytes.Span = req.head().headers
     let off: u64 = span.off.to_u64()
     let block: str = std.text.from_utf8_lossy(req.rx.view_of()[off..off + span.len.to_u64()])
@@ -342,7 +344,7 @@ pub fn answer(body: [u8], headers: Headers, options: Options) -> Reply needs { m
 /// client accepts `text/event-stream`, the reply is an SSE stream of the progress, then the
 /// result.
 pub fn answer_with(body: [u8], headers: Headers, options: Options, mut ctx: mcp.Context) -> Reply needs { mcp.Handler } {
-    if refusal(body, headers, options) is .Some(reply) { return reply }
+    if refusal(body, headers, options, tool_params(body)) is .Some(reply) { return reply }
     reply_of(run_request(body, mut ctx), headers)
 }
 
@@ -359,7 +361,7 @@ priv fn reply_of(done: Finished, headers: Headers) -> Reply {
 
 /// The reply refusing a request before it reaches the handler: a disallowed `Origin`, or
 /// mirrored headers that don't match the body.
-priv fn refusal(body: [u8], headers: Headers, options: Options) -> Option<Reply> needs { mcp.Handler } {
+priv fn refusal(body: [u8], headers: Headers, options: Options, declared: Vec<ParamHeader>) -> Option<Reply> {
     if headers.host is .Some(host) && !host_allowed(host, options) {
         return .Some(Reply { status: 403 })
     }
@@ -370,7 +372,7 @@ priv fn refusal(body: [u8], headers: Headers, options: Options) -> Option<Reply>
         if header_mismatch(head, headers) is .Some(message) {
             return .Some(error_reply(id, jsonrpc.RpcError.new(mcp.ERR_HEADER_MISMATCH, message)))
         }
-        if head.method == "tools/call" && head.name is .Some(tool) && param_mismatch(body, tool, headers) is .Some(message) {
+        if params_mismatch(body, declared, headers) is .Some(message) {
             return .Some(error_reply(id, jsonrpc.RpcError.new(mcp.ERR_HEADER_MISMATCH, message)))
         }
     }
@@ -447,9 +449,9 @@ priv fn declared_params(tool: str) -> Vec<ParamHeader> needs { mcp.Handler } {
 
 priv const MAX_TOOL_PAGES: u64 = 100
 
-/// Why the `Mcp-Param-*` headers don't carry the arguments of the `tools/call` in `body`.
-priv fn param_mismatch(body: [u8], tool: str, headers: Headers) -> Option<str> needs { mcp.Handler } {
-    params_mismatch(body, declared_params(tool), headers)
+/// The `x-mcp-header` arguments of the tool a `tools/call` body names; none for other requests.
+priv fn tool_params(body: [u8]) -> Vec<ParamHeader> needs { mcp.Handler } {
+    if body_tool(body) is .Some(tool) { declared_params(tool) } else { [] }
 }
 
 /// Why the `Mcp-Param-*` headers don't carry the `declared` arguments of the request `body`.
@@ -490,11 +492,10 @@ priv fn body_tool(body: [u8]) -> Option<str> {
     if head.method == "tools/call" { head.name } else { .None }
 }
 
-/// The `Mcp-Param-*` headers `req` sends for the `x-mcp-header` arguments of `tool`.
-priv fn param_headers_of(req: http.Request, tool: Option<str>) -> Vec<(str, str)> needs { mcp.Handler } {
-    let .Some(name) = tool else { return [] }
+/// The `Mcp-Param-*` headers `req` sends for the `declared` arguments.
+priv fn param_headers_of(req: http.Request, declared: Vec<ParamHeader>) -> Vec<(str, str)> {
     let out: Vec<(str, str)> = []
-    for p in declared_params(name) {
+    for p in declared {
         if req.header(p.header) is .Some(v) { out.push((p.header.clone(), v)) }
     }
     out

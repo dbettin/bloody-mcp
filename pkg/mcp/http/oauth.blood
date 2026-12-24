@@ -28,13 +28,19 @@ pub struct OAuth {
     priv local_server: bool = false
 }
 
-/// A client's identity at one authorization server.
-@derive(Eq, Show)
+/// A client's identity at one authorization server. Showing it leaves out the secret.
+@derive(Eq)
 priv struct Registration {
     client_id: str
     client_secret: Option<str> = .None
     /// `none`, `client_secret_basic` or `client_secret_post`.
     method: str = "none"
+}
+
+impl std.Show for Registration {
+    fn show(x: Self, mut out: str) {
+        out.push("Registration { client_id: ${std.json.encode(x.client_id)}, method: ${x.method} }")
+    }
 }
 
 /// A client that registers itself as `client_name` and receives the user at `redirect_uri`.
@@ -271,7 +277,7 @@ priv fn OAuth.token_request(mut o: OAuth, doc: ServerDoc, client: Registration, 
         reply = o.post_token(doc, client, fields)?
     }
     if reply.nonce.is_some() { o.dpop_server_nonce = reply.nonce.clone() }
-    if reply.status < 200 || reply.status >= 300 { return .Err("the token endpoint answered HTTP ${reply.status}: ${reply.body}") }
+    if reply.status < 200 || reply.status >= 300 { return .Err("the token endpoint answered HTTP ${reply.status}: ${excerpt(reply.body)}") }
     try {
         .Ok(std.json.decode<TokenReply>(reply.body)?)
     } catch {
@@ -318,7 +324,7 @@ priv fn register(o: OAuth, doc: ServerDoc) -> Registration needs { http.Tls, std
     let request: RegisterRequest = RegisterRequest { client_name: o.client_name.clone(), redirect_uris: [o.redirect_uri.clone()], token_endpoint_auth_method: wanted.clone(), application_type: application_type(o.redirect_uri) }
     let req: http.ClientRequest = with(http.ClientRequest.post(endpoint).with_json(request), "Accept", "application/json")?
     let reply: Fetched = fetch(endpoint, req, o.local_server)?
-    if reply.status < 200 || reply.status >= 300 { fail failed("registration answered HTTP ${reply.status}: ${reply.body}") }
+    if reply.status < 200 || reply.status >= 300 { fail failed("registration answered HTTP ${reply.status}: ${excerpt(reply.body)}") }
     let r: Registered = try {
         std.json.decode<Registered>(reply.body)?
     } catch {
@@ -387,8 +393,8 @@ priv struct Fetched {
 /// only when `local` says loopback is expected, so a remote server can't send the client to
 /// services on its own machine.
 priv fn fetch(url: str, move req: http.ClientRequest, local: bool) -> Fetched needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } fails { http.ClientError } {
-    let local: bool = local && is_loopback_url(url)
-    let config: http.StreamConfig = http.StreamConfig { allow_http: local, allow_private_ips: local, max_body_bytes: .Some(1 << 20) }
+    let loopback: bool = local && is_loopback_url(url)
+    let config: http.StreamConfig = http.StreamConfig { allow_http: loopback, allow_private_ips: loopback, max_body_bytes: .Some(1 << 20) }
     let s: http.HttpStream = http.HttpStream.open(req.with_timeout(http.ClientTimeout { connect_ms: 10_000, headers_ms: 30_000, total_ms: 60_000, idle_ms: 30_000 }), config)?
     defer http.HttpStream.close(move s)
     let body: std.bytes.Bytes = std.bytes.Bytes.new()
@@ -397,6 +403,12 @@ priv fn fetch(url: str, move req: http.ClientRequest, local: bool) -> Fetched ne
         body.push_bytes(chunk)
     }
     Fetched { status: s.status(), location: s.header("Location"), nonce: s.header("DPoP-Nonce"), body: body.to_str() ?? "" }
+}
+
+/// The start of an authorization server's error body, short enough to log.
+priv fn excerpt(body: str) -> str {
+    if body.len() <= 256 { return body.clone() }
+    "${body[0..std.text.floor_char_boundary(body, 256)].clone()}..."
 }
 
 /// The body of a `GET` to `url` when it answers 2xx, and `.None` otherwise.

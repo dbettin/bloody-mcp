@@ -132,7 +132,7 @@ priv fn id_jag(idp: IdpExchange, audience: str, resource: str, scope: str) -> st
     if idp.client_secret is .Some(secret) { form_field(mut body, "client_secret", secret) }
     let req: http.ClientRequest = with(http.ClientRequest.post(idp.token_endpoint).with_text_body(body), "Content-Type", "application/x-www-form-urlencoded")?
     let reply: Fetched = fetch(idp.token_endpoint, with(req, "Accept", "application/json")?, true)?
-    if reply.status < 200 || reply.status >= 300 { fail failed("the identity provider answered HTTP ${reply.status}: ${reply.body}") }
+    if reply.status < 200 || reply.status >= 300 { fail failed("the identity provider answered HTTP ${reply.status}: ${excerpt(reply.body)}") }
     let t: TokenReply = try {
         std.json.decode<TokenReply>(reply.body)?
     } catch {

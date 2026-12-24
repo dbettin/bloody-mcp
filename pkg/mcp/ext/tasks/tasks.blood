@@ -122,7 +122,7 @@ pub layer Store.Memory(ttl_ms: Option<u64>, poll_interval_ms: u64): Store needs 
             }
             if owned >= MAX_PER_OWNER {
                 let .Some(i) = oldest_done else { return false }
-                let _ = try t.records.remove(i)
+                let _ = try { t.records.remove(i)? } catch { std.NotFound { .. } => return false }
             }
             t.records.push(r.clone())
             t.jobs.push(Job { task_id: id.clone(), kind: kind.clone(), input: input.clone() })
@@ -288,7 +288,9 @@ priv fn purge(mut t: Tables, now: i64) {
 }
 
 priv fn new_task_id() -> str needs { std.sys.Random } {
-    let bytes: Vec<u8> = (try std.sys.Random.bytes(16)).ok() ?? [0u8; 16].to_vec()
+    // A guessable task ID would let another client read the task; stop instead.
+    let bytes: Vec<u8> = (try std.sys.Random.bytes(16)).ok() ?? []
+    assert bytes.len() == 16
     std.enc.base64_str(bytes, .UrlNoPad)
 }
 

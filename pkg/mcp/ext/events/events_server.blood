@@ -955,7 +955,9 @@ priv fn exhausted(max: u64) -> jsonrpc.RpcError {
 }
 
 priv fn random_token(bytes: u64) -> str needs { std.sys.Random } {
-    let raw: Vec<u8> = (try std.sys.Random.bytes(bytes)).ok() ?? std.Vec.filled(bytes, 0u8)
+    // IDs and secrets an attacker could guess are worse than stopping.
+    let raw: Vec<u8> = (try std.sys.Random.bytes(bytes)).ok() ?? []
+    assert raw.len() == bytes
     if bytes == 4 { epoch_hex(raw) } else { std.enc.base64_str(raw, .UrlNoPad) }
 }
 
@@ -1517,7 +1519,8 @@ pub fn webhook_secret_key(secret: str) -> Option<Vec<u8>> {
 
 /// A new Standard Webhooks secret: `whsec_` and base64 of 32 random bytes.
 pub fn new_webhook_secret() -> str needs { std.sys.Random } {
-    let raw: Vec<u8> = (try std.sys.Random.bytes(32)).ok() ?? std.Vec.filled(32, 0u8)
+    let raw: Vec<u8> = (try std.sys.Random.bytes(32)).ok() ?? []
+    assert raw.len() == 32
     "whsec_${std.enc.base64_str(raw, .Standard)}"
 }
 
@@ -1730,7 +1733,7 @@ pub fn run_workers() needs { Store, Source, WebhookSender, std.sys.Clock, std.ta
             if Store.closed() { break }
             for sub in Store.ended() { Source.on_unsubscribe(sub) }
             for r in Store.hook_reads() { Store.hook_done(r.sub.id, read_due(r, true, 0)) }
-            std.time.sleep(std.time.millis(10))
+            if (try std.tasks.sleep(std.time.millis(10))).is_err() { break }
         }
         for t in move senders { t.join_ok() }
     }
@@ -1738,12 +1741,12 @@ pub fn run_workers() needs { Store, Source, WebhookSender, std.sys.Clock, std.ta
 
 /// POSTs due webhooks one by one until the store closes. [[run_workers]] runs several, so a
 /// slow callback holds up only its own subscription.
-priv fn send_webhooks() needs { Store, WebhookSender, std.sys.Clock } {
+priv fn send_webhooks() needs { Store, WebhookSender, std.sys.Clock, std.tasks.Tasks } {
     loop {
         if Store.closed() { return }
         match Store.take_send() {
             .Some(s) => post(s),
-            .None => std.time.sleep(std.time.millis(10)),
+            .None => if (try std.tasks.sleep(std.time.millis(10))).is_err() { return },
         }
     }
 }
