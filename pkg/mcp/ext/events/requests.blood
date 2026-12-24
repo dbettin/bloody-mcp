@@ -1,0 +1,299 @@
+/// The request entry points, `events/list` and `events/poll`, and the calls a server makes to
+/// register types and emit events.
+namespace mcp.ext.events
+
+/// The most events one poll returns, whatever `maxEvents` asks for.
+priv const MAX_POLL_EVENTS: u64 = 1000
+/// The shortest push heartbeat granted, unless the store's longest is shorter.
+priv const HEARTBEAT_FLOOR_MS: u64 = 5_000
+/// The longest canonical JSON of a request's `arguments`.
+priv const MAX_ARGUMENTS_LENGTH: u64 = 65_536
+
+/// Answers `events/list`, `events/poll`, `events/stream`, `events/subscribe` and
+/// `events/unsubscribe`; `.None` for any other method. Call it from
+/// [[mcp.Handler.extension_request]]. `events/stream` answers with a stream through
+/// `ctx.stream`, so serve [[Hooks]] as the endpoint's `mcp.http.Hooks`; webhook
+/// verification and delivery need [[run_workers]] running.
+///
+/// The principal is the verified token's client ID, or `default_principal` from the store's
+/// options.
+pub fn request(method: str, params: str, mut ctx: mcp.Context) -> Option<str> needs { Store, Source, std.sys.Clock, std.sys.Random } fails { jsonrpc.RpcError } {
+    request_as(method, params, mut ctx, principal_of(ctx))?
+}
+
+/// Like [[request]] for a request made by `principal` (empty for none).
+pub fn request_as(method: str, params: str, mut ctx: mcp.Context, principal: str) -> Option<str> needs { Store, Source, std.sys.Clock, std.sys.Random } fails { jsonrpc.RpcError } {
+    for sub in Store.ended() { Source.on_unsubscribe(sub) }
+    match method {
+        "events/list" => .Some(list_types(params, principal)?),
+        "events/poll" => .Some(poll_events(params, principal)?),
+        "events/stream" => {
+            if !ctx.can_stream() { fail error(ERR_UNSUPPORTED, "events/stream needs Streamable HTTP; use events/poll", "{\"mode\":\"push\"}") }
+            let id: u64 = open_push(params, principal, ctx.request_id())?
+            ctx.stream(id)
+            .Some("{}")
+        },
+        "events/subscribe" => .Some(subscribe(params, principal)?),
+        "events/unsubscribe" => .Some(unsubscribe(params, principal)?),
+        _ => .None,
+    }
+}
+
+/// The extension's settings for `capabilities.extensions`.
+pub fn capability() -> str needs { Store } {
+    if Store.options().list_changed { "{\"listChanged\":true}" } else { "{}" }
+}
+
+/// Adds or replaces an event type, ending the subscriptions of a replaced type whose schemas
+/// changed, and tells listening clients through `ctx`.
+pub fn register(t: EventType, mut ctx: mcp.Context) needs { Store, Source } {
+    for sub in Store.register(t) { Source.on_unsubscribe(sub) }
+    ctx.announce(.EventsListChanged)
+}
+
+/// Changes an event type in place without ending its subscriptions, for an additive change.
+pub fn update(t: EventType, mut ctx: mcp.Context) needs { Store } {
+    if Store.update(t) { ctx.announce(.EventsListChanged) }
+}
+
+/// Removes an event type, ending its subscriptions with `NotFound`.
+pub fn remove(name: str, mut ctx: mcp.Context) needs { Store, Source } {
+    for sub in Store.remove(name) { Source.on_unsubscribe(sub) }
+    ctx.announce(.EventsListChanged)
+}
+
+/// Ends every subscription to `name`, or only subscription `id`, with `error`.
+pub fn terminate(name: str, error: jsonrpc.RpcError, id: Option<str> = .None) needs { Store, Source } {
+    for sub in Store.terminate(name, error, id) { Source.on_unsubscribe(sub) }
+}
+
+/// Buffers an event of the emit-only type `name` for its subscriptions. An empty `event_id`
+/// gets a random one, an empty `timestamp` the current time.
+pub fn emit(name: str, event: Event) needs { Store, std.sys.Clock, std.sys.Random } {
+    let e: Event = event.clone()
+    if e.event_id.is_empty() { e.event_id = "evt_${random_token(16)}" }
+    if e.timestamp.is_empty() { e.timestamp = now_rfc3339() }
+    Store.append(name, e)
+}
+
+priv fn principal_of(ctx: mcp.Context) -> str needs { Store } {
+    if ctx.auth_info() is .Some(a) {
+        if !a.subject.is_empty() { return a.owner() }
+        if !a.client_id.is_empty() { return a.client_id.clone() }
+    }
+    Store.options().default_principal ?? ""
+}
+
+priv fn now_rfc3339() -> str needs { std.sys.Clock } {
+    std.time.format_rfc3339(std.time.Timestamp { ns: std.time.wall_ns() })
+}
+
+/// The delivery modes `t` offers, given whether webhooks are on for the caller.
+priv fn modes_of(t: EventType, webhook: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    if t.poll { out.push("poll") }
+    if t.push { out.push("push") }
+    if t.webhook && webhook { out.push("webhook") }
+    out
+}
+
+priv fn list_types(params: str, principal: str) -> str needs { Store } fails { jsonrpc.RpcError } {
+    let options: Options = Store.options()
+    let webhook: bool = options.webhook_ttl_ms.is_some() && !principal.is_empty()
+    let cursor: Option<str> = optional_string(params, "cursor")?
+    let start: u64 = match cursor {
+        .None => 0,
+        .Some(c) => (try std.num.parse_u64(c)).ok() ?? fail jsonrpc.RpcError.invalid_params("Invalid params: unknown cursor"),
+    }
+    let listed: Vec<EventType> = []
+    for t in Store.types() {
+        if !modes_of(t, webhook).is_empty() { listed.push(t.clone()) }
+    }
+    if start > listed.len() { fail jsonrpc.RpcError.invalid_params("Invalid params: unknown cursor") }
+    let size: u64 = if options.page_size == 0 { 50 } else { options.page_size }
+    let end: u64 = if start + size < listed.len() { start + size } else { listed.len() }
+    let out: str = "{\"events\":["
+    for i in start..end {
+        if i > start { out.push(",") }
+        out.push(descriptor_json(listed[i], webhook))
+    }
+    out.push("]")
+    if end < listed.len() { out.push(",\"nextCursor\":\"$end\"") }
+    out.push("}")
+    out
+}
+
+priv fn descriptor_json(t: EventType, webhook: bool) -> str {
+    let out: str = "{\"name\":${std.json.encode(t.name)}"
+    if !t.description.is_empty() { out.push(",\"description\":${std.json.encode(t.description)}") }
+    out.push(",\"delivery\":[")
+    let modes: Vec<str> = modes_of(t, webhook)
+    for i in 0..modes.len() {
+        if i > 0 { out.push(",") }
+        out.push("\"${modes[i]}\"")
+    }
+    out.push("],\"inputSchema\":${t.input_schema},\"payloadSchema\":${t.payload_schema}")
+    if !t.meta.is_empty() { out.push(",\"_meta\":${t.meta}") }
+    out.push("}")
+    out
+}
+
+/// The checks every subscription request shares: webhook delivery on and a principal (for
+/// webhooks), a known event type offering `mode`, and arguments matching its input schema.
+/// Returns the type and the arguments.
+priv fn validate(mode: str, params: str, principal: str) -> (EventType, str) needs { Store } fails { jsonrpc.RpcError } {
+    let webhook_on: bool = Store.options().webhook_ttl_ms.is_some()
+    if mode == "webhook" && !webhook_on { fail not_offered("This server does not offer webhook delivery", mode) }
+    if mode == "webhook" && principal.is_empty() { fail error(ERR_FORBIDDEN, "Webhook subscriptions need an authenticated principal") }
+    let name: str = optional_string(params, "name")? ?? fail jsonrpc.RpcError.invalid_params("Invalid params: name must be a string")
+    let t: EventType = Store.find(name) ?? fail error(ERR_NOT_FOUND, "Unknown event type: $name", "{\"kind\":\"event\"}")
+    if !modes_of(t, webhook_on).contains(mode) { fail not_offered("Event type $name does not offer $mode delivery", mode) }
+    let args: str = member_raw(params, "arguments") ?? "{}"
+    if args == "null" { args = "{}" }
+    if json_kind(args) != .Some(std.json.Kind.Object) { fail jsonrpc.RpcError.invalid_params("Invalid params: arguments must be an object") }
+    if canonical_json(args).len() > MAX_ARGUMENTS_LENGTH {
+        fail jsonrpc.RpcError.invalid_params("Invalid params: arguments must be at most $MAX_ARGUMENTS_LENGTH characters as canonical JSON")
+    }
+    (t, args)
+}
+
+/// Checks `arguments` against `t`'s input schema.
+priv fn check_arguments(t: EventType, arguments: str) fails { jsonrpc.RpcError } {
+    if schema_error(t.input_schema, arguments, "arguments") is .Some(why) {
+        fail jsonrpc.RpcError.invalid_params("Invalid arguments for event ${t.name}: $why")
+    }
+}
+
+priv fn not_offered(message: str, mode: str) -> jsonrpc.RpcError {
+    error(ERR_UNSUPPORTED, message, "{\"feature\":\"deliveryMode\",\"value\":\"$mode\"}")
+}
+
+priv fn poll_events(params: str, principal: str) -> str needs { Store, Source, std.sys.Clock } fails { jsonrpc.RpcError } {
+    let (t, args) = validate("poll", params, principal)?
+    check_arguments(t, args)?
+    let cursor: Option<str> = optional_string(params, "cursor")?
+    let max_age: Option<u64> = max_age_of(params)?
+    let wanted: u64 = optional_count(params, "maxEvents")? ?? 100
+    let max_events: u64 = if wanted > MAX_POLL_EVENTS { MAX_POLL_EVENTS } else { wanted }
+    let options: Options = Store.options()
+    let key: str = lease_key(principal, t.name, args)
+    let lease: Lease = Store.lease(key, Subscriber { name: t.name.clone(), id: "", principal: principal.clone(), mode: "poll", arguments: args.clone() })
+    if lease.refused is .Some(e) { fail e.clone() }
+    if lease.created {
+        let started: Result<(), jsonrpc.RpcError> = try Source.on_subscribe(lease.sub)
+        if started is .Err(e) {
+            Store.drop_lease(key)
+            fail e.clone()
+        }
+    }
+    let sub: Subscriber = Subscriber { max_events, max_age_ms: max_age, ..lease.sub.clone() }
+    let longest: u64 = options.poll_lease_ms / 2
+    if t.emit_only {
+        let from: Option<str> = if t.replay { cursor } else { lease.position.clone() }
+        let read: BufferRead = Store.buffer_read(t.name, from, if t.replay { max_age } else { .None })
+        let picked: Picked = pick(sub, read, max_events, false)
+        if !t.replay { Store.lease_position(key, .Some(picked.position.clone())) }
+        let next: u64 = if options.next_poll_ms > longest { longest } else { options.next_poll_ms }
+        let c: str = if t.replay { std.json.encode(picked.position) } else { "null" }
+        let truncated: bool = t.replay && read.truncated
+        return "{\"events\":[${picked.events}],\"cursor\":$c,\"truncated\":$truncated,\"hasMore\":${picked.has_more},\"nextPollMs\":$next}"
+    }
+    let batch: Batch = Source.check(sub, cursor)?
+    let asked: u64 = batch.next_poll_ms ?? options.next_poll_ms
+    let next: u64 = if asked > longest { longest } else { asked }
+    let c: str = cursor_json(batch.cursor)
+    if cursor.is_none() && (lease.created || batch.cursor.is_some()) {
+        return "{\"events\":[],\"cursor\":$c,\"truncated\":false,\"hasMore\":false,\"nextPollMs\":$next}"
+    }
+    let checked: Checked = checked_events(t, batch, max_age)
+    let events: str = ""
+    for e in checked.events {
+        if !events.is_empty() { events.push(",") }
+        events.push(occurrence_json(t.name, e, .None, false))
+    }
+    "{\"events\":[$events],\"cursor\":$c,\"truncated\":${checked.truncated},\"hasMore\":${batch.has_more},\"nextPollMs\":$next}"
+}
+
+/// A poll lease's key: one per principal (or none), event type and canonical arguments.
+pub fn lease_key(principal: str, name: str, arguments: str) -> str {
+    let p: str = if principal.is_empty() { "null" } else { std.json.encode(principal) }
+    let digest: [u8; 32] = std.crypto.sha256(std.bytes.of_str("[$p,${std.json.encode(name)},${canonical_json(arguments)}]"))
+    std.enc.base64_str(digest[0..32], .Standard)
+}
+
+/// A webhook subscription's ID, derived from its key: `sub_` and 22 base64url characters of
+/// the SHA-256 of `[principal, url, name, arguments]` as canonical JSON, taken from `sub`.
+pub fn webhook_subscription_id(sub: Subscriber, url: str) -> str {
+    let key: str = "[${std.json.encode(sub.principal)},${std.json.encode(url)},${std.json.encode(sub.name)},${canonical_json(sub.arguments)}]"
+    let hash: [u8; 32] = std.crypto.sha256(std.bytes.of_str(key))
+    let digest: str = std.enc.base64_str(hash[0..32], .UrlNoPad)
+    "sub_${digest[0..22]}"
+}
+
+/// Emitted events a subscription receives from a buffer read: at most `max` of them as
+/// occurrence JSON, the position after the last one read, and whether more wait.
+priv struct Picked {
+    events: str = ""
+    count: u64 = 0
+    position: str
+    has_more: bool = false
+    /// Each picked event's occurrence JSON and cursor, for push and webhook.
+    each: Vec<(str, str)> = []
+}
+
+priv fn pick(sub: Subscriber, read: BufferRead, max: u64, cursors: bool) -> Picked needs { Source } {
+    let out: Picked = Picked { position: read.start.clone() }
+    let i: u64 = 0
+    while i < read.entries.len() && out.count < max {
+        let entry: Buffered = read.entries[i].clone()
+        i += 1
+        out.position = entry.cursor.clone()
+        if !Source.matches(sub, entry.event) { continue }
+        let shaped: Event = Source.transform(sub, entry.event)
+        let json: str = occurrence_json(sub.name, shaped, .Some(entry.cursor.clone()), cursors)
+        if !out.events.is_empty() { out.events.push(",") }
+        out.events.push(json)
+        out.each.push((occurrence_json(sub.name, shaped, .None, false), entry.cursor.clone()))
+        out.count += 1
+    }
+    out.has_more = i < read.entries.len()
+    out
+}
+
+priv struct Checked {
+    events: Vec<Event> = []
+    truncated: bool = false
+}
+
+/// The events of a check result to send: ones without an `eventId` dropped, ones older than
+/// `max_age_ms` skipped with `truncated`. A result without replay is never truncated.
+priv fn checked_events(t: EventType, batch: Batch, max_age_ms: Option<u64>) -> Checked needs { std.sys.Clock } {
+    let now: i64 = std.time.wall_ns()
+    let floor: Option<i64> = if batch.cursor.is_some() && max_age_ms is .Some(ms) { .Some(now - (ms * 1_000_000).to_i64()) } else { .None }
+    let out: Checked = Checked { truncated: batch.truncated }
+    for e in batch.events {
+        if e.event_id.is_empty() { continue }
+        let stamped: Event = e.clone()
+        if stamped.timestamp.is_empty() { stamped.timestamp = std.time.format_rfc3339(std.time.Timestamp { ns: now }) }
+        if floor is .Some(f) {
+            let parsed: Option<std.time.Timestamp> = (try std.time.parse_rfc3339(stamped.timestamp)).ok()
+            let at: i64 = if parsed is .Some(p) { p.ns } else { now }
+            if at < f {
+                out.truncated = true
+                continue
+            }
+        }
+        out.events.push(stamped)
+    }
+    out.truncated = out.truncated && batch.cursor.is_some()
+    out
+}
+
+/// An `Occurrence`: with `cursor` when `with_cursor`, `null` for none.
+priv fn occurrence_json(name: str, e: Event, cursor: Option<str>, with_cursor: bool) -> str {
+    let out: str = "{\"eventId\":${std.json.encode(e.event_id)},\"name\":${std.json.encode(name)},\"timestamp\":${std.json.encode(e.timestamp)},\"data\":${e.data}"
+    if with_cursor { out.push(",\"cursor\":${cursor_json(cursor)}") }
+    if !e.meta.is_empty() { out.push(",\"_meta\":${e.meta}") }
+    out.push("}")
+    out
+}

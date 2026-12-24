@@ -1,0 +1,213 @@
+/// JSON helpers for reading request params and writing results.
+namespace mcp.ext.events
+
+/// Member `key` of the object `json` as raw JSON text.
+fn member_raw(json: str, key: str) -> Option<str> {
+    try {
+        let .Some(v) = std.json.Cursor.new(if json.is_empty() { "{}" } else { json }).opt_field(key)? else { return .None }
+        .Some(std.text.from_utf8_lossy(v.raw()?))
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+}
+
+priv fn json_kind(json: str) -> Option<std.json.Kind> {
+    (try std.json.Cursor.new(json).kind()).ok()
+}
+
+/// Member `key` of `params` as a string; `.None` when absent or `null`.
+priv fn optional_string(params: str, key: str) -> Option<str> fails { jsonrpc.RpcError } {
+    let .Some(raw) = member_raw(params, key) else { return .None }
+    if raw == "null" { return .None }
+    try { .Some(std.json.Cursor.new(raw).as_str()?) } catch { std.json.Bad { .. } => fail jsonrpc.RpcError.invalid_params("Invalid params: $key must be a string") }
+}
+
+/// The request's `maxAgeMs`, at most ten years, so that it converts to nanoseconds safely.
+priv fn max_age_of(params: str) -> Option<u64> fails { jsonrpc.RpcError } {
+    let .Some(ms) = optional_count(params, "maxAgeMs")? else { return .None }
+    .Some(if ms > MAX_AGE_MS { MAX_AGE_MS } else { ms })
+}
+
+priv const MAX_AGE_MS: u64 = 315_360_000_000
+
+/// Member `key` of `params` as a whole number of at least 0; `.None` when absent or `null`.
+priv fn optional_count(params: str, key: str) -> Option<u64> fails { jsonrpc.RpcError } {
+    let .Some(raw) = member_raw(params, key) else { return .None }
+    if raw == "null" { return .None }
+    try { .Some(std.json.Cursor.new(raw).as_u64()?) } catch { std.json.Bad { .. } => fail jsonrpc.RpcError.invalid_params("Invalid params: $key must be a whole number of at least 0") }
+}
+
+/// The object `json` without member `key`.
+priv fn without_member(json: str, key: str) -> str {
+    let out: str = "{"
+    try {
+        let c: std.json.Cursor = std.json.Cursor.new(json)
+        loop {
+            let .Some(f) = c.next_field()? else { break }
+            if std.json.key_eq(f.key_raw, key) { continue }
+            if out.len() > 1 { out.push(",") }
+            out.push("${std.text.from_utf8_lossy(f.key_raw)}:${std.text.from_utf8_lossy(f.value.raw()?)}")
+        }
+    } catch {
+        std.json.Bad { .. } => return json.clone(),
+    }
+    out.push("}")
+    out
+}
+
+/// `json` in canonical form: object members sorted by key, no insignificant whitespace, and
+/// strings re-encoded. Numbers keep their text.
+pub fn canonical_json(json: str) -> str {
+    try { canonical(std.json.Cursor.new(json))? } catch { std.json.Bad { .. } => json.clone() }
+}
+
+priv fn canonical(c: std.json.Cursor) -> str fails { std.json.Bad } {
+    match c.kind()? {
+        std.json.Kind.Object => {
+            let members: Vec<(str, str)> = []
+            let fields: std.json.Cursor = c
+            loop {
+                let .Some(f) = fields.next_field()? else { break }
+                members.push((std.json.key_str(f.key_raw)?, canonical(f.value)?))
+            }
+            members.sort_by(|a: (str, str), b: (str, str)| -> std.Ordering { a.0.cmp(b.0) })
+            let out: str = "{"
+            for m in members {
+                if out.len() > 1 { out.push(",") }
+                out.push("${std.json.encode(m.0)}:${m.1}")
+            }
+            out.push("}")
+            out
+        },
+        std.json.Kind.Array => {
+            let out: str = "["
+            let items: std.json.Cursor = c
+            loop {
+                let .Some(e) = items.next_elem()? else { break }
+                if out.len() > 1 { out.push(",") }
+                out.push(canonical(e)?)
+            }
+            out.push("]")
+            out
+        },
+        std.json.Kind.Str => std.json.encode(c.as_str()?),
+        _ => std.text.from_utf8_lossy(c.raw()?),
+    }
+}
+
+/// Why `value` does not match `schema`, for the JSON Schema keywords subscription arguments
+/// commonly use: `type`, `enum`, `const`, number and length bounds, `properties`, `required`,
+/// `additionalProperties` and `items`. Other keywords are not checked.
+priv fn schema_error(schema: str, value: str, at: str) -> Option<str> {
+    if schema == "true" { return .None }
+    if schema == "false" { return .Some("$at is not allowed") }
+    if json_kind(schema) != .Some(std.json.Kind.Object) { return .None }
+    let kind: Option<std.json.Kind> = json_kind(value)
+    let types: Vec<str> = []
+    if member_raw(schema, "type") is .Some(raw) {
+        if json_kind(raw) == .Some(std.json.Kind.Str) {
+            types.push((try std.json.Cursor.new(raw).as_str()).ok() ?? "")
+        } else {
+            for e in elements(raw) { types.push((try std.json.Cursor.new(e).as_str()).ok() ?? "") }
+        }
+    }
+    if !types.is_empty() && !types.any(|t: str| -> bool { has_type(kind, value, t) }) {
+        return .Some("$at must be of type ${std.text.join(types, " or ")}")
+    }
+    let canon: str = canonical_json(value)
+    if member_raw(schema, "enum") is .Some(options) && !elements(options).any(|o: str| -> bool { canonical_json(o) == canon }) {
+        return .Some("$at must be one of $options")
+    }
+    if member_raw(schema, "const") is .Some(k) && canonical_json(k) != canon { return .Some("$at must be $k") }
+    if kind == .Some(std.json.Kind.Number) {
+        let n: f64 = (try std.num.parse_f64(value)).ok() ?? 0.0
+        if number_member(schema, "minimum") is .Some(m) && n < m { return .Some("$at must be at least ${std.text.show(m)}") }
+        if number_member(schema, "maximum") is .Some(m) && n > m { return .Some("$at must be at most ${std.text.show(m)}") }
+        if number_member(schema, "exclusiveMinimum") is .Some(m) && n <= m { return .Some("$at must be above ${std.text.show(m)}") }
+        if number_member(schema, "exclusiveMaximum") is .Some(m) && n >= m { return .Some("$at must be below ${std.text.show(m)}") }
+    }
+    if kind == .Some(std.json.Kind.Str) {
+        let text: str = (try std.json.Cursor.new(value).as_str()).ok() ?? ""
+        let length: f64 = text.len().to_f64()
+        if number_member(schema, "minLength") is .Some(m) && length < m { return .Some("$at is too short") }
+        if number_member(schema, "maxLength") is .Some(m) && length > m { return .Some("$at is too long") }
+    }
+    if kind == .Some(std.json.Kind.Object) {
+        let properties: str = member_raw(schema, "properties") ?? "{}"
+        let declared: Vec<str> = []
+        for (key, sub) in members(properties) {
+            declared.push(key.clone())
+            if member_raw(value, key) is .Some(v) && schema_error(sub, v, "$at.$key") is .Some(why) { return .Some(why) }
+        }
+        if member_raw(schema, "required") is .Some(required) {
+            for r in elements(required) {
+                let key: str = (try std.json.Cursor.new(r).as_str()).ok() ?? ""
+                if member_raw(value, key).is_none() { return .Some("$at.$key is required") }
+            }
+        }
+        if member_raw(schema, "additionalProperties") is .Some(extra) {
+            for (key, v) in members(value) {
+                if declared.contains(key) { continue }
+                if schema_error(extra, v, "$at.$key") is .Some(why) { return .Some(if extra == "false" { "$at.$key is not a known property" } else { why }) }
+            }
+        }
+    }
+    if kind == .Some(std.json.Kind.Array) && member_raw(schema, "items") is .Some(items) {
+        let i: u64 = 0
+        for e in elements(value) {
+            if schema_error(items, e, "$at[$i]") is .Some(why) { return .Some(why) }
+            i += 1
+        }
+    }
+    .None
+}
+
+priv fn has_type(kind: Option<std.json.Kind>, value: str, t: str) -> bool {
+    match t {
+        "object" => kind == .Some(std.json.Kind.Object),
+        "array" => kind == .Some(std.json.Kind.Array),
+        "string" => kind == .Some(std.json.Kind.Str),
+        "boolean" => kind == .Some(std.json.Kind.Bool),
+        "null" => kind == .Some(std.json.Kind.Null),
+        "number" => kind == .Some(std.json.Kind.Number),
+        "integer" => kind == .Some(std.json.Kind.Number) && (try std.num.parse_f64(value)).ok() is .Some(n) && n.floor() == n,
+        _ => true,
+    }
+}
+
+priv fn number_member(schema: str, key: str) -> Option<f64> {
+    let .Some(raw) = member_raw(schema, key) else { return .None }
+    (try std.num.parse_f64(raw)).ok()
+}
+
+/// The members of a JSON object as `(key, raw value)` pairs.
+priv fn members(json: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    try {
+        let c: std.json.Cursor = std.json.Cursor.new(json)
+        if c.kind()? != std.json.Kind.Object { return out }
+        loop {
+            let .Some(f) = c.next_field()? else { break }
+            out.push((std.json.key_str(f.key_raw)?, std.text.from_utf8_lossy(f.value.raw()?)))
+        }
+    } catch {
+        std.json.Bad { .. } => return [],
+    }
+    out
+}
+
+/// The elements of a JSON array as raw values.
+priv fn elements(json: str) -> Vec<str> {
+    let out: Vec<str> = []
+    try {
+        let c: std.json.Cursor = std.json.Cursor.new(json)
+        if c.kind()? != std.json.Kind.Array { return out }
+        loop {
+            let .Some(e) = c.next_elem()? else { break }
+            out.push(std.text.from_utf8_lossy(e.raw()?))
+        }
+    } catch {
+        std.json.Bad { .. } => return [],
+    }
+    out
+}
