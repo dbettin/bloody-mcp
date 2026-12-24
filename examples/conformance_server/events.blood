@@ -95,26 +95,26 @@ priv struct UpstreamState {
 }
 
 priv layer UpstreamMemory: Upstream needs { std.sys.Clock } {
-    let state: std.sync.Shared<std.sync.Mutex<UpstreamState>> = std.sync.Shared.new_mutex<UpstreamState>(UpstreamState {})
+    let state: std.sync.Shared<std.sync.Mutex<UpstreamState>> = std.sync.Shared.new_mutex(UpstreamState {})
 
     fn fail_next(key: str) {
-        std.sync.Shared.with_mutex<UpstreamState, ()>(state, |mut s: UpstreamState| { s.fail.push(key.clone()) })
+        state.with_mutex { s => s.fail.push(key.clone()) }
     }
 
     fn gap_next(key: str) {
-        std.sync.Shared.with_mutex<UpstreamState, ()>(state, |mut s: UpstreamState| { s.gap.push(key.clone()) })
+        state.with_mutex { s => s.gap.push(key.clone()) }
     }
 
     fn take_fail(sub: mcp.ext.events.Subscriber) -> bool {
-        std.sync.Shared.with_mutex<UpstreamState, bool>(state, |mut s: UpstreamState| -> bool { take(mut s.fail, sub) })
+        state.with_mutex { s => take(mut s.fail, sub) }
     }
 
     fn take_gap(sub: mcp.ext.events.Subscriber) -> bool {
-        std.sync.Shared.with_mutex<UpstreamState, bool>(state, |mut s: UpstreamState| -> bool { take(mut s.gap, sub) })
+        state.with_mutex { s => take(mut s.gap, sub) }
     }
 
     fn see(id: str, beat: i64) -> Option<i64> {
-        std.sync.Shared.with_mutex<UpstreamState, Option<i64>>(state, |mut s: UpstreamState| -> Option<i64> {
+        state.with_mutex { s =>
             for e in mut s.seen {
                 if e.0 == id {
                     let before: i64 = e.1
@@ -124,19 +124,19 @@ priv layer UpstreamMemory: Upstream needs { std.sys.Clock } {
             }
             s.seen.push((id.clone(), beat))
             .None
-        })
+        }
     }
 
     fn forget(id: str) {
-        std.sync.Shared.with_mutex<UpstreamState, ()>(state, |mut s: UpstreamState| { s.seen.retain(|e: (str, i64)| -> bool { e.0 != id }) })
+        state.with_mutex { s => s.seen.retain { e => e.0 != id } }
     }
 
     fn started_ns() -> i64 {
         let now: i64 = std.time.wall_ns()
-        std.sync.Shared.with_mutex<UpstreamState, i64>(state, |mut s: UpstreamState| -> i64 {
+        state.with_mutex { s =>
             if s.started_ns == 0 { s.started_ns = now }
             s.started_ns
-        })
+        }
     }
 }
 
@@ -350,33 +350,33 @@ priv fn event_control(name: str, arguments: str, mut ctx: mcp.Context, minted: s
 
 priv fn catalog(op: str, name: str, mut ctx: mcp.Context, minted: std.sync.Mutex<Minted>) -> mcp.CallToolResult needs { mcp.ext.events.Store, mcp.ext.events.Source } {
     if op == "add" {
-        let added: str = std.sync.Mutex.with<Minted, str>(minted, |mut m: Minted| -> str {
+        let added: str = minted.with { m =>
             m.count += 1
             let n: str = "conformance.minted.${m.count}"
             m.revisions.push((n.clone(), 1))
             n
-        })
+        }
         mcp.ext.events.register(minted_type(added, 1), mut ctx)
         return mcp.CallToolResult.text("ok: $added")
     }
-    let revision: u64 = std.sync.Mutex.with<Minted, u64>(minted, |mut m: Minted| -> u64 {
+    let revision: u64 = minted.with { m =>
         for r in m.revisions {
             if r.0 == name { return r.1 }
         }
         0
-    })
+    }
     if revision == 0 { return mcp.CallToolResult.error("$op needs the name of a type this control added") }
     match op {
         "remove" => {
-            std.sync.Mutex.with<Minted, ()>(minted, |mut m: Minted| { m.revisions.retain(|r: (str, u64)| -> bool { r.0 != name }) })
+            minted.with { m => m.revisions.retain { r => r.0 != name } }
             mcp.ext.events.remove(name, mut ctx)
         },
         "retype" => {
-            std.sync.Mutex.with<Minted, ()>(minted, |mut m: Minted| {
+            minted.with { m =>
                 for r in mut m.revisions {
                     if r.0 == name { r.1 = revision + 1 }
                 }
-            })
+            }
             mcp.ext.events.register(minted_type(name, revision + 1), mut ctx)
         },
         "extend" => {

@@ -196,7 +196,7 @@ priv fn signature_ok(k: PublicKey, alg: str, signed: str, sig: Vec<u8>) -> bool 
 /// The JWS `r || s` signature as the DER `ECDSA-Sig-Value` `tls.ecdsa_verify` reads.
 priv fn der_signature(raw: Vec<u8>, half: u64) -> Vec<u8> {
     let body: Vec<u8> = []
-    for part in 0u64..2 {
+    for part in 0..2 {
         let start: u64 = part * half
         let first: u64 = start
         while first < start + half - 1 && raw[first] == 0 { first += 1 }

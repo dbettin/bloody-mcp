@@ -2,7 +2,7 @@ namespace mcp.http
 
 priv fn test_key() -> SigningKey {
     let d: [u8; 32] = [0; 32]
-    for i in 0u64..32 { d[i] = (i + 1).to_u8() }
+    for i in 0..32 { d[i] = (i + 1).to_u8() }
     SigningKey { d: std.slice.to_vec(d) }
 }
 
@@ -32,7 +32,7 @@ priv fn unbase64(part: str) -> str {
 /// `r || s` as a DER `ECDSA-Sig-Value`.
 priv fn der_of(raw: Vec<u8>) -> Vec<u8> {
     let body: Vec<u8> = []
-    for half in 0u64..2 {
+    for half in 0..2 {
         let n: Vec<u8> = []
         let start: u64 = half * 32
         let at: u64 = start
@@ -86,11 +86,11 @@ test "a client assertion names the client as issuer and subject and the server a
 
 test "a signature whose r or s has leading zero bytes still converts to 64 bytes" {
     let short: Vec<u8> = [0x30, 0x44, 0x02, 0x1f]
-    for i in 0u64..31 { short.push((i + 1).to_u8()) }
+    for i in 0..31 { short.push((i + 1).to_u8()) }
     short.push(0x02)
     short.push(0x21)
     short.push(0x00)
-    for i in 0u64..32 { short.push((0x80 + i).to_u8()) }
+    for i in 0..32 { short.push((0x80 + i).to_u8()) }
     let raw: Vec<u8> = raw_signature(short)
     assert raw.len() == 64
     assert raw[0] == 0 && raw[1] == 1 && raw[31] == 31

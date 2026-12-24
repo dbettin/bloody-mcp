@@ -257,13 +257,13 @@ priv const ROTATION_GRACE_NS: i64 = 300_000_000_000
 /// Everything in memory. Webhook subscriptions are kept for their TTL, so grant short TTLs:
 /// clients subscribe again after a real restart.
 pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.Random } {
-    let state: std.sync.Shared<std.sync.Mutex<EventsState>> = std.sync.Shared.new_mutex<EventsState>(EventsState {})
+    let state: std.sync.Shared<std.sync.Mutex<EventsState>> = std.sync.Shared.new_mutex(EventsState {})
 
     fn options() -> Options { options.clone() }
 
     fn register(t: EventType) -> Vec<Subscriber> {
         let epoch: str = random_token(4)
-        std.sync.Shared.with_mutex<EventsState, Vec<Subscriber>>(state, |mut s: EventsState| -> Vec<Subscriber> {
+        state.with_mutex { s =>
             if s.epoch.is_empty() { s.epoch = epoch.clone() }
             for i in 0..s.types.len() {
                 if s.types[i].name != t.name { continue }
@@ -277,11 +277,11 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
             }
             s.types.push(t.clone())
             []
-        })
+        }
     }
 
     fn update(t: EventType) -> bool {
-        std.sync.Shared.with_mutex<EventsState, bool>(state, |mut s: EventsState| -> bool {
+        state.with_mutex { s =>
             for i in 0..s.types.len() {
                 if s.types[i].name == t.name {
                     s.types[i] = t.clone()
@@ -289,71 +289,71 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
                 }
             }
             false
-        })
+        }
     }
 
     fn remove(name: str) -> Vec<Subscriber> {
-        std.sync.Shared.with_mutex<EventsState, Vec<Subscriber>>(state, |mut s: EventsState| -> Vec<Subscriber> {
+        state.with_mutex { s =>
             let before: u64 = s.types.len()
-            s.types.retain(|t: EventType| -> bool { t.name != name })
+            s.types.retain { t => t.name != name }
             if s.types.len() == before { return [] }
             drop_events(mut s, name)
             end_subscriptions(mut s, name, error(ERR_NOT_FOUND, "Event type removed", "{\"kind\":\"event\"}"), .None)
-        })
+        }
     }
 
     fn find(name: str) -> Option<EventType> {
-        std.sync.Shared.with_mutex<EventsState, Option<EventType>>(state, |mut s: EventsState| -> Option<EventType> {
+        state.with_mutex { s =>
             for t in s.types {
                 if t.name == name { return .Some(t.clone()) }
             }
             .None
-        })
+        }
     }
 
     fn types() -> Vec<EventType> {
-        std.sync.Shared.with_mutex<EventsState, Vec<EventType>>(state, |mut s: EventsState| -> Vec<EventType> { s.types.clone() })
+        state.with_mutex { s => s.types.clone() }
     }
 
     fn terminate(name: str, error: jsonrpc.RpcError, id: Option<str>) -> Vec<Subscriber> {
-        std.sync.Shared.with_mutex<EventsState, Vec<Subscriber>>(state, |mut s: EventsState| -> Vec<Subscriber> {
+        state.with_mutex { s =>
             end_subscriptions(mut s, name, error, id)
-        })
+        }
     }
 
     fn count() -> u64 {
         let now: i64 = std.time.wall_ns()
-        std.sync.Shared.with_mutex<EventsState, u64>(state, |mut s: EventsState| -> u64 {
+        state.with_mutex { s =>
             expire(mut s, now)
             s.leases.len() + s.streams.len() + s.hooks.len()
-        })
+        }
     }
 
     fn count_of(principal: str) -> u64 {
         let now: i64 = std.time.wall_ns()
-        std.sync.Shared.with_mutex<EventsState, u64>(state, |mut s: EventsState| -> u64 {
+        state.with_mutex { s =>
             expire(mut s, now)
             held_by(s, principal)
-        })
+        }
     }
 
     fn append(name: str, event: Event) {
         let now: i64 = std.time.wall_ns()
         let epoch: str = random_token(4)
-        std.sync.Shared.with_mutex<EventsState, ()>(state, |mut s: EventsState| {
+        state.with_mutex { s =>
             if s.epoch.is_empty() { s.epoch = epoch.clone() }
             let at: u64 = ring_of(mut s, name)
             s.rings[at].last += 1
             let cursor: str = "e${s.epoch}.${s.rings[at].last}"
             s.rings[at].entries.push(Buffered { event: event.clone(), cursor, at_ns: now })
             evict(mut s.rings[at], now, options.buffer_events, options.buffer_ms)
-        })
+        }
     }
 
     fn buffer_read(name: str, cursor: Option<str>, max_age_ms: Option<u64>) -> BufferRead {
         let now: i64 = std.time.wall_ns()
         let epoch: str = random_token(4)
-        std.sync.Shared.with_mutex<EventsState, BufferRead>(state, |mut s: EventsState| -> BufferRead {
+        state.with_mutex { s =>
             if s.epoch.is_empty() { s.epoch = epoch.clone() }
             let at: u64 = ring_of(mut s, name)
             evict(mut s.rings[at], now, options.buffer_events, options.buffer_ms)
@@ -375,23 +375,23 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
             let start: str = "e${s.epoch}.${r.evicted + index}"
             if !valid && !dropped { return BufferRead { start, truncated: true } }
             BufferRead { start, entries: r.entries[index..].to_vec(), truncated }
-        })
+        }
     }
 
     fn buffer_head(name: str) -> str {
         let epoch: str = random_token(4)
-        std.sync.Shared.with_mutex<EventsState, str>(state, |mut s: EventsState| -> str {
+        state.with_mutex { s =>
             if s.epoch.is_empty() { s.epoch = epoch.clone() }
             let at: u64 = ring_of(mut s, name)
             "e${s.epoch}.${s.rings[at].last}"
-        })
+        }
     }
 
     fn lease(key: str, sub: Subscriber) -> Lease {
         let now: i64 = std.time.wall_ns()
         let id: str = random_token(16)
         let ttl: i64 = (options.poll_lease_ms * 1_000_000).to_i64()
-        std.sync.Shared.with_mutex<EventsState, Lease>(state, |mut s: EventsState| -> Lease {
+        state.with_mutex { s =>
             expire(mut s, now)
             for i in 0..s.leases.len() {
                 if s.leases[i].key != key { continue }
@@ -412,37 +412,37 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
             let made: Subscriber = Subscriber { id, ..sub.clone() }
             s.leases.push(PollLease { key: key.clone(), sub: made.clone(), expires_ns: now + ttl })
             Lease { sub: made, created: true }
-        })
+        }
     }
 
     fn lease_position(key: str, position: Option<str>) {
-        std.sync.Shared.with_mutex<EventsState, ()>(state, |mut s: EventsState| {
+        state.with_mutex { s =>
             for l in mut s.leases {
                 if l.key == key { l.position = position.clone() }
             }
-        })
+        }
     }
 
     fn drop_lease(key: str) {
-        std.sync.Shared.with_mutex<EventsState, ()>(state, |mut s: EventsState| {
-            s.leases.retain(|l: PollLease| -> bool { l.key != key })
-        })
+        state.with_mutex { s =>
+            s.leases.retain { l => l.key != key }
+        }
     }
 
     fn open_stream(read: StreamRead, grant_ms: u64, messages: Vec<str>) -> u64 {
         let now: i64 = std.time.wall_ns()
         let interval: i64 = (options.check_interval_ms * 1_000_000).to_i64()
-        std.sync.Shared.with_mutex<EventsState, u64>(state, |mut s: EventsState| -> u64 {
+        state.with_mutex { s =>
             let id: u64 = s.next_stream
             s.next_stream += 1
             s.streams.push(Stream { id, read: StreamRead { grant_ms, ..read.clone() }, grant_ms, next_check_ns: now + interval, last_sent_ns: now, outbox: messages.clone() })
             id
-        })
+        }
     }
 
     fn stream_turn(id: u64) -> StreamTurn {
         let now: i64 = std.time.wall_ns()
-        std.sync.Shared.with_mutex<EventsState, StreamTurn>(state, |mut s: EventsState| -> StreamTurn {
+        state.with_mutex { s =>
             for i in 0..s.streams.len() {
                 if s.streams[i].id != id { continue }
                 let messages: Vec<str> = s.streams[i].outbox.clone()
@@ -468,13 +468,13 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
                 return StreamTurn { messages, read }
             }
             StreamTurn { done: true }
-        })
+        }
     }
 
     fn stream_done(id: u64, done: ReadDone) {
         let now: i64 = std.time.wall_ns()
         let interval: i64 = (options.check_interval_ms * 1_000_000).to_i64()
-        std.sync.Shared.with_mutex<EventsState, ()>(state, |mut s: EventsState| {
+        state.with_mutex { s =>
             for st in mut s.streams {
                 if st.id != id { continue }
                 st.reading = false
@@ -487,11 +487,11 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
                     st.ending = true
                 }
             }
-        })
+        }
     }
 
     fn close_stream(id: u64) -> Option<Subscriber> {
-        std.sync.Shared.with_mutex<EventsState, Option<Subscriber>>(state, |mut s: EventsState| -> Option<Subscriber> {
+        state.with_mutex { s =>
             for i in 0..s.streams.len() {
                 if s.streams[i].id == id {
                     let sub: Subscriber = s.streams[i].read.sub.clone()
@@ -501,23 +501,23 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
                 }
             }
             .None
-        })
+        }
     }
 
     fn hook(id: str) -> Option<HookInfo> {
         let now: i64 = std.time.wall_ns()
-        std.sync.Shared.with_mutex<EventsState, Option<HookInfo>>(state, |mut s: EventsState| -> Option<HookInfo> {
+        state.with_mutex { s =>
             expire(mut s, now)
             for h in s.hooks {
                 if h.info.id == id { return .Some(hook_info(h)) }
             }
             .None
-        })
+        }
     }
 
     fn put_hook(info: HookInfo, position: Option<str>, floor_ns: Option<i64>, gap: bool) -> HookInfo {
         let now: i64 = std.time.wall_ns()
-        std.sync.Shared.with_mutex<EventsState, HookInfo>(state, |mut s: EventsState| -> HookInfo {
+        state.with_mutex { s =>
             for h in mut s.hooks {
                 if h.info.id != info.id { continue }
                 if h.info.secret != info.secret {
@@ -546,35 +546,35 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
             }
             s.hooks.push(made.clone())
             hook_info(made)
-        })
+        }
     }
 
     fn delete_hook(id: str) -> bool {
-        std.sync.Shared.with_mutex<EventsState, bool>(state, |mut s: EventsState| -> bool {
+        state.with_mutex { s =>
             let before: u64 = s.hooks.len()
-            s.hooks.retain(|h: Hook| -> bool { h.info.id != id })
-            s.deliveries.retain(|d: Delivery| -> bool { d.hook != id || !d.event })
+            s.hooks.retain { h => h.info.id != id }
+            s.deliveries.retain { d => d.hook != id || !d.event }
             s.hooks.len() != before
-        })
+        }
     }
 
     fn hooks_of(principal: str, name: str, url: str) -> bool {
         let now: i64 = std.time.wall_ns()
-        std.sync.Shared.with_mutex<EventsState, bool>(state, |mut s: EventsState| -> bool {
+        state.with_mutex { s =>
             expire(mut s, now)
             for h in s.hooks {
                 if h.info.sub.principal == principal && h.info.sub.name == name && h.info.url == url { return true }
             }
             false
-        })
+        }
     }
 
     fn verified(principal: str, url: str) -> bool {
-        std.sync.Shared.with_mutex<EventsState, bool>(state, |mut s: EventsState| -> bool { s.verified.contains("$principal\n$url") })
+        state.with_mutex { s => s.verified.contains("$principal\n$url") }
     }
 
     fn mark_verified(principal: str, url: str) {
-        std.sync.Shared.with_mutex<EventsState, ()>(state, |mut s: EventsState| {
+        state.with_mutex { s =>
             let key: str = "$principal\n$url"
             if s.verified.contains(key) { return }
             let mine: Vec<u64> = []
@@ -583,12 +583,12 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
             }
             if mine.len() >= MAX_VERIFIED_URLS { let _ = remove_at(mut s.verified, mine[0]) }
             s.verified.push(key)
-        })
+        }
     }
 
     fn hook_reads() -> Vec<StreamRead> {
         let now: i64 = std.time.wall_ns()
-        std.sync.Shared.with_mutex<EventsState, Vec<StreamRead>>(state, |mut s: EventsState| -> Vec<StreamRead> {
+        state.with_mutex { s =>
             expire(mut s, now)
             let out: Vec<StreamRead> = []
             let backlog: Vec<str> = []
@@ -598,14 +598,14 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
             for h in mut s.hooks {
                 // A callback that falls behind isn't read until it catches up, so its queue stays
                 // bounded; its watermark keeps the events it hasn't had.
-                if backlog.count(|id: str| -> bool { id == h.info.id }) >= MAX_PENDING_DELIVERIES { continue }
+                if backlog.count({ id => id == h.info.id }) >= MAX_PENDING_DELIVERIES { continue }
                 if h.info.watched && !h.reading && now >= h.next_check_ns {
                     h.reading = true
                     out.push(h.read.clone())
                 }
             }
             out
-        })
+        }
     }
 
     fn hook_done(id: str, done: ReadDone) {
@@ -615,7 +615,7 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
         for _ in done.messages { ids.push("msg_${random_token(16)}") }
         let gap_id: str = "msg_gap_${random_token(16)}"
         let end_id: str = "msg_terminated_${random_token(16)}"
-        std.sync.Shared.with_mutex<EventsState, ()>(state, |mut s: EventsState| {
+        state.with_mutex { s =>
             for i in 0..s.hooks.len() {
                 if s.hooks[i].info.id != id { continue }
                 s.hooks[i].reading = false
@@ -632,7 +632,7 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
                         cursor: body_cursor(body), event: !gap, first_ns: now, next_ns: now,
                     })
                 }
-                let pending: bool = s.deliveries.any(|d: Delivery| -> bool { d.hook == id && d.event })
+                let pending: bool = s.deliveries.any { d => d.hook == id && d.event }
                 if !pending && done.position.is_some() { s.hooks[i].info.watermark = done.position.clone() }
                 if done.ended is .Some(e) {
                     s.deliveries.push(Delivery {
@@ -644,12 +644,12 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
                 }
                 return
             }
-        })
+        }
     }
 
     fn take_send() -> Option<Send> {
         let now: i64 = std.time.wall_ns()
-        std.sync.Shared.with_mutex<EventsState, Option<Send>>(state, |mut s: EventsState| -> Option<Send> {
+        state.with_mutex { s =>
             let busy: Vec<str> = []
             for d in s.deliveries {
                 if d.sending { busy.push(d.hook.clone()) }
@@ -670,12 +670,12 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
                 return .Some(Send { hook: d.hook.clone(), url: d.url.clone(), secrets, webhook_id: d.webhook_id.clone(), body: d.body.clone(), attempt: d.attempts + 1 })
             }
             .None
-        })
+        }
     }
 
     fn sent(hook: str, webhook_id: str, status: u16, category: str, reply: str) {
         let now: i64 = std.time.wall_ns()
-        std.sync.Shared.with_mutex<EventsState, ()>(state, |mut s: EventsState| {
+        state.with_mutex { s =>
             for i in 0..s.deliveries.len() {
                 if s.deliveries[i].hook != hook || s.deliveries[i].webhook_id != webhook_id { continue }
                 let d: Delivery = s.deliveries[i].clone()
@@ -683,7 +683,7 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
                 if !d.challenge.is_empty() {
                     let outcome: str = if !category.is_empty() { category.clone() } else if ok && echoes(reply, d.challenge) { "" } else { "challenge_failed" }
                     let late: i64 = now - (VERIFY_WAIT_MS * 1_000_000).to_i64()
-                    s.verdicts.retain(|v: (str, str, i64)| -> bool { v.2 >= late })
+                    s.verdicts.retain { v => v.2 >= late }
                     s.verdicts.push((webhook_id.clone(), outcome, now))
                     let _ = remove_at(mut s.deliveries, i)
                     return
@@ -717,12 +717,12 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
                 }
                 return
             }
-        })
+        }
     }
 
     fn verify(principal: str, hook: str, url: str, secret: str, webhook_id: str, body: str, challenge: str) -> bool {
         let now: i64 = std.time.wall_ns()
-        std.sync.Shared.with_mutex<EventsState, bool>(state, |mut s: EventsState| -> bool {
+        state.with_mutex { s =>
             let under_way: u64 = 0
             for d in s.deliveries {
                 if !d.challenge.is_empty() && d.principal == principal { under_way += 1 }
@@ -733,11 +733,11 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
                 event: false, challenge: challenge.clone(), principal: principal.clone(), first_ns: now, next_ns: now,
             })
             true
-        })
+        }
     }
 
     fn verdict(webhook_id: str) -> Option<str> {
-        std.sync.Shared.with_mutex<EventsState, Option<str>>(state, |mut s: EventsState| -> Option<str> {
+        state.with_mutex { s =>
             for i in 0..s.verdicts.len() {
                 if s.verdicts[i].0 == webhook_id {
                     let outcome: str = s.verdicts[i].1.clone()
@@ -746,35 +746,35 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
                 }
             }
             .None
-        })
+        }
     }
 
     fn ended() -> Vec<Subscriber> {
         let now: i64 = std.time.wall_ns()
-        std.sync.Shared.with_mutex<EventsState, Vec<Subscriber>>(state, |mut s: EventsState| -> Vec<Subscriber> {
+        state.with_mutex { s =>
             expire(mut s, now)
             std.mem.take(mut s.ended)
-        })
+        }
     }
 
     fn trust(origin: str) {
-        std.sync.Shared.with_mutex<EventsState, ()>(state, |mut s: EventsState| {
+        state.with_mutex { s =>
             if !s.trusted.contains(origin) { s.trusted.push(origin.clone()) }
-        })
+        }
     }
 
     fn trusted(origin: str) -> bool {
         if options.trusted_origins.contains(origin) { return true }
-        std.sync.Shared.with_mutex<EventsState, bool>(state, |mut s: EventsState| -> bool { s.trusted.contains(origin) })
+        state.with_mutex { s => s.trusted.contains(origin) }
     }
 
     fn generation() -> u64 {
-        std.sync.Shared.with_mutex<EventsState, u64>(state, |mut s: EventsState| -> u64 { s.generation })
+        state.with_mutex { s => s.generation }
     }
 
     fn restart() -> u64 {
         let epoch: str = random_token(4)
-        std.sync.Shared.with_mutex<EventsState, u64>(state, |mut s: EventsState| -> u64 {
+        state.with_mutex { s =>
             s.generation += 1
             s.epoch = epoch.clone()
             s.rings = []
@@ -790,15 +790,15 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
                 h.failed_since_ns = 0
             }
             s.generation
-        })
+        }
     }
 
     fn closed() -> bool {
-        std.sync.Shared.with_mutex<EventsState, bool>(state, |mut s: EventsState| -> bool { s.closed })
+        state.with_mutex { s => s.closed }
     }
 
     fn close() {
-        std.sync.Shared.with_mutex<EventsState, ()>(state, |mut s: EventsState| { s.closed = true })
+        state.with_mutex { s => s.closed = true }
     }
 }
 
@@ -824,7 +824,7 @@ priv fn end_subscriptions(mut s: EventsState, name: str, error: jsonrpc.RpcError
     let kept: Vec<Hook> = []
     for h in s.hooks {
         if h.info.sub.name == name && (id.is_none() || id == .Some(h.info.id.clone())) {
-            s.deliveries.retain(|d: Delivery| -> bool { d.hook != h.info.id || !d.event })
+            s.deliveries.retain { d => d.hook != h.info.id || !d.event }
             if h.info.watched {
                 s.deliveries.push(Delivery {
                     hook: h.info.id.clone(), url: h.info.url.clone(), secrets: [h.info.secret.clone()],
@@ -856,7 +856,7 @@ priv fn expire(mut s: EventsState, now: i64) {
     for h in s.hooks {
         if h.info.expires_ns is .Some(at) && at <= now {
             if h.info.watched { s.ended.push(h.info.sub.clone()) }
-            s.deliveries.retain(|d: Delivery| -> bool { d.hook != h.info.id })
+            s.deliveries.retain { d => d.hook != h.info.id }
         } else {
             hooks.push(h.clone())
         }

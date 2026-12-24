@@ -38,7 +38,7 @@ priv layer Patient: mcp.Handler needs { std.sys.Clock } {
 
     fn call_tool(params: mcp.CallToolParams, mut ctx: mcp.Context) -> mcp.CallToolResult fails { jsonrpc.RpcError } {
         if params.name == "quick" { return mcp.CallToolResult.text("quick") }
-        for i in 0u64..500 {
+        for i in 0..500 {
             if ctx.cancelled() { return mcp.CallToolResult.text("stopped") }
             ctx.progress(i.to_f64(), .None, .None)
             std.time.sleep(std.time.millis(10))

@@ -78,7 +78,7 @@ pub fn announces_changes(capabilities: mcp.ServerCapabilities) -> bool {
 pub fn list(mut c: mcp.http.Client) -> Vec<Descriptor> needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
     let out: Vec<Descriptor> = []
     let cursor: Option<str> = .None
-    for _ in 0u64..100 {
+    for _ in 0..100 {
         let params: str = if cursor is .Some(at) { "{\"cursor\":${std.json.encode(at)}}" } else { "{}" }
         let page: ListResult = c.request<ListResult>("events/list", params)?
         for e in page.events { out.push(e.clone()) }

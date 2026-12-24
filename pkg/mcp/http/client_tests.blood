@@ -154,7 +154,7 @@ test "event stream messages come out the same wherever the body is cut" {
         assert read_body("text/event-stream", EVENTS, [i])? == event_messages()
     }
     let seed: u64 = 0x2545f4914f6cdd1d
-    for _ in 0u64..300 {
+    for _ in 0..300 {
         let cuts: Vec<u64> = []
         let at: u64 = 0
         loop {

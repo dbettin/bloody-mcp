@@ -182,7 +182,7 @@ pub fn serve(port: u16, options: Options = Options {}) needs { mcp.Handler, Hook
 
 /// Like [[serve]], checking bearer tokens with [[Tokens]] when `options.auth` is set.
 pub fn serve_authorized(port: u16, options: Options) needs { mcp.Handler, Hooks, Tokens, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
-    let changes: std.sync.Channel<mcp.Change> = std.sync.Channel.unbounded<mcp.Change>()
+    let changes: std.sync.Channel<mcp.Change> = std.sync.Channel.unbounded()
     defer { changes.release() }
     let stop: std.tasks.CancelSource = std.tasks.CancelSource.new()
     defer { stop.close() }
@@ -210,7 +210,7 @@ pub fn serve_parallel(port: u16, threads: u64, options: Options = Options {}) ne
 
 /// Like [[serve_parallel]], checking bearer tokens with [[Tokens]] when `options.auth` is set.
 pub fn serve_parallel_authorized(port: u16, threads: u64, options: Options) needs { mcp.Handler, Hooks, Tokens, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError } {
-    let changes: std.sync.Channel<mcp.Change> = std.sync.Channel.unbounded<mcp.Change>()
+    let changes: std.sync.Channel<mcp.Change> = std.sync.Channel.unbounded()
     defer { changes.release() }
     let stop: std.tasks.CancelSource = std.tasks.CancelSource.new()
     defer { stop.close() }
@@ -420,7 +420,7 @@ priv fn header_mismatch(head: mcp.RequestHead, headers: Headers) -> Option<str> 
 priv fn declared_params(tool: str) -> Vec<ParamHeader> needs { mcp.Handler } {
     let cursor: Option<str> = .None
     let seen: Vec<str> = []
-    for _ in 0u64..MAX_TOOL_PAGES {
+    for _ in 0..MAX_TOOL_PAGES {
         let page: mcp.ListToolsResult = try { mcp.Handler.list_tools(cursor)? } catch { jsonrpc.RpcError { .. } => return [] }
         for t in page.tools {
             if t.name == tool { return match param_headers(t.input_schema) { .Ok(ps) => ps, .Err(_) => [] } }

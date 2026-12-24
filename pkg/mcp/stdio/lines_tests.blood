@@ -34,7 +34,7 @@ test "lines come out the same wherever the stream is cut once" {
 
 test "lines come out the same for seeded random cuts" {
     let seed: u64 = 0x9e3779b97f4a7c15
-    for _ in 0u64..300 {
+    for _ in 0..300 {
         let cuts: Vec<u64> = []
         let at: u64 = 0
         loop {

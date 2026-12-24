@@ -242,7 +242,7 @@ priv fn unsubscribe(params: str, principal: str) -> str needs { Store, Source } 
 pub fn run_workers() needs { Store, Source, WebhookSender, std.sys.Clock, std.tasks.Tasks } {
     scope {
         let senders: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        for _ in 0u64..WEBHOOK_SENDERS {
+        for _ in 0..WEBHOOK_SENDERS {
             let t = fork { send_webhooks() }
             senders.push_linear(move t)
         }

@@ -9,7 +9,7 @@ namespace mcp.http
 pub const HTTP_WORKERS: u64 = 16
 
 /// Flight IDs of requests run here have this bit set; extension streams don't.
-priv const LIVE_FLIGHT: u64 = 1u64 << 63
+priv const LIVE_FLIGHT: u64 = 1 << 63
 
 /// How many requests, and how many bytes of request bodies, wait for a worker on each server
 /// thread. Past either, the endpoint answers `503`.
@@ -130,12 +130,12 @@ pub layer Runner.Pool: Runner {
     defer drop_flights(move flights)
 
     fn start(conn: http.ConnId, body: str, auth: Option<mcp.AuthInfo>, headers: Headers) -> Option<u64> {
-        let handed: Handed = std.sync.Mutex.with<Flights, Handed>(flights, |mut f: Flights| -> Handed {
+        let handed: Handed = flights.with { f =>
             let full: bool = f.backlog.len_linear() >= MAX_QUEUED || f.queued_bytes + body.len() > MAX_QUEUED_BYTES
             if !f.closed && f.idle.is_empty() && full { return Handed { id: 0, refused: true } }
             f.next += 1
             let id: u64 = LIVE_FLIGHT | f.next
-            let messages: std.sync.Channel<str> = std.sync.Channel.unbounded<str>()
+            let messages: std.sync.Channel<str> = std.sync.Channel.unbounded()
             let stop: std.tasks.CancelSource = std.tasks.CancelSource.new()
             let call: Call = Call { flight: id, body: body.clone(), auth: auth.clone(), outbox: messages.sink(), stop: stop.share() }
             f.all.push_linear(Flight { id, conn, headers: headers.clone(), messages, stop })
@@ -149,7 +149,7 @@ pub layer Runner.Pool: Runner {
                     Handed { id }
                 },
             }
-        })
+        }
         let Handed { id, call, worker, refused } = move handed
         match move call {
             .Some(c) => {
@@ -169,12 +169,12 @@ pub layer Runner.Pool: Runner {
     }
 
     fn answer(conn: http.ConnId, early: Next) {
-        std.sync.Mutex.with<Flights, ()>(flights, |mut f: Flights| { f.early.push((conn, early.clone())) })
+        flights.with { f => f.early.push((conn, early.clone())) }
         wake_up(flights)
     }
 
     fn take(worker: u64) -> Option<Call> {
-        let queued: Option<Call> = std.sync.Mutex.with<Flights, Option<Call>>(flights, |mut f: Flights| -> Option<Call> {
+        let queued: Option<Call> = flights.with { f =>
             if f.closed { return .None }
             if f.backlog.len_linear() > 0 {
                 let c: Call = try { f.backlog.remove(0)? } catch { std.NotFound { .. } => return .None }
@@ -183,7 +183,7 @@ pub layer Runner.Pool: Runner {
             }
             f.idle.push(worker)
             .None
-        })
+        }
         match move queued {
             .Some(c) => .Some(move c),
             .None => try { .Some(boxes.view_linear()[worker].recv()?) } catch { std.sync.ChannelClosed { .. } => .None },
@@ -191,15 +191,15 @@ pub layer Runner.Pool: Runner {
     }
 
     fn finish(flight: u64, done: Finished) {
-        std.sync.Mutex.with<Flights, ()>(flights, |mut f: Flights| {
+        flights.with { f =>
             let .Some(i) = flight_index(f.all, flight) else { return }
             f.all[i].finished = .Some(done.clone())
-        })
+        }
         wake_up(flights)
     }
 
     fn ready() -> Vec<(http.ConnId, Next)> {
-        std.sync.Mutex.with<Flights, Vec<(http.ConnId, Next)>>(flights, |mut f: Flights| -> Vec<(http.ConnId, Next)> {
+        flights.with { f =>
             let out: Vec<(http.ConnId, Next)> = []
             for e in f.early {
                 if e.1 is .Listen(sub) { f.listening.push((e.0, sub.clone())) }
@@ -241,11 +241,11 @@ pub layer Runner.Pool: Runner {
                 i += 1
             }
             out
-        })
+        }
     }
 
     fn poll(flight: u64) -> Polled {
-        std.sync.Mutex.with<Flights, Polled>(flights, |mut f: Flights| -> Polled {
+        flights.with { f =>
             let .Some(i) = flight_index(f.all, flight) else { return Polled { finished: .Some(Finished { status: 0, body: "" }) } }
             let p: Polled = Polled {}
             let done: Option<Finished> = f.all.view_linear()[i].finished.clone()
@@ -258,26 +258,26 @@ pub layer Runner.Pool: Runner {
                 remove_flight(mut f.all, i)
             }
             p
-        })
+        }
     }
 
     fn listening(conn: http.ConnId) -> Option<mcp.Subscription> {
-        std.sync.Mutex.with<Flights, Option<mcp.Subscription>>(flights, |mut f: Flights| -> Option<mcp.Subscription> {
+        flights.with { f =>
             let found: Option<mcp.Subscription> = .None
             for l in f.listening {
                 if found.is_none() && l.0.raw() == conn.raw() { found = .Some(l.1.clone()) }
             }
-            f.listening.retain(|l: (http.ConnId, mcp.Subscription)| -> bool { l.0.raw() != conn.raw() })
+            f.listening.retain { l => l.0.raw() != conn.raw() }
             found
-        })
+        }
     }
 
     fn track(conn: http.ConnId, stream: u64) {
-        std.sync.Mutex.with<Flights, ()>(flights, |mut f: Flights| { f.streams.push((conn, stream)) })
+        flights.with { f => f.streams.push((conn, stream)) }
     }
 
     fn disconnect(conn: http.ConnId) -> Vec<u64> {
-        std.sync.Mutex.with<Flights, Vec<u64>>(flights, |mut f: Flights| -> Vec<u64> {
+        flights.with { f =>
             let queued: Vec<u64> = []
             for i in 0..f.all.len_linear() {
                 if f.all.view_linear()[i].conn.raw() != conn.raw() { continue }
@@ -298,56 +298,56 @@ pub layer Runner.Pool: Runner {
                 drop_call(move c)
                 if flight_index(f.all, id) is .Some(k) { remove_flight(mut f.all, k) }
             }
-            f.early.retain(|e: (http.ConnId, Next)| -> bool { e.0.raw() != conn.raw() })
-            f.listening.retain(|l: (http.ConnId, mcp.Subscription)| -> bool { l.0.raw() != conn.raw() })
+            f.early.retain { e => e.0.raw() != conn.raw() }
+            f.listening.retain { l => l.0.raw() != conn.raw() }
             let ended: Vec<u64> = []
             for s in f.streams {
                 if s.0.raw() == conn.raw() { ended.push(s.1) }
             }
-            f.streams.retain(|s: (http.ConnId, u64)| -> bool { s.0.raw() != conn.raw() })
+            f.streams.retain { s => s.0.raw() != conn.raw() }
             ended
-        })
+        }
     }
 
     fn nudge() {
-        let news: bool = std.sync.Mutex.with<Flights, bool>(flights, |mut f: Flights| -> bool {
+        let news: bool = flights.with { f =>
             for fl in f.all.view_linear() {
                 if fl.finished.is_none() && !fl.gone && fl.messages.len() > 0 && accepts_sse(fl.headers) { return true }
             }
             false
-        })
+        }
         if news { wake_up(flights) }
     }
 
     fn attach(move wake: http.OffloadWake) {
         let pending: Option<http.OffloadWake> = .Some(move wake)
-        let old: Option<http.OffloadWake> = std.sync.Mutex.with<Flights, Option<http.OffloadWake>>(flights, |mut f: Flights| -> Option<http.OffloadWake> {
+        let old: Option<http.OffloadWake> = flights.with { f =>
             std.mem.replace<Option<http.OffloadWake>>(mut f.wake, std.mem.replace<Option<http.OffloadWake>>(mut pending, .None))
-        })
+        }
         release_wake(move pending)
         release_wake(move old)
     }
 
     fn detach() {
-        let old: Option<http.OffloadWake> = std.sync.Mutex.with<Flights, Option<http.OffloadWake>>(flights, |mut f: Flights| -> Option<http.OffloadWake> {
+        let old: Option<http.OffloadWake> = flights.with { f =>
             std.mem.replace<Option<http.OffloadWake>>(mut f.wake, .None)
-        })
+        }
         release_wake(move old)
     }
 
     fn count() -> u64 {
-        std.sync.Mutex.with<Flights, u64>(flights, |mut f: Flights| -> u64 { f.all.len_linear() + f.early.len() })
+        flights.with { f => f.all.len_linear() + f.early.len() }
     }
 
     fn closed() -> bool {
-        std.sync.Mutex.with<Flights, bool>(flights, |mut f: Flights| -> bool { f.closed })
+        flights.with { f => f.closed }
     }
 
     fn close() {
-        std.sync.Mutex.with<Flights, ()>(flights, |mut f: Flights| {
+        flights.with { f =>
             f.closed = true
             for fl in f.all.view_linear() { fl.stop.cancel() }
-        })
+        }
         for b in boxes.view_linear() { b.close() }
         wake_up(flights)
     }
@@ -355,12 +355,12 @@ pub layer Runner.Pool: Runner {
 
 /// Signals the server thread, outside the lock as `OffloadWake` asks.
 priv fn wake_up(flights: std.sync.Mutex<Flights>) {
-    let w: http.OffloadWake = std.sync.Mutex.with<Flights, http.OffloadWake>(flights, |mut f: Flights| -> http.OffloadWake {
+    let w: http.OffloadWake = flights.with { f =>
         match f.wake {
             .Some(w) => w.share(),
             .None => http.OffloadWake.none(),
         }
-    })
+    }
     w.signal()
     w.release()
 }
@@ -406,21 +406,21 @@ priv linear struct Handed {
 }
 
 priv fn mailboxes(n: u64) -> Vec<std.sync.Channel<Call>> {
-    let out: Vec<std.sync.Channel<Call>> = Vec.new_linear<std.sync.Channel<Call>>()
-    for _ in 0u64..n { out.push_linear(std.sync.Channel.unbounded<Call>()) }
+    let out: Vec<std.sync.Channel<Call>> = Vec.new_linear()
+    for _ in 0..n { out.push_linear(std.sync.Channel.unbounded<Call>()) }
     out
 }
 
 priv fn drop_mailboxes(move boxes: Vec<std.sync.Channel<Call>>) {
-    boxes.drain_with(|move b: std.sync.Channel<Call>| {
-        std.sync.Channel.close_drain<Call>(move b, |move c: Call| { drop_call(move c) })
-    })
+    boxes.drain_with { move b =>
+        std.sync.Channel.close_drain<Call>(move b, { move c => drop_call(move c) })
+    }
 }
 
 priv fn drop_flights(move flights: std.sync.Mutex<Flights>) {
     let Flights { all, next: _, early: _, listening: _, streams: _, wake, idle: _, backlog, queued_bytes: _, closed: _ } = std.sync.Mutex.into_inner(move flights)
-    all.drain_with(|move f: Flight| { release_flight(move f) })
-    backlog.drain_with(|move c: Call| { drop_call(move c) })
+    all.drain_with { move f => release_flight(move f) }
+    backlog.drain_with { move c => drop_call(move c) }
     release_wake(move wake)
 }
 
@@ -428,7 +428,7 @@ priv fn drop_flights(move flights: std.sync.Mutex<Flights>) {
 pub fn run_requests(workers: u64) needs { mcp.Handler, Runner, std.tasks.Tasks } {
     scope {
         let running: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        for i in 0u64..workers {
+        for i in 0..workers {
             let t = fork { work_calls(i) }
             running.push_linear(move t)
         }

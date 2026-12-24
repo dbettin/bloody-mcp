@@ -70,7 +70,7 @@ priv fn canonical(c: std.json.Cursor) -> str fails { std.json.Bad } {
                 let .Some(f) = fields.next_field()? else { break }
                 members.push((std.json.key_str(f.key_raw)?, canonical(f.value)?))
             }
-            members.sort_by(|a: (str, str), b: (str, str)| -> std.Ordering { a.0.cmp(b.0) })
+            members.sort_by { a, b => a.0.cmp(b.0) }
             let out: str = "{"
             for m in members {
                 if out.len() > 1 { out.push(",") }
@@ -111,11 +111,11 @@ priv fn schema_error(schema: str, value: str, at: str) -> Option<str> {
             for e in elements(raw) { types.push((try std.json.Cursor.new(e).as_str()).ok() ?? "") }
         }
     }
-    if !types.is_empty() && !types.any(|t: str| -> bool { has_type(kind, value, t) }) {
+    if !types.is_empty() && !types.any({ t => has_type(kind, value, t) }) {
         return .Some("$at must be of type ${std.text.join(types, " or ")}")
     }
     let canon: str = canonical_json(value)
-    if member_raw(schema, "enum") is .Some(options) && !elements(options).any(|o: str| -> bool { canonical_json(o) == canon }) {
+    if member_raw(schema, "enum") is .Some(options) && !elements(options).any({ o => canonical_json(o) == canon }) {
         return .Some("$at must be one of $options")
     }
     if member_raw(schema, "const") is .Some(k) && canonical_json(k) != canon { return .Some("$at must be $k") }

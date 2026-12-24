@@ -24,11 +24,11 @@ pub const META_CLIENT_INFO: str = "io.modelcontextprotocol/clientInfo"
 pub const META_SERVER_INFO: str = "io.modelcontextprotocol/serverInfo"
 
 /// The header mirrors of request fields on Streamable HTTP don't match the body.
-pub const ERR_HEADER_MISMATCH: i32 = -32020i32
+pub const ERR_HEADER_MISMATCH: i32 = -32020
 /// The server needs a client capability the request did not declare.
-pub const ERR_MISSING_REQUIRED_CLIENT_CAPABILITY: i32 = -32021i32
+pub const ERR_MISSING_REQUIRED_CLIENT_CAPABILITY: i32 = -32021
 /// The server does not support the request's protocol version.
-pub const ERR_UNSUPPORTED_PROTOCOL_VERSION: i32 = -32022i32
+pub const ERR_UNSUPPORTED_PROTOCOL_VERSION: i32 = -32022
 
 // ---------------------------------------------------------------------------------------------
 // Identity and capabilities

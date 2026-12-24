@@ -12,15 +12,15 @@ namespace mcp.ext.events
 pub const EXTENSION: str = "io.modelcontextprotocol/events"
 
 /// `NotFound`: no such event type, or no such webhook subscription.
-pub const ERR_NOT_FOUND: i32 = -32023i32
+pub const ERR_NOT_FOUND: i32 = -32023
 /// `Forbidden`: the principal may not subscribe, or lost access.
-pub const ERR_FORBIDDEN: i32 = -32024i32
+pub const ERR_FORBIDDEN: i32 = -32024
 /// `ResourceExhausted`: a server limit was reached; `data.limit` names it.
-pub const ERR_RESOURCE_EXHAUSTED: i32 = -32025i32
+pub const ERR_RESOURCE_EXHAUSTED: i32 = -32025
 /// `Unsupported`: a well-formed request for something not offered, such as a delivery mode.
-pub const ERR_UNSUPPORTED: i32 = -32026i32
+pub const ERR_UNSUPPORTED: i32 = -32026
 /// `CallbackEndpointError`: a webhook callback failed verification or could not be reached.
-pub const ERR_CALLBACK_ENDPOINT: i32 = -32027i32
+pub const ERR_CALLBACK_ENDPOINT: i32 = -32027
 
 /// An events error with `code` and `data`, a JSON object (empty for none).
 pub fn error(code: i32, message: str, data: str = "") -> jsonrpc.RpcError {

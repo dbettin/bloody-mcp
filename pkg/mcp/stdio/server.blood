@@ -19,14 +19,14 @@ pub const WORKERS: u64 = 16
 /// `subscriptions/listen` stream, which otherwise hears about every change a tool reports or
 /// [[Handler.watch]] announces.
 pub fn serve() needs { mcp.Handler, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
-    let out: std.sync.Channel<str> = std.sync.Channel.unbounded<str>()
-    let jobs: std.sync.Channel<Job> = std.sync.Channel.unbounded<Job>()
-    let done: std.sync.Channel<jsonrpc.Id> = std.sync.Channel.unbounded<jsonrpc.Id>()
+    let out: std.sync.Channel<str> = std.sync.Channel.unbounded()
+    let jobs: std.sync.Channel<Job> = std.sync.Channel.unbounded()
+    let done: std.sync.Channel<jsonrpc.Id> = std.sync.Channel.unbounded()
     let read: Result<(), std.sys.IoError> = .Ok(())
     // Releasing a channel's last sink closes it, so this one keeps `out` open until every
     // request's outbox is gone, and closes it for the writer after.
     let open: std.sync.Sink<str> = out.sink()
-    let changes: std.sync.Channel<mcp.Change> = std.sync.Channel.unbounded<mcp.Change>()
+    let changes: std.sync.Channel<mcp.Change> = std.sync.Channel.unbounded()
     let stop: std.tasks.CancelSource = std.tasks.CancelSource.new()
     provide { Listening.Memory } {
         scope {
@@ -34,12 +34,12 @@ pub fn serve() needs { mcp.Handler, std.sys.Stdio, std.tasks.Tasks } fails { std
             let watcher = fork { mcp.watch_changes(changes.sink(), stop.share()) }
             let announcer = fork { announce_changes(changes, out) }
             let workers: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-            for _ in 0u64..WORKERS {
+            for _ in 0..WORKERS {
                 let w = fork { work_lines(jobs, out, done) }
                 workers.push_linear(move w)
             }
             read = try read_lines(jobs, out, done)
-            for _ in 0u64..WORKERS { close_job(job_sent(jobs, Job { line: "", id: .None, stop: std.tasks.CancelSource.new(), last: true })) }
+            for _ in 0..WORKERS { close_job(job_sent(jobs, Job { line: "", id: .None, stop: std.tasks.CancelSource.new(), last: true })) }
             for w in move workers { w.join_ok() }
             // The watcher's sink is the channel's last, so the announcer ends after it.
             stop.cancel()
@@ -51,7 +51,7 @@ pub fn serve() needs { mcp.Handler, std.sys.Stdio, std.tasks.Tasks } fails { std
     }
     stop.close()
     changes.release()
-    std.sync.Channel.close_drain<Job>(move jobs, |move j: Job| { close_job(.Some(move j)) })
+    std.sync.Channel.close_drain<Job>(move jobs, { move j => close_job(.Some(move j)) })
     out.release()
     done.release()
     if read is .Err(e) { fail e }
@@ -83,15 +83,15 @@ priv layer Listening.Memory: Listening {
     let subs: std.sync.Mutex<Vec<mcp.Subscription>> = std.sync.Mutex.new([])
 
     fn add(sub: mcp.Subscription) {
-        std.sync.Mutex.with<Vec<mcp.Subscription>, ()>(subs, |mut all: Vec<mcp.Subscription>| { all.push(sub.clone()) })
+        subs.with { all => all.push(sub.clone()) }
     }
 
     fn cancel(payload: [u8]) {
-        std.sync.Mutex.with<Vec<mcp.Subscription>, ()>(subs, |mut all: Vec<mcp.Subscription>| { all.retain(|s: mcp.Subscription| -> bool { !s.cancelled_by(payload) }) })
+        subs.with { all => all.retain { s => !s.cancelled_by(payload) } }
     }
 
     fn notifications(changes: Vec<mcp.Change>) -> Vec<str> {
-        std.sync.Mutex.with<Vec<mcp.Subscription>, Vec<str>>(subs, |mut all: Vec<mcp.Subscription>| -> Vec<str> {
+        subs.with { all =>
             let lines: Vec<str> = []
             for change in changes {
                 for sub in all {
@@ -99,7 +99,7 @@ priv layer Listening.Memory: Listening {
                 }
             }
             lines
-        })
+        }
     }
 }
 
@@ -107,7 +107,7 @@ priv layer Listening.Memory: Listening {
 priv fn read_lines(jobs: std.sync.Channel<Job>, out: std.sync.Channel<str>, done: std.sync.Channel<jsonrpc.Id>) needs { mcp.Handler, Listening, std.sys.Stdio } fails { std.sys.IoError } {
     let lines: Lines = Lines {}
     let chunk: std.bytes.Bytes = std.bytes.Bytes.new()
-    let running: Vec<InFlight> = Vec.new_linear<InFlight>()
+    let running: Vec<InFlight> = Vec.new_linear()
     let failed: Option<std.sys.IoError> = .None
     loop {
         chunk.clear()

@@ -66,7 +66,7 @@ priv layer Demo: mcp.Handler needs { std.sys.Clock, std.tasks.Tasks } {
                 mcp.Tool.new("flip", "Turns the farewell tool on or off", EMPTY_SCHEMA),
             ],
         }
-        if std.sync.Mutex.with<bool, bool>(farewell, |mut on: bool| -> bool { on }) {
+        if (farewell.with { on => on }) {
             result.tools.push(mcp.Tool.new("farewell", "Says goodbye", EMPTY_SCHEMA))
         }
         result
@@ -97,15 +97,15 @@ priv layer Demo: mcp.Handler needs { std.sys.Clock, std.tasks.Tasks } {
             },
             "flip" => {
                 ctx.require_scopes(["demo:write"])?
-                let on: bool = std.sync.Mutex.with<bool, bool>(farewell, |mut on: bool| -> bool {
+                let on: bool = farewell.with { on =>
                     on = !on
                     on
-                })
+                }
                 ctx.tools_changed()
                 mcp.CallToolResult.text(if on { "farewell on" } else { "farewell off" })
             },
             "farewell" => {
-                if !std.sync.Mutex.with<bool, bool>(farewell, |mut on: bool| -> bool { on }) { fail mcp.unknown_tool(params.name) }
+                if !(farewell.with { on => on }) { fail mcp.unknown_tool(params.name) }
                 mcp.CallToolResult.text("goodbye")
             },
             _ => fail mcp.unknown_tool(params.name),

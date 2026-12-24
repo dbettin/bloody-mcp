@@ -46,7 +46,7 @@ test "a token is refused when its signature, key or algorithm doesn't match" {
 
 priv fn own_key() -> SigningKey fails { tls.CertWriteError } {
     let d: [u8; 32] = [0; 32]
-    for i in 0u64..32 { d[i] = (i + 7).to_u8() }
+    for i in 0..32 { d[i] = (i + 7).to_u8() }
     let pem: str = std.text.from_utf8(tls.p256_pkcs8_pem(d)?) ?? ""
     SigningKey.from_pem(pem).ok() ?? SigningKey { d: [] }
 }

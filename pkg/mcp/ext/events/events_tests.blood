@@ -57,7 +57,7 @@ test "a buffer cursor past evicted events, or from another epoch, reads as trunc
         let start: str = Store.buffer_head("t")
         let fresh: BufferRead = Store.buffer_read("t", .Some(start.clone()), .None)
         assert !fresh.truncated && fresh.entries.is_empty()
-        for i in 0u64..3 { emit("t", Event { event_id: "e$i" }) }
+        for i in 0..3 { emit("t", Event { event_id: "e$i" }) }
         let late: BufferRead = Store.buffer_read("t", .Some(start.clone()), .None)
         assert late.truncated && late.entries.len() == 2 && late.entries[0].event.event_id == "e1"
         let caught_up: BufferRead = Store.buffer_read("t", .Some(late.entries[1].cursor.clone()), .None)
@@ -86,8 +86,8 @@ test "the largest maxAgeMs a client can send reads the whole buffer" {
 test "expired poll leases are unsubscribed without an event worker" {
     provide { std.sys.Clock.Test, std.sys.Random.Live, Store.Memory(Options { poll_lease_ms: 1_000, max_subscriptions: 8 }), Source.None } {
         let _ = Store.register(EventType { name: "t", input_schema: r#"{"type":"object"}"# })
-        for round in 0u64..5 {
-            for i in 0u64..8 {
+        for round in 0..5 {
+            for i in 0..8 {
                 assert !ev("events/poll", "{\"name\":\"t\",\"arguments\":{\"k\":${round * 8 + i}}}").starts_with("err")
             }
             std.sys.Clock.Test.advance(std.time.Duration { ns: 2_000_000_000 })
@@ -104,7 +104,7 @@ test "one principal can't take every subscription or every verification slot" {
         assert !ev("events/poll", r#"{"name":"t","arguments":{"k":2}}"#).starts_with("err")
         assert ev("events/poll", r#"{"name":"t","arguments":{"k":3}}"#).starts_with("err $ERR_RESOURCE_EXHAUSTED")
         assert !ev("events/poll", r#"{"name":"t","arguments":{"k":1}}"#).starts_with("err")
-        for i in 0u64..MAX_VERIFYING { assert Store.verify("alice", "h$i", "https://a.example/hook", "s", "w$i", "{}", "c") }
+        for i in 0..MAX_VERIFYING { assert Store.verify("alice", "h$i", "https://a.example/hook", "s", "w$i", "{}", "c") }
         assert !Store.verify("alice", "hx", "https://a.example/hook", "s", "wx", "{}", "c")
         assert Store.verify("bob", "hb", "https://b.example/hook", "s", "wb", "{}", "c")
     }

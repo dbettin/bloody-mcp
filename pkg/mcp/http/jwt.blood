@@ -21,12 +21,12 @@ pub fn SigningKey.from_pem(pem: str) -> Result<SigningKey, str> {
     if der.len() < 37 { return .Err("the key is not a P-256 private key") }
     for i in 0..der.len() - 36 {
         let hit: bool = true
-        for j in 0u64..5 {
+        for j in 0..5 {
             if der[i + j] != marker[j] { hit = false }
         }
         if !hit { continue }
         let d: Vec<u8> = []
-        for j in 0u64..32 { d.push(der[i + 5 + j]) }
+        for j in 0..32 { d.push(der[i + 5 + j]) }
         if !tls.p256_scalar_valid(scalar(d)) { return .Err("the key is not a P-256 private key") }
         return .Ok(SigningKey { d })
     }
@@ -35,7 +35,7 @@ pub fn SigningKey.from_pem(pem: str) -> Result<SigningKey, str> {
 
 /// A new random key.
 pub fn SigningKey.generate() -> SigningKey needs { std.sys.Random } fails { jsonrpc.Error } {
-    for _ in 0u64..8 {
+    for _ in 0..8 {
         let d: Vec<u8> = try {
             std.sys.Random.bytes(32)?
         } catch {
@@ -53,7 +53,7 @@ pub fn SigningKey.public_jwk(k: SigningKey) -> str {
     let p: Vec<u8> = point.into_vec()
     let x: Vec<u8> = []
     let y: Vec<u8> = []
-    for i in 0u64..32 {
+    for i in 0..32 {
         x.push(p[1 + i])
         y.push(p[33 + i])
     }
@@ -93,7 +93,7 @@ priv fn dpop_proof(k: SigningKey, method: str, url: str, access_token: Option<st
 
 priv fn scalar(d: Vec<u8>) -> [u8; 32] {
     let out: [u8; 32] = [0; 32]
-    for i in 0u64..32 { out[i] = d[i] }
+    for i in 0..32 { out[i] = d[i] }
     out
 }
 
@@ -101,7 +101,7 @@ priv fn scalar(d: Vec<u8>) -> [u8; 32] {
 priv fn raw_signature(der: Vec<u8>) -> Vec<u8> {
     let out: Vec<u8> = []
     let at: u64 = 2
-    for _ in 0u64..2 {
+    for _ in 0..2 {
         let len: u64 = der[at + 1].to_u64()
         let start: u64 = at + 2
         let skip: u64 = if len > 32 { len - 32 } else { 0 }

@@ -104,14 +104,14 @@ pub const MAX_PER_OWNER: u64 = 1000
 /// Tasks in memory. A task is dropped `ttl_ms` after it was created; `.None` keeps it until the
 /// process ends. Clients are told to poll every `poll_interval_ms`.
 pub layer Store.Memory(ttl_ms: Option<u64>, poll_interval_ms: u64): Store needs { std.sys.Clock, std.sys.Random } {
-    let tables: std.sync.Shared<std.sync.Mutex<Tables>> = std.sync.Shared.new_mutex<Tables>(Tables {})
+    let tables: std.sync.Shared<std.sync.Mutex<Tables>> = std.sync.Shared.new_mutex(Tables {})
 
     fn create(kind: str, input: str, principal: str, capabilities: str) -> Option<str> {
         let now: i64 = std.time.wall_ns()
         let id: str = new_task_id()
         let r: Record = Record { id: id.clone(), principal: principal.clone(), capabilities: capabilities.clone(), created_ns: now, updated_ns: now, ttl_ms, poll_ms: poll_interval_ms }
         let json: str = task_json(r)
-        let kept: bool = std.sync.Shared.with_mutex<Tables, bool>(tables, |mut t: Tables| -> bool {
+        let kept: bool = tables.with_mutex { t =>
             purge(mut t, now)
             let owned: u64 = 0
             let oldest_done: Option<u64> = .None
@@ -127,24 +127,24 @@ pub layer Store.Memory(ttl_ms: Option<u64>, poll_interval_ms: u64): Store needs 
             t.records.push(r.clone())
             t.jobs.push(Job { task_id: id.clone(), kind: kind.clone(), input: input.clone() })
             true
-        })
+        }
         if kept { .Some(json) } else { .None }
     }
 
     fn get(task_id: str, principal: str) -> Option<str> {
         let now: i64 = std.time.wall_ns()
-        std.sync.Shared.with_mutex<Tables, Option<str>>(tables, |mut t: Tables| -> Option<str> {
+        tables.with_mutex { t =>
             purge(mut t, now)
             for r in t.records {
                 if r.id == task_id && r.principal == principal { return .Some(task_json(r)) }
             }
             .None
-        })
+        }
     }
 
     fn update(task_id: str, principal: str, responses: str) -> bool {
         let now: i64 = std.time.wall_ns()
-        std.sync.Shared.with_mutex<Tables, bool>(tables, |mut t: Tables| -> bool {
+        tables.with_mutex { t =>
             purge(mut t, now)
             for r in mut t.records {
                 if r.id != task_id || r.principal != principal { continue }
@@ -168,12 +168,12 @@ pub layer Store.Memory(ttl_ms: Option<u64>, poll_interval_ms: u64): Store needs 
                 return true
             }
             false
-        })
+        }
     }
 
     fn cancel(task_id: str, principal: str) -> bool {
         let now: i64 = std.time.wall_ns()
-        std.sync.Shared.with_mutex<Tables, bool>(tables, |mut t: Tables| -> bool {
+        tables.with_mutex { t =>
             purge(mut t, now)
             for r in mut t.records {
                 if r.id != task_id || r.principal != principal { continue }
@@ -186,38 +186,38 @@ pub layer Store.Memory(ttl_ms: Option<u64>, poll_interval_ms: u64): Store needs 
                 return true
             }
             false
-        })
+        }
     }
 
     fn take_job() -> Option<Job> {
-        std.sync.Shared.with_mutex<Tables, Option<Job>>(tables, |mut t: Tables| -> Option<Job> {
+        tables.with_mutex { t =>
             if t.jobs.is_empty() { .None } else { (try t.jobs.remove(0)).ok() }
-        })
+        }
     }
 
     fn closed() -> bool {
-        std.sync.Shared.with_mutex<Tables, bool>(tables, |mut t: Tables| -> bool { t.closed })
+        tables.with_mutex { t => t.closed }
     }
 
     fn close() {
-        std.sync.Shared.with_mutex<Tables, ()>(tables, |mut t: Tables| { t.closed = true })
+        tables.with_mutex { t => t.closed = true }
     }
 
     fn set_status(task_id: str, message: str) {
         let now: i64 = std.time.wall_ns()
-        std.sync.Shared.with_mutex<Tables, ()>(tables, |mut t: Tables| {
+        tables.with_mutex { t =>
             for r in mut t.records {
                 if r.id == task_id && !r.status.is_final() {
                     r.message = .Some(message.clone())
                     r.updated_ns = now
                 }
             }
-        })
+        }
     }
 
     fn ask(task_id: str, requests: str) -> Result<(), str> {
         let now: i64 = std.time.wall_ns()
-        std.sync.Shared.with_mutex<Tables, Result<(), str>>(tables, |mut t: Tables| -> Result<(), str> {
+        tables.with_mutex { t =>
             for r in mut t.records {
                 if r.id != task_id { continue }
                 if r.status.is_final() { return .Err("the task is no longer running") }
@@ -238,11 +238,11 @@ pub layer Store.Memory(ttl_ms: Option<u64>, poll_interval_ms: u64): Store needs 
                 return .Ok(())
             }
             .Err("no such task")
-        })
+        }
     }
 
     fn answers(task_id: str) -> Option<str> {
-        std.sync.Shared.with_mutex<Tables, Option<str>>(tables, |mut t: Tables| -> Option<str> {
+        tables.with_mutex { t =>
             for r in mut t.records {
                 if r.id == task_id && r.ready is .Some(a) {
                     let out: str = a.clone()
@@ -251,12 +251,12 @@ pub layer Store.Memory(ttl_ms: Option<u64>, poll_interval_ms: u64): Store needs 
                 }
             }
             .None
-        })
+        }
     }
 
     fn finish(task_id: str, status: Status, outcome: str) {
         let now: i64 = std.time.wall_ns()
-        std.sync.Shared.with_mutex<Tables, ()>(tables, |mut t: Tables| {
+        tables.with_mutex { t =>
             for r in mut t.records {
                 if r.id == task_id && !r.status.is_final() {
                     r.status = status
@@ -267,24 +267,24 @@ pub layer Store.Memory(ttl_ms: Option<u64>, poll_interval_ms: u64): Store needs 
                     r.updated_ns = now
                 }
             }
-        })
+        }
     }
 
     fn is_live(task_id: str) -> bool {
-        std.sync.Shared.with_mutex<Tables, bool>(tables, |mut t: Tables| -> bool {
+        tables.with_mutex { t =>
             for r in t.records {
                 if r.id == task_id { return !r.status.is_final() }
             }
             false
-        })
+        }
     }
 }
 
 /// Drops tasks whose TTL ran out.
 priv fn purge(mut t: Tables, now: i64) {
-    t.records.retain(|r: Record| -> bool {
+    t.records.retain { r =>
         r.ttl_ms is .None || r.ttl_ms is .Some(ms) && now < r.created_ns + (ms * 1_000_000).to_i64()
-    })
+    }
 }
 
 priv fn new_task_id() -> str needs { std.sys.Random } {
@@ -454,7 +454,7 @@ priv fn principal(ctx: mcp.Context) -> str {
 pub fn run_workers(workers: u64) needs { Store, Work, std.tasks.Tasks, std.sys.Clock } {
     scope {
         let running: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        for _ in 0u64..workers {
+        for _ in 0..workers {
             let t = fork { work() }
             running.push_linear(move t)
         }

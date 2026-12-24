@@ -133,7 +133,7 @@ test "resources/read and prompts/get answer through the handler" {
         let prompt: str = reply(req("7", "prompts/get", r#""name":"greet","arguments":{"who":"Ada"}"#))
         assert prompt == ok("7", r#""messages":[{"role":"user","content":{"type":"text","text":"Greet Ada"}}]"#)
         let many: str = r#""name":"greet","arguments":{"who":"Ada""#
-        for i in 0u64..MAX_ARGUMENTS { many.push(",\"k$i\":\"v\"") }
+        for i in 0..MAX_ARGUMENTS { many.push(",\"k$i\":\"v\"") }
         many.push("}")
         assert reply(req("8", "prompts/get", many)).contains(r#""code":-32602,"message":"Invalid params: more than 256 arguments""#)
     }

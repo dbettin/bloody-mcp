@@ -52,7 +52,7 @@ test "requests reach only the tasks of their token's owner" {
 test "past MAX_PER_OWNER tasks, a new one replaces the owner's oldest finished task" {
     provide { std.sys.Clock.Test, std.sys.Random.Live, Store.Memory(.None, 100) } {
         let ids: Vec<str> = []
-        for _ in 0u64..MAX_PER_OWNER {
+        for _ in 0..MAX_PER_OWNER {
             let task: str = Store.create("job", "{}", "alice", "{}") ?? ""
             ids.push(std.json.Cursor.new(task).field("taskId")?.as_str()?)
         }
