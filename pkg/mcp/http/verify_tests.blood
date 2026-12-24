@@ -91,6 +91,20 @@ test "a JWK Set keeps only usable signing keys" {
     assert KeySet.parse(enc).is_err()
 }
 
+test "an endpoint accepts a token until leeway_s after its exp" {
+    let auth: Auth = Auth { resource: "https://api.example.com/mcp", authorization_servers: ["https://as.example.com"] }
+    provide { std.sys.Clock.Test } {
+        let now: i64 = std.time.wall_ns() / 1_000_000_000
+        let token: str = own("{\"iss\":\"https://as.example.com\",\"aud\":\"https://api.example.com/mcp\",\"exp\":$now}")?
+        provide { Tokens.Jwt(own_trust()?) } {
+            std.sys.Clock.Test.advance(std.time.Duration { ns: 59_000_000_000 })
+            assert authorize(.Some("Bearer $token"), auth).is_ok()
+            std.sys.Clock.Test.advance(std.time.Duration { ns: 2_000_000_000 })
+            assert authorize(.Some("Bearer $token"), auth) is .Err(r) && r.status == 401
+        }
+    }
+}
+
 test "Tokens.Jwt checks bearer tokens for an authorized endpoint" {
     let auth: Auth = Auth { resource: "https://api.example.com/mcp", authorization_servers: ["https://as.example.com"], required_scopes: ["read"] }
     let good: str = own(r#"{"iss":"https://as.example.com","aud":"https://api.example.com/mcp","exp":4000000000,"sub":"u1","scope":"read"}"#)?

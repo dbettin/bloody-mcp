@@ -54,7 +54,7 @@ priv layer Weather: Handler {
     fn info() -> ServerInfo {
         ServerInfo { implementation: Implementation { name: "test", version: "1.0.0" }, capabilities: ServerCapabilities {}.with_tools() }
     }
-    fn list_tools(_cursor: Option<str>) -> ListToolsResult fails { jsonrpc.RpcError } {
+    fn list_tools(_cursor: Option<str>, mut _ctx: Context) -> ListToolsResult fails { jsonrpc.RpcError } {
         ListToolsResult { tools: [Tool.of<ForecastArgs>("forecast", "Gets the forecast").returning<Forecast>()] }
     }
     fn call_tool(params: CallToolParams, mut _ctx: Context) -> CallToolResult fails { jsonrpc.RpcError } {
@@ -129,5 +129,31 @@ test "bad arguments answer as a tool error naming the field" {
         assert !far.contains(r#""error""#)
         let blank: str = call(tools_call(r#"{"city":" "}"#))
         assert blank.contains(r#""text":"Invalid arguments for tool `forecast`: `city` is blank"}],"isError":true"#)
+    }
+}
+
+@derive(std.Json, Args, Copy)
+priv struct Limited {
+    @Args(minimum: 1, maximum: 5)
+    n: i64
+}
+
+@derive(std.Json, Args)
+priv struct Nested {
+    one: Option<Limited> = .None
+    many: Vec<Limited> = []
+    deep: Option<Vec<Limited>> = .None
+}
+
+test "bounds hold inside optional and listed structs" {
+    let item: str = r#"{"type":"object","properties":{"n":{"type":"integer","minimum":1,"maximum":5}},"required":["n"]}"#
+    assert Args.schema<Nested>().contains("\"many\":{\"type\":\"array\",\"items\":$item}")
+    for (json, problem) in [
+        (r#"{"one":{"n":5},"many":[{"n":1}]}"#, ""),
+        (r#"{"one":{"n":6}}"#, "`n` must be at most 5"),
+        (r#"{"many":[{"n":1},{"n":0}]}"#, "`n` must be at least 1"),
+        (r#"{"deep":[{"n":9}]}"#, "`n` must be at most 5"),
+    ] {
+        assert Args.check(std.json.decode<Nested>(json)?) == problem
     }
 }

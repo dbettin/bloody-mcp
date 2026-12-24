@@ -59,7 +59,7 @@ priv layer Conformance(key: mcp.StateKey, skills: mcp.ext.skills.Catalog): mcp.H
         }
     }
 
-    fn list_tools(_cursor: Option<str>) -> mcp.ListToolsResult fails { jsonrpc.RpcError } {
+    fn list_tools(_cursor: Option<str>, mut _ctx: mcp.Context) -> mcp.ListToolsResult fails { jsonrpc.RpcError } {
         let tools: Vec<mcp.Tool> = [
                 tool("test_simple_text", "Returns simple text content", NO_ARGS),
                 tool("greet", "Says hello", NAME_SCHEMA),
@@ -239,7 +239,7 @@ priv layer Conformance(key: mcp.StateKey, skills: mcp.ext.skills.Catalog): mcp.H
         }
     }
 
-    fn list_resources(_cursor: Option<str>) -> mcp.ListResourcesResult fails { jsonrpc.RpcError } {
+    fn list_resources(_cursor: Option<str>, mut _ctx: mcp.Context) -> mcp.ListResourcesResult fails { jsonrpc.RpcError } {
         let resources: Vec<mcp.Resource> = [
             mcp.Resource { uri: "test://static-text", name: "static-text", description: .Some("A static text resource"), mime_type: .Some("text/plain") },
             mcp.Resource { uri: "test://static-binary", name: "static-binary", description: .Some("A static binary resource"), mime_type: .Some("image/png") },
@@ -252,7 +252,7 @@ priv layer Conformance(key: mcp.StateKey, skills: mcp.ext.skills.Catalog): mcp.H
         }
     }
 
-    fn list_resource_templates(_cursor: Option<str>) -> mcp.ListResourceTemplatesResult fails { jsonrpc.RpcError } {
+    fn list_resource_templates(_cursor: Option<str>, mut _ctx: mcp.Context) -> mcp.ListResourceTemplatesResult fails { jsonrpc.RpcError } {
         mcp.ListResourceTemplatesResult {
             resource_templates: [mcp.ResourceTemplate { uri_template: "test://template/{id}/data", name: "template", description: .Some("Data for an ID"), mime_type: .Some("application/json") }],
             ttl_ms: TTL,
@@ -275,7 +275,7 @@ priv layer Conformance(key: mcp.StateKey, skills: mcp.ext.skills.Catalog): mcp.H
         mcp.ReadResourceResult { contents: [contents], ttl_ms: TTL }
     }
 
-    fn list_prompts(_cursor: Option<str>) -> mcp.ListPromptsResult fails { jsonrpc.RpcError } {
+    fn list_prompts(_cursor: Option<str>, mut _ctx: mcp.Context) -> mcp.ListPromptsResult fails { jsonrpc.RpcError } {
         mcp.ListPromptsResult {
             prompts: [
                 mcp.Prompt { name: "test_simple_prompt", description: .Some("A prompt without arguments") },
@@ -337,7 +337,7 @@ priv layer Conformance(key: mcp.StateKey, skills: mcp.ext.skills.Catalog): mcp.H
         skills.request(method, params)?
     }
 
-    fn complete(params: mcp.CompleteParams) -> mcp.CompleteResult fails { jsonrpc.RpcError } {
+    fn complete(params: mcp.CompleteParams, mut _ctx: mcp.Context) -> mcp.CompleteResult fails { jsonrpc.RpcError } {
         let options: Vec<str> = if params.argument.name == "arg1" { ["testValue1", "test"] } else { [] }
         let values: Vec<str> = []
         for o in options {

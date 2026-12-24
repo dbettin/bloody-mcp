@@ -101,15 +101,17 @@ Events let a client follow things that happen on the server's side, such as new 
 Describe each type as an `mcp.ext.events.EventType`, keep them in an `mcp.ext.events.Store`, and answer `events/*` from `extension_request`:
 
 ```rust
-fn info() -> mcp.ServerInfo needs { mcp.ext.events.Store } {
-    mcp.ServerInfo {
-        implementation: mcp.Implementation { name: "alerts", version: "1.0.0" },
-        capabilities: mcp.ServerCapabilities { extensions: "{\"${mcp.ext.events.EXTENSION}\":${mcp.ext.events.capability()}}" },
+priv layer Server: mcp.Handler needs { mcp.ext.events.Store, mcp.ext.events.Source, std.sys.Clock, std.sys.Random } {
+    fn info() -> mcp.ServerInfo {
+        mcp.ServerInfo {
+            implementation: mcp.Implementation { name: "alerts", version: "1.0.0" },
+            capabilities: mcp.ServerCapabilities { extensions: "{\"${mcp.ext.events.EXTENSION}\":${mcp.ext.events.capability()}}" },
+        }
     }
-}
 
-fn extension_request(method: str, params: str, mut ctx: mcp.Context) -> Option<str> fails { jsonrpc.RpcError } {
-    mcp.ext.events.request(method, params, mut ctx)?
+    fn extension_request(method: str, params: str, mut ctx: mcp.Context) -> Option<str> fails { jsonrpc.RpcError } {
+        mcp.ext.events.request(method, params, mut ctx)?
+    }
 }
 ```
 
@@ -134,7 +136,7 @@ provide { std.tasks.PoolTasks, mcp.ext.events.Store.Memory(mcp.ext.events.Option
 
 A webhook subscription belongs to the principal from the request's access token (or `default_principal`), and its ID is derived from the principal, callback URL, event name and arguments. Deliveries are signed as Standard Webhooks with the subscriber's `whsec_` secret and retried after the waits in `retry_delays_ms`. The callback must be `https` and resolve to a public address unless its origin is in `trusted_origins`. A new callback is verified first with a challenge it must echo.
 
-The worker sends up to 8 POSTs at once, one at a time per subscription, so a slow callback holds up only its own deliveries; once 256 are queued for a subscription, its events wait in the source until it catches up. Each principal holds at most `max_subscriptions_per_principal` (64) subscriptions across modes and has at most two callback verifications under way.
+The worker sends up to 8 POSTs at once, one at a time per subscription, and at most two per principal, so slow callbacks hold up only their owner; once 256 are queued for a subscription, its events wait in the source until it catches up. Each principal holds at most `max_subscriptions_per_principal` (64) subscriptions across modes and has at most two callback verifications under way.
 
 On the client, declare the extension in the capabilities and check `mcp.ext.events.offered` before sending anything. `Poller`, `Streamer` and `WebhookSubscription` keep the cursor between calls:
 
@@ -146,6 +148,7 @@ let p = mcp.ext.events.Poller { name: "alerts.raised" }
 loop {
     let step = p.poll(mut c)?
     for e in step.events { handle(e) }
+    if done() { break }
     std.time.sleep(std.time.millis(step.wait_ms.to_i64()))
 }
 ```
@@ -167,13 +170,13 @@ priv fn dashboard() -> mcp.ext.apps.View {
     }
 }
 
-fn list_tools(_cursor: Option<str>) -> mcp.ListToolsResult fails { jsonrpc.RpcError } {
+fn list_tools(_cursor: Option<str>, mut _ctx: mcp.Context) -> mcp.ListToolsResult fails { jsonrpc.RpcError } {
     let forecast = mcp.Tool.of<ForecastArgs>("forecast", "Gets the forecast for a city")
     let refresh = mcp.Tool.of<ForecastArgs>("refresh", "Reloads the dashboard's data")
     mcp.ListToolsResult { tools: [mcp.ext.apps.with_view(forecast, dashboard().uri), mcp.ext.apps.for_view_only(refresh, dashboard().uri)] }
 }
 
-fn list_resources(_cursor: Option<str>) -> mcp.ListResourcesResult fails { jsonrpc.RpcError } {
+fn list_resources(_cursor: Option<str>, mut _ctx: mcp.Context) -> mcp.ListResourcesResult fails { jsonrpc.RpcError } {
     mcp.ListResourcesResult { resources: [dashboard().resource()] }
 }
 

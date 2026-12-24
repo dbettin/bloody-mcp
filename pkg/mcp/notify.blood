@@ -17,7 +17,8 @@ pub linear struct Context {
     priv progress_token: str = ""
     /// The client's declared capabilities as JSON text.
     priv client_capabilities: str = "{}"
-    /// The least severe level the client asked to hear, if it asked.
+    /// The least severe level the client asked to hear, if it asked and the server declares
+    /// `logging`.
     priv log_level: Option<LogLevel> = .None
     priv sent: Vec<str> = []
     priv changed: Vec<Change> = []
@@ -155,8 +156,9 @@ priv fn release_stop(move o: Option<std.tasks.CancelSource>) {
 }
 
 /// Sends `message` now when there is an outbox, and keeps it for [[Context.notifications]]
-/// otherwise.
+/// otherwise. Nothing may follow a cancellation, so it drops the message then.
 priv fn Context.send(mut c: Context, message: str) {
+    if c.cancelled() { return }
     if c.outbox is .Some(o) {
         if o.send(message.clone()) is .Ok(_) { return }
     }
@@ -220,8 +222,8 @@ pub fn Context.missing_scopes(c: Context) -> Vec<str> {
 }
 
 /// Sends `notifications/message` with `data` when the client asked for logs at `level` or a
-/// less severe one. `data` is JSON text; anything else is sent as a JSON string. Logging is
-/// deprecated in 2026-07-28; prefer stderr.
+/// less severe one and the server's capabilities declare `logging`. `data` is JSON text; anything
+/// else is sent as a JSON string. Logging is deprecated in 2026-07-28; prefer stderr.
 pub fn Context.log(mut c: Context, level: LogLevel, logger: Option<str>, data: str) {
     let .Some(wanted) = c.log_level else { return }
     if level.rank() < wanted.rank() { return }
@@ -251,16 +253,19 @@ pub fn Context.state(c: Context) -> Option<str> {
 }
 
 /// Asks the client to fulfill `request` under `key` before retrying. The request goes out
-/// instead of whatever the handler returns. Returns `false`, asking nothing, when the client
-/// didn't declare the capability the request needs.
+/// instead of whatever the handler returns; asking again under the same key replaces it. Returns
+/// `false`, asking nothing, when the client didn't declare the capability the request needs, or
+/// the elicitation mode.
 pub fn Context.ask(mut c: Context, key: str, request: InputRequest) -> bool {
-    if !c.client_has(request.capability()) { return false }
+    if !client_can(c.client_capabilities, request) { return false }
+    c.asked.retain { a => a.0 != key }
     c.asked.push((key.clone(), request.clone()))
     true
 }
 
 /// Sends `state` back as `requestState` with the input requests, for the retry to echo. Sign it
-/// with a [[StateKey]] when it matters what it says.
+/// with a [[StateKey]] when it matters what it says. State alone also asks the client to retry,
+/// unless the tool answers with an error.
 pub fn Context.keep_state(mut c: Context, state: str) {
     c.state_out = .Some(state.clone())
 }
@@ -369,8 +374,7 @@ pub fn Context.declares_extension(c: Context, id: str) -> bool {
     }
 }
 
-/// Answers the request with `result`, a JSON object whose first member is `resultType`, instead
-/// of what the handler returns. For extensions whose results aren't core result types.
+/// Answers the request with `result`, a JSON object with its own `resultType`, instead of what the handler returns. For extensions whose results aren't core result types.
 pub fn Context.reply_with(mut c: Context, result: str) {
     c.reply = .Some(result.clone())
 }
@@ -414,6 +418,9 @@ priv fn LogLevel.rank(l: LogLevel) -> u8 {
     }
 }
 
+/// The most resource URIs one `subscriptions/listen` may name.
+pub const MAX_RESOURCE_SUBSCRIPTIONS: u64 = 256
+
 /// One open `subscriptions/listen` stream: the request that opened it, and the notifications
 /// the server agreed to send on it.
 @derive(Eq, Show)
@@ -429,6 +436,7 @@ pub struct Subscription {
 pub fn listen(payload: [u8]) -> Subscription needs { Handler } fails { jsonrpc.RpcError } {
     let .Some(head) = peek_request(payload) else { fail jsonrpc.RpcError.invalid_request_msg("not a JSON-RPC request") }
     let .Some(id) = head.id else { fail jsonrpc.RpcError.invalid_request_msg("subscriptions/listen must be a request") }
+    if id == jsonrpc.Id.Null { fail null_id() }
     if head.method != "subscriptions/listen" { fail jsonrpc.RpcError.method_not_found_name(head.method) }
     let params: str = try {
         std.text.from_utf8_slice(std.json.Cursor.new(payload).field("params")?.raw()?)?
@@ -438,6 +446,9 @@ pub fn listen(payload: [u8]) -> Subscription needs { Handler } fails { jsonrpc.R
     }
     check_version(head.method, params)?
     let asked: SubscriptionFilter = decode_params<ListenParams>(params)?.notifications
+    if asked.resource_subscriptions.len() > MAX_RESOURCE_SUBSCRIPTIONS {
+        fail jsonrpc.RpcError.invalid_params("Invalid params: more than $MAX_RESOURCE_SUBSCRIPTIONS resource subscriptions")
+    }
     let caps: ServerCapabilities = Handler.info().capabilities
     let tools: bool = caps.tools is .Some(t) && t.list_changed == .Some(true)
     let prompts: bool = caps.prompts is .Some(p) && p.list_changed == .Some(true)
@@ -467,6 +478,15 @@ pub fn Subscription.acknowledgement(s: Subscription) -> str {
     let filter: str = std.json.encode(s.filter)
     let meta: str = s.meta()
     notification_json("notifications/subscriptions/acknowledged", "{$meta,\"notifications\":$filter}")
+}
+
+/// The response to the `subscriptions/listen` request, which tells the client that the server
+/// ended the stream on purpose.
+pub fn Subscription.closing(s: Subscription) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    jsonrpc.encode_id_into(s.id, mut out)
+    let id: str = out.to_str() ?? "null"
+    "{\"jsonrpc\":\"2.0\",\"result\":{\"resultType\":\"complete\",${s.meta()}},\"id\":$id}"
 }
 
 /// The notification for `change` on this stream, or `.None` when the client didn't ask for it.

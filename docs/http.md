@@ -30,7 +30,7 @@ The function that calls `serve` lists `mcp.http.Hooks` in its `needs`; the progr
 | `address` | `127.0.0.1` | The IPv4 address to listen on. Use `0.0.0.0` for every interface. |
 | `path` | `/mcp` | The endpoint path. |
 | `allowed_hosts` | none | Host names allowed in the `Host` header besides loopback ones. Any other gets `403`. A server reached by name, such as `mcp.example.com`, lists it here. |
-| `allowed_origins` | none | Browser origins allowed besides loopback ones. Any other `Origin` gets `403`, which blocks DNS rebinding. |
+| `allowed_origins` | none | Browser origins allowed besides loopback ones. Any other `Origin` gets `403`, which blocks DNS rebinding. The endpoint sends no CORS headers, so a page on another origin needs a proxy that adds them. |
 | `auth` | none | Require bearer tokens (below). |
 | `workers` | 16 | Requests each server thread runs at once on worker tasks, up to `mcp.http.HTTP_WORKERS`. `0` runs handlers on the server thread (below). |
 
@@ -77,7 +77,7 @@ provide {
 
 The function needs `http.SseHub`; provide `http.SseHub.Memory(http.SseHubConfig {})` at the program root. List every public host name in `allowed_hosts`, or requests to it get `403`.
 
-To run handlers on workers instead, provide `mcp.http.Lane(options)` as the `http.WorkerLane` and fork `mcp.http.run_requests(options.workers)` in the same scope as the server.
+To run handlers on workers instead, provide `mcp.http.Lane(options)` as the `http.WorkerLane` and fork `mcp.http.run_requests(options)` in the same scope as the server. Call `mcp.http.stop_requests()` when the server returns, so the workers end. `Handler.watch` runs only if you also fork `mcp.watch_changes`.
 
 `mcp.http.answer` answers a single request body without a server, which is how the tests drive it.
 
@@ -86,7 +86,7 @@ To run handlers on workers instead, provide `mcp.http.Lane(options)` as the `htt
 Before a request reaches your handler, the endpoint refuses it when:
 
 - `Origin` names an origin that isn't allowed (`403`);
-- `MCP-Protocol-Version`, `Mcp-Method` or `Mcp-Name` is missing or disagrees with the body (`400`, `-32020`);
+- `MCP-Protocol-Version`, `Mcp-Method` or `Mcp-Name` is missing, sent twice or disagrees with the body (`400`, `-32020`);
 - an argument marked `x-mcp-header` in the tool's schema has a missing or different `Mcp-Param-*` header (`400`, `-32020`);
 - the body has no `_meta`, the wrong version or no client capabilities (`400`, `-32602` or `-32022`).
 
@@ -112,6 +112,8 @@ Header values must be printable ASCII; anything else arrives base64-encoded as `
 | A response from an authorization server | 1 MiB | authorization fails |
 | `mcp.MAX_ARGUMENTS`, arguments to `prompts/get` or `completion/complete` | 256 | `-32602` Invalid params |
 | `mcp.MAX_INPUT_ROUNDS`, `input_required` rounds per request | 10 | the client gives up |
+| Requests waiting for a worker, per server thread | 64 requests or 64 MiB | `503` with `Retry-After` |
+| `mcp.MAX_RESOURCE_SUBSCRIPTIONS`, resource URIs in one `subscriptions/listen` | 256 | `-32602` Invalid params |
 | `mcp.STATE_TTL_SECONDS`, how long sealed `requestState` stays valid | 600 | `-32602` Invalid params |
 
 ## Responses

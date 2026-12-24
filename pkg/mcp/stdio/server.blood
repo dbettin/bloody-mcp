@@ -45,6 +45,7 @@ pub fn serve() needs { mcp.Handler, std.sys.Stdio, std.tasks.Tasks } fails { std
             stop.cancel()
             watcher.join_ok()
             announcer.join_ok()
+            for line in Listening.close() { let _ = open.send(line.clone()) }
             open.release()
             writer.join_ok()
         }
@@ -77,6 +78,8 @@ priv shareable service Listening {
     fn add(sub: mcp.Subscription)
     fn cancel(payload: [u8])
     fn notifications(changes: Vec<mcp.Change>) -> Vec<str>
+    /// Ends every stream, returning the response each ends with.
+    fn close() -> Vec<str>
 }
 
 priv layer Listening.Memory: Listening {
@@ -101,6 +104,15 @@ priv layer Listening.Memory: Listening {
             lines
         }
     }
+
+    fn close() -> Vec<str> {
+        subs.with { all =>
+            let lines: Vec<str> = []
+            for sub in all { lines.push(sub.closing()) }
+            all.clear()
+            lines
+        }
+    }
 }
 
 /// Reads stdin until it closes, handing each line to a worker.
@@ -119,9 +131,9 @@ priv fn read_lines(jobs: std.sync.Channel<Job>, out: std.sync.Channel<str>, done
                 break
             },
         }
-        lines.push(chunk.view_of())
+        add_piece(mut lines, chunk.view_of())
         loop {
-            let next: Result<Option<Vec<u8>>, std.sys.IoError> = try lines.next()
+            let next: Result<Option<Vec<u8>>, std.sys.IoError> = try next_line(mut lines)
             match next {
                 .Ok(.Some(line)) => take_line(line, jobs, out, done, mut running),
                 .Ok(.None) => break,
@@ -133,7 +145,7 @@ priv fn read_lines(jobs: std.sync.Channel<Job>, out: std.sync.Channel<str>, done
         }
         if failed.is_some() { break }
         if n == 0 {
-            take_line(lines.rest(), jobs, out, done, mut running)
+            take_line(rest_of(mut lines), jobs, out, done, mut running)
             break
         }
     }
@@ -144,7 +156,7 @@ priv fn read_lines(jobs: std.sync.Channel<Job>, out: std.sync.Channel<str>, done
     if failed is .Some(e) { fail e }
 }
 
-/// Routes one stdio line (ignoring a blank one and a trailing `\r`): opens or cancels a mcp.listen
+/// Routes one stdio line (ignoring a blank one and a trailing `\r`): opens or cancels a listen
 /// stream, cancels a running request, or queues the message for a worker.
 priv fn take_line(line: [u8], jobs: std.sync.Channel<Job>, out: std.sync.Channel<str>, done: std.sync.Channel<jsonrpc.Id>, mut running: Vec<InFlight>) needs { mcp.Handler, Listening } {
     forget_finished(done, mut running)
@@ -248,7 +260,7 @@ priv fn work_lines(jobs: std.sync.Channel<Job>, out: std.sync.Channel<str>, done
     }
 }
 
-/// Sends the changes [[Handler.watch]] announces to the mcp.listen streams that asked for them.
+/// Sends the changes [[Handler.watch]] announces to the listen streams that asked for them.
 priv fn announce_changes(changes: std.sync.Channel<mcp.Change>, out: std.sync.Channel<str>) needs { Listening } {
     loop {
         let change: mcp.Change = try { changes.recv()? } catch { std.sync.ChannelClosed { .. } => return }

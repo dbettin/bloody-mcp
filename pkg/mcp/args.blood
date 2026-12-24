@@ -22,6 +22,26 @@ pub trait Args {
     fn check(x: Self) -> str
 }
 
+/// A list's schema is its items'; its check is that of the first item with a problem.
+impl<T: Args> Args for Vec<T> {
+    fn schema() -> str { "{\"type\":\"array\",\"items\":${Args.schema<T>()}}" }
+    fn check(x: Self) -> str {
+        for item in x {
+            let problem: str = Args.check(item)
+            if !problem.is_empty() { return problem }
+        }
+        ""
+    }
+}
+
+/// An optional value has the schema of the value, and nothing to check when it is absent.
+impl<T: Args> Args for Option<T> {
+    fn schema() -> str { Args.schema<T>() }
+    fn check(x: Self) -> str {
+        match x { .Some(v) => Args.check(v), .None => "" }
+    }
+}
+
 /// What `@mcp.Args(..)` may set on a field.
 ///
 /// - `description`: the property's `description`, in place of the field's doc comment.
@@ -69,15 +89,18 @@ pub fn CallToolParams.input<T: std.Json + Args>(p: CallToolParams) -> T fails { 
     let value: T = try {
         std.json.decode<T>(text)?
     } catch {
-        std.json.Bad { field, expected, found, .. } => {
-            let at: str = if field is .Some(f) { "`$f`" } else { "the arguments" }
-            if found is std.json.Token.Missing { fail invalid_arguments(p.name, "$at is missing") }
-            fail invalid_arguments(p.name, "$at must be ${kind_name(expected)}, not ${token_name(found)}")
-        },
+        std.json.Bad { field, expected, found, .. } => fail invalid_arguments(p.name, mismatch_text(field, expected, found, "the arguments")),
     }
     let problem: str = Args.check(value)
     if !problem.is_empty() { fail invalid_arguments(p.name, problem) }
     value
+}
+
+/// What a failed decode found wrong, naming the field or else `whole`.
+priv fn mismatch_text(field: Option<str>, expected: str, found: std.json.Token, whole: str) -> str {
+    let at: str = if field is .Some(f) { "`$f`" } else { whole.clone() }
+    if found is std.json.Token.Missing { return "$at is missing" }
+    "$at must be ${kind_name(expected)}, not ${token_name(found)}"
 }
 
 /// How a message names the JSON a Blood type decodes from.
@@ -85,8 +108,14 @@ priv fn kind_name(ty: str) -> str {
     match ty {
         "str" => "a string",
         "bool" => "a boolean",
-        "u8" | "u16" | "u32" | "u64" => "a non-negative integer",
-        "i8" | "i16" | "i32" | "i64" => "an integer",
+        "u8" => "an integer from 0 to 255",
+        "u16" => "an integer from 0 to 65535",
+        "u32" => "an integer from 0 to 4294967295",
+        "u64" => "a non-negative integer",
+        "i8" => "an integer from -128 to 127",
+        "i16" => "an integer from -32768 to 32767",
+        "i32" => "an integer from -2147483648 to 2147483647",
+        "i64" => "an integer",
         "f32" | "f64" => "a number",
         _ => "a valid ${ty}",
     }

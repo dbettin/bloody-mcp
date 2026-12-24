@@ -15,6 +15,9 @@ pub struct Client {
     priv url: str
     priv caller: mcp.Caller
     priv config: http.StreamConfig
+    /// How long to wait for a response's headers, and for each piece of a streamed response.
+    priv headers_ms: u64 = 120_000
+    priv idle_ms: u64 = 60_000
     /// The `x-mcp-header` arguments of each tool seen in `tools/list`.
     priv params: Vec<(str, Vec<ParamHeader>)> = []
     /// Headers sent on every request, such as `Authorization`.
@@ -34,10 +37,18 @@ pub fn Client.new(url: str, move info: mcp.Implementation) -> Client {
     }
 }
 
-/// A client for `url` with explicit stream settings, such as `allow_http` for a server on the
-/// local network.
-pub fn Client.with_config(url: str, move info: mcp.Implementation, config: http.StreamConfig) -> Client {
-    Client { url: url.clone(), caller: mcp.Caller.new(info), config }
+/// The client with explicit stream settings, such as `allow_http` for a server on the local
+/// network.
+pub fn Client.with_config(move c: Client, config: http.StreamConfig) -> Client {
+    Client { config, ..c }
+}
+
+/// The client, waiting at most `ms` milliseconds for a response to start and for each piece of
+/// one that streams, so progress restarts the wait; `0` waits forever. A request that times out
+/// fails and its connection closes, which cancels it. Without this the waits are 120 and 60
+/// seconds. [[Client.listen]] and [[Client.stream]] keep their own.
+pub fn Client.with_timeout(move c: Client, ms: u64) -> Client {
+    Client { headers_ms: ms, idle_ms: ms, ..c }
 }
 
 /// The client, declaring `capabilities` (a JSON object, such as `{"elicitation":{}}`) on every
@@ -97,6 +108,24 @@ pub fn Client.call_tool_with(
     on_notification: jsonrpc.Notification -> (),
 ) -> mcp.CallToolResult needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
     let params: str = std.json.encode(mcp.CallToolParams { name: name.clone(), arguments: arguments.clone() })
+    let first: Result<mcp.CallToolResult, jsonrpc.Error> = try {
+        .Ok(c.send<mcp.CallToolResult>("tools/call", params, true, c.param_values(name, arguments), on_notification)?)
+    } catch {
+        jsonrpc.Error { kind, code, message, data, at } => .Err(jsonrpc.Error { kind, code, message, data, at }),
+        _ => ?,
+    }
+    match first {
+        .Ok(r) => return r,
+        .Err(e) => if e.code != mcp.ERR_HEADER_MISMATCH { fail e },
+    }
+    // The server refused the call before running it: the client hasn't seen the tool's schema,
+    // or has an old one.
+    c.learn_tool(name)?
+    c.send<mcp.CallToolResult>("tools/call", params, true, c.param_values(name, arguments), on_notification)?
+}
+
+/// The `Mcp-Param-*` headers for a call of `name`, from the schema last seen for it.
+priv fn Client.param_values(c: Client, name: str, arguments: str) -> Vec<(str, str)> {
     let headers: Vec<(str, str)> = []
     for p in c.params {
         if p.0 != name { continue }
@@ -104,7 +133,17 @@ pub fn Client.call_tool_with(
             if param_value(arguments, h.path) is .Some(v) { headers.push((h.header.clone(), encode_header_value(v))) }
         }
     }
-    c.send<mcp.CallToolResult>("tools/call", params, true, headers, on_notification)?
+    headers
+}
+
+/// Reads the tool list up to `name`, for its current `x-mcp-header` arguments.
+priv fn Client.learn_tool(mut c: Client, name: str) needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
+    let cursor: Option<str> = .None
+    for _ in 0..MAX_TOOL_PAGES {
+        let page: mcp.ListToolsResult = c.list_tools(cursor)?
+        if page.next_cursor.is_none() || page.tools.any({ t => t.name == name }) { return }
+        cursor = page.next_cursor.clone()
+    }
 }
 
 /// `resources/list`: one page of resources, starting at `cursor`.
@@ -163,9 +202,11 @@ priv fn Client.send<R: std.Json>(
     let extra: Vec<(str, str)> = c.headers.clone()
     for h in headers { extra.push(h.clone()) }
     let tries: AuthTries = AuthTries {}
+    let resent: bool = false
+    let timeout: http.ClientTimeout = http.ClientTimeout { headers_ms: c.headers_ms, idle_ms: c.idle_ms, ..http.ClientTimeout.streaming() }
     for _ in 0..mcp.MAX_INPUT_ROUNDS {
         let out: mcp.Outgoing = c.caller.start(method, sent, progress)?
-        let s: http.HttpStream = http.HttpStream.open(post(c.url, out.message, http.ClientTimeout.streaming(), c.with_token(extra)?)?, c.config)?
+        let s: http.HttpStream = http.HttpStream.open(post(c.url, out.message, timeout, c.with_token(extra)?)?, c.config)?
         defer http.HttpStream.close(move s)
         if c.must_resend(s, method, mut tries)? { continue }
         let reader: Reader = Reader.new(s.header("Content-Type") ?? "")
@@ -178,7 +219,11 @@ priv fn Client.send<R: std.Json>(
                     .Result(r) => return r,
                     .Notification(n) => on_notification(n),
                     .InputRequired(i) => needed = .Some(i),
-                    .Resend => resend = true,
+                    .Resend(e) => {
+                        if resent { fail e }
+                        resent = true
+                        resend = true
+                    },
                     .Other => (),
                 }
             }
@@ -187,7 +232,11 @@ priv fn Client.send<R: std.Json>(
                 fail mcp.closed_before_answer(method)
             }
         }
-        if needed is .Some(i) { sent = c.caller.retry(sent, i)? }
+        if needed is .Some(i) {
+            sent = c.caller.retry(sent, i)?
+            // Answering can take the user minutes, long enough for the nonce to change again.
+            tries.nonced = false
+        }
     }
     fail protocol_error("the server kept asking for input on `$method`")
 }
@@ -221,7 +270,7 @@ pub fn Client.listen(
                     },
                     .Result(_) => return,
                     .InputRequired(_) => fail protocol_error("the server asked for input on `subscriptions/listen`"),
-                    .Resend => fail protocol_error("the server refused this client's protocol version on `subscriptions/listen`"),
+                    .Resend(e) => fail e,
                     .Other => (),
                 }
             }
@@ -303,7 +352,7 @@ priv fn Client.read_stream(
                     },
                     .Result(_) => return .Finished,
                     .InputRequired(_) => fail protocol_error("the server asked for input on `$method`"),
-                    .Resend => fail protocol_error("the server refused this client's protocol version on `$method`"),
+                    .Resend(e) => fail e,
                     .Other => (),
                 }
             }
@@ -418,7 +467,7 @@ priv fn post(url: str, message: str, timeout: http.ClientTimeout, extra: Vec<(st
         r = try {
             r.with_header(h.0, h.1)?
         } catch {
-            _ => fail jsonrpc.Error { kind: .InvalidRequest, message: "header `${h.0}` can't carry `${h.1}`" },
+            _ => fail jsonrpc.Error { kind: .InvalidRequest, message: "header `${h.0}` can't carry its value, which holds a line break or another character HTTP doesn't allow" },
         }
     }
     r

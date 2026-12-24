@@ -80,7 +80,9 @@ pub fn KeySet.len(s: KeySet) -> u64 { s.keys.len() }
 /// `trust.audience`.
 pub layer Tokens.Jwt(trust: Trust): Tokens needs { std.sys.Clock } {
     fn verify(token: str) -> mcp.AuthInfo fails { TokenError } {
-        verify_jwt(token, trust, std.time.wall_ns() / 1_000_000_000)?
+        let info: mcp.AuthInfo = verify_jwt(token, trust, std.time.wall_ns() / 1_000_000_000)?
+        // The endpoint compares `expires_at` with the clock too, so it carries the leeway.
+        mcp.AuthInfo { expires_at: if info.expires_at > std.i64.MAX - trust.leeway_s { std.i64.MAX } else { info.expires_at + trust.leeway_s }, ..info }
     }
 }
 

@@ -425,7 +425,7 @@ priv fn with(move r: http.ClientRequest, name: str, value: str) -> http.ClientRe
     try {
         r.with_header(name, value)?
     } catch {
-        _ => fail failed("header `$name` can't carry `$value`"),
+        _ => fail failed("header `$name` can't carry its value, which holds a line break or another character HTTP doesn't allow"),
     }
 }
 

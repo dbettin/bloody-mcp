@@ -2,6 +2,8 @@ namespace demo_server
 
 test "the demo's tools pass the audit" {
     provide { Demo, std.sys.Clock.Test, std.tasks.PoolTasks } {
-        assert mcp.http.audit_tools(mcp.Handler.list_tools(.None)?.tools).is_empty()
+        let ctx: mcp.Context = mcp.Context.new()
+        defer ctx.close()
+        assert mcp.http.audit_tools(mcp.Handler.list_tools(.None, mut ctx)?.tools).is_empty()
     }
 }

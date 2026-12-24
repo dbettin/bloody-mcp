@@ -64,7 +64,7 @@ priv layer Weather: mcp.Handler {
         }
     }
 
-    fn list_tools(_cursor: Option<str>) -> mcp.ListToolsResult fails { jsonrpc.RpcError } {
+    fn list_tools(_cursor: Option<str>, mut _ctx: mcp.Context) -> mcp.ListToolsResult fails { jsonrpc.RpcError } {
         mcp.ListToolsResult { tools: [mcp.Tool.of<ForecastArgs>("forecast", "Gets the forecast for a city")] }
     }
 

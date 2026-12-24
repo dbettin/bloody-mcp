@@ -17,11 +17,11 @@ priv fn read_in_pieces(stream: str, cuts: Vec<u64>) -> Vec<str> fails { std.sys.
     let ends: Vec<u64> = cuts.clone()
     ends.push(bytes.len())
     for to in ends {
-        lines.push(bytes[from..to])
+        add_piece(mut lines, bytes[from..to])
         from = to
-        while lines.next()? is .Some(line) { out.push(std.text.from_utf8(line) ?? "<not UTF-8>") }
+        while next_line(mut lines)? is .Some(line) { out.push(std.text.from_utf8(line) ?? "<not UTF-8>") }
     }
-    out.push("rest:${std.text.from_utf8(lines.rest()) ?? "<not UTF-8>"}")
+    out.push("rest:${std.text.from_utf8(rest_of(mut lines)) ?? "<not UTF-8>"}")
     out
 }
 

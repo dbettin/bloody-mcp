@@ -32,6 +32,16 @@ provide { mcp.ClientHandler.Refuse } {
 
 A JSON-RPC error from the server fails with `jsonrpc.Error`, whose `code` and `message` are the server's. `c.server_info()` returns the server's `Implementation` once it has answered.
 
+## Timeouts
+
+`with_timeout(ms)` sets how long either client waits for the server; `0` waits forever, and progress restarts the wait.
+
+```rust
+let c = mcp.http.Client.new(url, info).with_timeout(30_000)
+```
+
+`mcp.Client` waits 120 seconds for each message. When that runs out it sends `notifications/cancelled` and fails with a `TimedOut` I/O error, and you can keep using the client. `mcp.http.Client` waits 120 seconds for a response to start and 60 seconds between pieces of a streamed one, then closes the connection, which cancels the request.
+
 ## Over HTTP
 
 ```rust
@@ -41,12 +51,13 @@ provide { mcp.http.Plain, mcp.ClientHandler.Refuse } {
 }
 ```
 
-`mcp.http.Plain` provides plain-HTTP connections and DNS (`http.TlsNone` and `http.DnsLookup`). `Client.new` allows `http://` only for loopback hosts. For `https://`, add Blood's TLS package with `blood pkg add http.tls` and provide `http.tls.Live` and `http.DnsLookup` instead of `mcp.http.Plain`; `http.tls.Live` also needs `std.sys.TlsRoots`. `Client.with_config` allows plain HTTP on a private network.
+`mcp.http.Plain` provides plain-HTTP connections and DNS (`http.TlsNone` and `http.DnsLookup`). `Client.new` allows `http://` only for loopback hosts. For `https://`, add Blood's TLS package with `blood pkg add http.tls --caps Clock,Fs,Net,Process,Random,Scheduler` and provide `http.tls.Live` and `http.DnsLookup` instead of `mcp.http.Plain`; `http.tls.Live` also needs `std.sys.TlsRoots`. `with_config(http.StreamConfig { allow_http: true, allow_private_ips: true })` allows plain HTTP on a private network.
 
 The HTTP client also:
 
 - sends `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` on every request;
-- copies tool arguments marked with `x-mcp-header` into `Mcp-Param-*` headers, using the schemas from the last `list_tools`, and drops tools whose `x-mcp-header` annotations are invalid;
+- copies tool arguments marked with `x-mcp-header` into `Mcp-Param-*` headers, using the schemas from the last `list_tools`; when the server refuses them, it reads the tool list and tries once more;
+- drops tools whose `x-mcp-header` annotations are invalid;
 - sends a request again once when the server refuses the version but lists 2026-07-28.
 
 Send any other header, such as a token you already have, with `with_header`:

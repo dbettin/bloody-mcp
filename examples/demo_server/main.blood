@@ -54,7 +54,7 @@ priv layer Demo: mcp.Handler needs { std.sys.Clock, std.tasks.Tasks } {
         }
     }
 
-    fn list_tools(_cursor: Option<str>) -> mcp.ListToolsResult fails { jsonrpc.RpcError } {
+    fn list_tools(_cursor: Option<str>, mut _ctx: mcp.Context) -> mcp.ListToolsResult fails { jsonrpc.RpcError } {
         let result: mcp.ListToolsResult = mcp.ListToolsResult {
             tools: [
                 mcp.Tool.of<EchoArgs>("echo", "Echoes the text back"),
@@ -112,7 +112,7 @@ priv layer Demo: mcp.Handler needs { std.sys.Clock, std.tasks.Tasks } {
         }
     }
 
-    fn list_resources(_cursor: Option<str>) -> mcp.ListResourcesResult fails { jsonrpc.RpcError } {
+    fn list_resources(_cursor: Option<str>, mut _ctx: mcp.Context) -> mcp.ListResourcesResult fails { jsonrpc.RpcError } {
         mcp.ListResourcesResult {
             resources: [
                 mcp.Resource { uri: "demo://readme", name: "readme", mime_type: .Some("text/markdown") },
@@ -137,7 +137,7 @@ priv layer Demo: mcp.Handler needs { std.sys.Clock, std.tasks.Tasks } {
         while w.sleep(1000) { w.announce(.ResourceUpdated("demo://clock")) }
     }
 
-    fn list_prompts(_cursor: Option<str>) -> mcp.ListPromptsResult fails { jsonrpc.RpcError } {
+    fn list_prompts(_cursor: Option<str>, mut _ctx: mcp.Context) -> mcp.ListPromptsResult fails { jsonrpc.RpcError } {
         mcp.ListPromptsResult {
             prompts: [mcp.Prompt {
                 name: "review",

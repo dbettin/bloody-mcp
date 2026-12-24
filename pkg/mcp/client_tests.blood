@@ -14,7 +14,7 @@ impl Transport for Loopback {
         if !(handled is .Notification) { t.replies.push(out.to_str() ?? "") }
     }
 
-    fn receive(mut t: Loopback) -> Option<str> fails { std.sys.IoError } {
+    fn receive(mut t: Loopback, _timeout_ms: u64) -> Option<str> fails { std.sys.IoError } {
         (try t.replies.remove(0)).ok()
     }
 }
@@ -30,7 +30,7 @@ impl Transport for Script {
         t.sent.push(message.clone())
     }
 
-    fn receive(mut t: Script) -> Option<str> fails { std.sys.IoError } {
+    fn receive(mut t: Script, _timeout_ms: u64) -> Option<str> fails { std.sys.IoError } {
         (try t.replies.remove(0)).ok()
     }
 }
@@ -209,4 +209,64 @@ test "text_content joins the text blocks and skips the rest" {
     let r: CallToolResult = CallToolResult { content: [Content.Text { text: "" }, Content.Image { data: "AA==", mime_type: "image/png" }, Content.Text { text: "two" }] }
     assert r.text_content() == "\ntwo"
     assert CallToolResult {}.text_content() == ""
+}
+
+test "escaped keys in inputRequests come back as the same key" {
+    provide { TestAnswers } {
+        let c: Client<Script> = Client.new(Script {
+            sent: [],
+            replies: [
+                r#"{"jsonrpc":"2.0","id":1,"result":{"resultType":"input_required","inputRequests":{"caf\u00e9 \"1\"":{"method":"roots/list"}}}}"#,
+                r#"{"jsonrpc":"2.0","id":2,"result":{"content":[]}}"#,
+            ],
+        }, client_info())
+        let _ = c.call_tool("ask")?
+        assert c.into_transport().sent[1].contains(r#""inputResponses":{"café \"1\"":{"roots""#)
+    }
+}
+
+test "a server that keeps refusing the version is asked once more, then its error is reported" {
+    provide { ClientHandler.Refuse } {
+        let replies: Vec<str> = []
+        for i in 1..5 { replies.push("{\"jsonrpc\":\"2.0\",\"id\":$i,\"error\":{\"code\":-32022,\"message\":\"no\",\"data\":{\"supported\":[\"2026-07-28\"]}}}") }
+        let c: Client<Script> = Client.new(Script { sent: [], replies }, client_info())
+        let code: i32 = try { let _ = c.list_tools()?; 0 } catch { jsonrpc.Error { code, .. } => code, _ => ? }
+        assert code == -32022
+        assert c.into_transport().sent.len() == 2
+    }
+}
+
+test "an error without an id, or with a null one, reaches the caller" {
+    provide { ClientHandler.Refuse } {
+        for id in ["", ",\"id\":null"] {
+            let c: Client<Script> = Client.new(Script { sent: [], replies: ["{\"jsonrpc\":\"2.0\"$id,\"error\":{\"code\":-32700,\"message\":\"Parse error\"}}"] }, client_info())
+            let why: str = try { let _ = c.list_tools()?; "" } catch { jsonrpc.Error { message, .. } => message, _ => ? }
+            assert why == "Parse error"
+        }
+    }
+}
+
+/// A transport whose server never answers.
+priv struct Silent {
+    sent: Vec<str> = []
+    waited: Vec<u64> = []
+}
+
+impl Transport for Silent {
+    fn send(mut t: Silent, message: str) fails { std.sys.IoError } { t.sent.push(message.clone()) }
+    fn receive(mut t: Silent, timeout_ms: u64) -> Option<str> fails { std.sys.IoError } {
+        t.waited.push(timeout_ms)
+        fail std.sys.IoError { kind: .TimedOut, path: "" }
+    }
+}
+
+test "a request that times out is cancelled" {
+    provide { ClientHandler.Refuse } {
+        let c: Client<Silent> = Client.new(Silent {}, client_info()).with_timeout(50)
+        let timed_out: bool = try { let _ = c.list_tools()?; false } catch { std.sys.IoError { kind, .. } => kind is .TimedOut, _ => ? }
+        assert timed_out
+        let t: Silent = c.into_transport()
+        assert t.waited == [50]
+        assert t.sent[1] == r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1,"reason":"timed out"}}"#
+    }
 }

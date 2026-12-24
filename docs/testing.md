@@ -22,7 +22,9 @@ For HTTP, `mcp.http.answer(body, headers, options)` returns the status, content 
 ```rust
 test "our tools pass the audit" {
     provide { Notes } {
-        assert mcp.http.audit_tools(mcp.Handler.list_tools(.None)?.tools).is_empty()
+        let ctx: mcp.Context = mcp.Context.new()
+        defer ctx.close()
+        assert mcp.http.audit_tools(mcp.Handler.list_tools(.None, mut ctx)?.tools).is_empty()
     }
 }
 ```

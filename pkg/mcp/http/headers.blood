@@ -46,7 +46,7 @@ priv fn walk(c: std.json.Cursor, path: Vec<str>, reachable: bool, mut found: Vec
             let members: std.json.Cursor = c
             loop {
                 let .Some(f) = members.next_field()? else { break }
-                let key: str = std.text.from_utf8_lossy(f.key_raw)
+                let key: str = f.key_str()?
                 if key == "x-mcp-header" {
                     if !reachable || path.is_empty() { return .Err("x-mcp-header must sit on a property reached through `properties` alone") }
                     let name: str = f.value.as_str()?
@@ -61,7 +61,7 @@ priv fn walk(c: std.json.Cursor, path: Vec<str>, reachable: bool, mut found: Vec
                     loop {
                         let .Some(p) = props.next_field()? else { break }
                         let next: Vec<str> = path.clone()
-                        next.push(std.text.from_utf8_lossy(p.key_raw))
+                        next.push(p.key_str()?)
                         if walk(p.value, next, true, mut found)? is .Err(why) { return .Err(why) }
                     }
                 } else {

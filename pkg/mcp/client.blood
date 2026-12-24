@@ -11,8 +11,9 @@ namespace mcp
 pub trait Transport {
     /// Sends one message.
     fn send(mut t: Self, message: str) fails { std.sys.IoError };
-    /// The next message from the server, or `.None` once it has closed the channel.
-    fn receive(mut t: Self) -> Option<str> fails { std.sys.IoError };
+    /// The next message from the server, or `.None` once it has closed the channel. Fails
+    /// `TimedOut` when none arrives within `timeout_ms`; `0` waits forever.
+    fn receive(mut t: Self, timeout_ms: u64) -> Option<str> fails { std.sys.IoError };
 }
 
 /// The transport-free half of a client: it numbers requests, adds the 2026-07-28 `_meta`, and
@@ -57,9 +58,9 @@ pub enum Received<R> {
     Notification(jsonrpc.Notification)
     /// The server needs input before it can answer; retry with [[Caller.retry]].
     InputRequired(InputRequired)
-    /// The server refused the protocol version but lists this client's as supported; send
-    /// the request again.
-    Resend
+    /// The server refused the protocol version with this error but lists this client's as
+    /// supported; send the request again, once.
+    Resend(jsonrpc.Error)
     /// Anything else, such as a response to another request; skip it.
     Other
 }
@@ -77,6 +78,8 @@ pub fn Caller.start(mut c: Caller, method: str, params: str, progress: bool = fa
 /// Reads one message from the server against the request `out`. Fails with the server's error
 /// when the message is the error response to `out`.
 pub fn Caller.receive<R: std.Json>(mut c: Caller, out: Outgoing, message: str) -> Received<R> fails { jsonrpc.Error } {
+    // An error without an `id` isn't valid JSON-RPC, but it still says what went wrong.
+    if unaddressed_error(message) is .Some(e) { fail e }
     let msg: jsonrpc.Message = jsonrpc.parse_message(message)?
     let response: jsonrpc.Response = match move msg {
         jsonrpc.Message.Notification { notification } => return .Notification(notification),
@@ -85,8 +88,10 @@ pub fn Caller.receive<R: std.Json>(mut c: Caller, out: Outgoing, message: str) -
     }
     if response.id != jsonrpc.Id.int(out.id) { return .Other }
     if response.error() is .Some(e) {
-        if e.code == ERR_UNSUPPORTED_PROTOCOL_VERSION && supports_latest(e.data ?? "") { return .Resend }
-        fail jsonrpc.Error.from_rpc_error(e)
+        let resend: bool = e.code == ERR_UNSUPPORTED_PROTOCOL_VERSION && supports_latest(e.data ?? "")
+        let error: jsonrpc.Error = jsonrpc.Error.from_rpc_error(e)
+        if resend { return .Resend(error) }
+        fail error
     }
     let jsonrpc.Outcome.Result { raw } = response.outcome else { return .Other }
     let result: std.json.Cursor = std.json.Cursor.new(raw)
@@ -107,6 +112,19 @@ pub fn Caller.receive<R: std.Json>(mut c: Caller, out: Outgoing, message: str) -
     }
     if server.is_some() { c.server = server }
     .Result(response.decode_result<R>()?)
+}
+
+/// The error in `message` when its `id` is missing or null, as in the answer to a request whose
+/// ID the server couldn't read.
+priv fn unaddressed_error(message: str) -> Option<jsonrpc.Error> {
+    try {
+        let root: std.json.Cursor = std.json.Cursor.new(message)
+        if root.opt_field("id")?.is_some() { return .None }
+        let .Some(e) = root.opt_field("error")? else { return .None }
+        .Some(jsonrpc.Error { kind: .RemoteError, code: e.field("code")?.decode<i32>()?, message: e.field("message")?.as_str()? })
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
 }
 
 /// Whether the `data` of an unsupported-version error lists [[LATEST_PROTOCOL_VERSION]].
@@ -141,7 +159,7 @@ pub fn InputRequired.parse(raw: str) -> InputRequired fails { jsonrpc.Error } {
                 let .Some(f) = map.next_field()? else { break }
                 let method: str = f.value.field("method")?.as_str()?
                 let params: str = if f.value.opt_field("params")? is .Some(p) { std.text.from_utf8_lossy(p.raw()?) } else { "{}" }
-                requests.push((std.text.from_utf8_lossy(f.key_raw), InputRequest { method, params }))
+                requests.push((f.key_str()?, InputRequest { method, params }))
             }
         }
         InputRequired { requests, state: root.opt_str("requestState")? }
@@ -203,7 +221,7 @@ priv fn without_input(params: str) -> str {
         let c: std.json.Cursor = std.json.Cursor.new(params)
         loop {
             let .Some(f) = c.next_field()? else { break }
-            let key: str = std.text.from_utf8_lossy(f.key_raw)
+            let key: str = f.key_str()?
             if key == "inputResponses" || key == "requestState" { continue }
             if !first { out.push(",") }
             first = false
@@ -226,10 +244,14 @@ pub fn closed_before_answer(method: str) -> jsonrpc.Error {
     protocol_error("the server closed the connection before answering `$method`")
 }
 
+/// How long, in milliseconds, a [[Client]] waits for each message unless told otherwise.
+pub const DEFAULT_TIMEOUT_MS: u64 = 120_000
+
 /// An MCP client speaking over transport `T`.
 pub struct Client<T: Transport> {
     priv transport: T
     priv caller: Caller
+    priv timeout_ms: u64 = DEFAULT_TIMEOUT_MS
 }
 
 /// A client that identifies itself as `info` and speaks over `transport`.
@@ -239,8 +261,16 @@ pub fn Client.new<T: ?Discard + Transport>(move transport: T, move info: Impleme
 
 /// The client, declaring `capabilities` (a JSON object) on every request.
 pub fn Client.with_capabilities<T: ?Discard + Transport>(move c: Client<T>, capabilities: str) -> Client<T> {
-    let Client { transport, caller } = move c
-    Client<T> { transport, caller: caller.with_capabilities(capabilities) }
+    let Client { transport, caller, timeout_ms } = move c
+    Client<T> { transport, caller: caller.with_capabilities(capabilities), timeout_ms }
+}
+
+/// The client, waiting at most `ms` milliseconds for each message from the server; `0` waits
+/// forever. Progress restarts the wait. A request that times out is cancelled and fails with a
+/// `TimedOut` I/O error; the client can still send others.
+pub fn Client.with_timeout<T: ?Discard + Transport>(move c: Client<T>, ms: u64) -> Client<T> {
+    let Client { transport, caller, .. } = move c
+    Client<T> { transport, caller, timeout_ms: ms }
 }
 
 /// Gives back the transport, ending the client.
@@ -300,21 +330,40 @@ pub fn Client.get_prompt<T: ?Discard + Transport>(mut c: Client<T>, name: str, a
 /// its response and decodes the result as `R`. Notifications that arrive first are skipped.
 pub fn Client.request<T: ?Discard + Transport, R: std.Json>(mut c: Client<T>, method: str, params: str) -> R needs { ClientHandler } fails { jsonrpc.Error, std.sys.IoError } {
     let sent: str = params.clone()
+    let resent: bool = false
     for _ in 0..MAX_INPUT_ROUNDS {
         let out: Outgoing = c.caller.start(method, sent)?
         c.transport.send(out.message)?
         let needed: Option<InputRequired> = loop {
-            let .Some(line) = c.transport.receive()? else { fail closed_before_answer(method) }
+            let .Some(line) = c.receive_or_cancel<T>(out)? else { fail closed_before_answer(method) }
             match c.caller.receive<R>(out, line)? {
                 .Result(r) => return r,
                 .InputRequired(i) => break .Some(i),
-                .Resend => break .None,
+                .Resend(e) => {
+                    if resent { fail e }
+                    resent = true
+                    break .None
+                },
                 _ => (),
             }
         }
         if needed is .Some(i) { sent = c.caller.retry(sent, i)? }
     }
     fail protocol_error("the server kept asking for input on `$method`")
+}
+
+/// The next message, cancelling the request `out` when none arrives in time.
+priv fn Client.receive_or_cancel<T: ?Discard + Transport>(mut c: Client<T>, out: Outgoing) -> Option<str> fails { std.sys.IoError } {
+    let got: Result<Option<str>, std.sys.IoError> = try c.transport.receive(c.timeout_ms)
+    match got {
+        .Ok(line) => line,
+        .Err(e) => {
+            if e.kind is .TimedOut {
+                c.transport.send("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":${out.id},\"reason\":\"timed out\"}}")?
+            }
+            fail e
+        },
+    }
 }
 
 priv fn protocol_error(move message: str) -> jsonrpc.Error {

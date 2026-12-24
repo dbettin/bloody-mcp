@@ -194,7 +194,7 @@ priv fn prepare(body: [u8], incoming: Incoming, options: Options, mut ctx: mcp.C
             .Err(reply) => return .Some(Next.Answer(reply)),
         }
     }
-    if header_refusal(body, incoming.headers, incoming.repeated) is .Some(reply) { return .Some(Next.Answer(reply)) }
+    if header_refusal(body, incoming.headers, incoming.repeated, ctx.auth_info()) is .Some(reply) { return .Some(Next.Answer(reply)) }
     let .Some(h) = mcp.peek_request(body) else { return .None }
     let .Some(id) = h.id else { return .None }
     if h.method == "subscriptions/listen" {
@@ -226,11 +226,17 @@ priv fn sent_twice(names: Vec<str>, repeated: Vec<str>) -> Option<str> {
 /// Serves [[mcp.Handler]] over Streamable HTTP on loopback `port` until the process stops.
 /// For bearer-token authorization, use [[serve_authorized]].
 pub fn serve(port: u16, options: Options = Options {}) needs { mcp.Handler, Hooks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
-    provide { Tokens.None } { serve_authorized(port, options)? }
+    provide { Tokens.None } { serve_here(port, options)? }
 }
 
-/// Like [[serve]], checking bearer tokens with [[Tokens]] when `options.auth` is set.
+/// Like [[serve]], checking bearer tokens with [[Tokens]] as `options.auth` says. Fails `Invalid`
+/// when it is unset.
 pub fn serve_authorized(port: u16, options: Options) needs { mcp.Handler, Hooks, Tokens, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
+    if options.auth.is_none() { fail std.sys.io(.Invalid, "serve_authorized without Options.auth") }
+    serve_here(port, options)?
+}
+
+priv fn serve_here(port: u16, options: Options) needs { mcp.Handler, Hooks, Tokens, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
     let changes: std.sync.Channel<mcp.Change> = std.sync.Channel.unbounded()
     defer { changes.release() }
     let stop: std.tasks.CancelSource = std.tasks.CancelSource.new()
@@ -254,11 +260,17 @@ pub fn serve_authorized(port: u16, options: Options) needs { mcp.Handler, Hooks,
 /// Like [[serve]], on `threads` threads that each accept connections on `port`. The handler
 /// is called from all of them at once.
 pub fn serve_parallel(port: u16, threads: u64, options: Options = Options {}) needs { mcp.Handler, Hooks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError } {
-    provide { Tokens.None } { serve_parallel_authorized(port, threads, options)? }
+    provide { Tokens.None } { serve_threads(port, threads, options)? }
 }
 
-/// Like [[serve_parallel]], checking bearer tokens with [[Tokens]] when `options.auth` is set.
+/// Like [[serve_parallel]], checking bearer tokens with [[Tokens]] as `options.auth` says. Fails
+/// `Invalid` when it is unset.
 pub fn serve_parallel_authorized(port: u16, threads: u64, options: Options) needs { mcp.Handler, Hooks, Tokens, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError } {
+    if options.auth.is_none() { fail std.sys.io(.Invalid, "serve_parallel_authorized without Options.auth") }
+    serve_threads(port, threads, options)?
+}
+
+priv fn serve_threads(port: u16, threads: u64, options: Options) needs { mcp.Handler, Hooks, Tokens, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError } {
     let changes: std.sync.Channel<mcp.Change> = std.sync.Channel.unbounded()
     defer { changes.release() }
     let stop: std.tasks.CancelSource = std.tasks.CancelSource.new()
@@ -377,7 +389,7 @@ pub fn Reply.response(r: Reply) -> http.Response {
 /// progress, then the result.
 pub fn answer(body: [u8], headers: Headers, options: Options) -> Reply needs { mcp.Handler } {
     if forbidden(headers, options) { return Reply { status: 403 } }
-    if header_refusal(body, headers, []) is .Some(reply) { return reply }
+    if header_refusal(body, headers, [], .None) is .Some(reply) { return reply }
     let ctx: mcp.Context = mcp.Context.new()
     let reply: Reply = reply_of(run_request(body, mut ctx), headers)
     ctx.close()
@@ -402,13 +414,16 @@ priv fn forbidden(headers: Headers, options: Options) -> bool {
 
 /// The reply to a request whose mirrored headers don't match its body, are sent twice, or can't
 /// be checked because the handler's tool list fails.
-priv fn header_refusal(body: [u8], headers: Headers, repeated: Vec<str>) -> Option<Reply> needs { mcp.Handler } {
+priv fn header_refusal(body: [u8], headers: Headers, repeated: Vec<str>, auth: Option<mcp.AuthInfo>) -> Option<Reply> needs { mcp.Handler } {
     let .Some(head) = mcp.peek_request(body) else { return .None }
     let .Some(id) = head.id else { return .None }
     let message: Option<str> = sent_twice(["MCP-Protocol-Version", "Mcp-Method", "Mcp-Name"], repeated)
     if message.is_none() { message = header_mismatch(head, headers) }
     if message.is_none() && head.method == "tools/call" && head.name is .Some(tool) {
-        match declared_params(tool) {
+        let ctx: mcp.Context = mcp.Context.lookup(body, auth)
+        let found: Result<Vec<ParamHeader>, jsonrpc.RpcError> = declared_params(tool, mut ctx)
+        ctx.close()
+        match found {
             .Ok(declared) => message = params_mismatch(body, declared, headers, repeated),
             .Err(e) => return .Some(Reply { status: 500, ..error_reply(id, e) }),
         }
@@ -469,11 +484,11 @@ priv fn header_mismatch(head: mcp.RequestHead, headers: Headers) -> Option<str> 
 
 /// The `x-mcp-header` arguments of `tool`, from the handler's tool list, or why the list can't be
 /// read. Reads at most `MAX_TOOL_PAGES` pages, and stops early if a cursor repeats.
-priv fn declared_params(tool: str) -> Result<Vec<ParamHeader>, jsonrpc.RpcError> needs { mcp.Handler } {
+priv fn declared_params(tool: str, mut ctx: mcp.Context) -> Result<Vec<ParamHeader>, jsonrpc.RpcError> needs { mcp.Handler } {
     let cursor: Option<str> = .None
     let seen: Vec<str> = []
     for _ in 0..MAX_TOOL_PAGES {
-        let page: mcp.ListToolsResult = try { mcp.Handler.list_tools(cursor)? } catch { jsonrpc.RpcError { code, message, data } => return .Err(jsonrpc.RpcError { code, message, data }) }
+        let page: mcp.ListToolsResult = try { mcp.Handler.list_tools(cursor, mut ctx)? } catch { jsonrpc.RpcError { code, message, data } => return .Err(jsonrpc.RpcError { code, message, data }) }
         for t in page.tools {
             if t.name == tool { return .Ok(match param_headers(t.input_schema) { .Ok(ps) => ps, .Err(_) => [] }) }
         }

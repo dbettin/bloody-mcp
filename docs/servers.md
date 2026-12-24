@@ -1,6 +1,6 @@
 # Servers
 
-A server is a layer that implements the `mcp.Handler` service. Each method answers one MCP request. Methods you don't override list nothing or fail with Method not found, and a feature's methods are only reachable when `info()` lists it in `capabilities`.
+A server is a layer that implements the `mcp.Handler` service. Each method answers one MCP request. Lists you don't override are empty, calls and reads fail as unknown, and a feature's methods are only reachable when `info()` lists it in `capabilities`.
 
 ```rust
 priv layer Notes: mcp.Handler {
@@ -24,6 +24,8 @@ echo '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.model
 
 `io.modelcontextprotocol/clientInfo` is optional. A request that wants progress adds a `progressToken` to the same `_meta`.
 
+To tell clients when your lists or resources change, end the capabilities with `.with_change_notifications()`. Without it, listening clients aren't sent the changes below.
+
 ## Tools
 
 List tools in `list_tools` and run them in `call_tool`. Describe a tool's arguments with a struct that derives `mcp.Args`: `mcp.Tool.of<T>` takes the input schema from it, and `params.input<T>()` decodes and checks the arguments.
@@ -32,7 +34,7 @@ List tools in `list_tools` and run them in `call_tool`. Describe a tool's argume
 @derive(std.Json, mcp.Args)
 priv struct AddArgs { a: i64, b: i64 }
 
-fn list_tools(_cursor: Option<str>) -> mcp.ListToolsResult fails { jsonrpc.RpcError } {
+fn list_tools(_cursor: Option<str>, mut _ctx: mcp.Context) -> mcp.ListToolsResult fails { jsonrpc.RpcError } {
     mcp.ListToolsResult { tools: [mcp.Tool.of<AddArgs>("add", "Adds two integers")] }
 }
 
@@ -101,7 +103,7 @@ mcp.Tool.of<AddArgs>("add", "Adds two integers").returning<Sum>()
 ## Resources
 
 ```rust
-fn list_resources(_cursor: Option<str>) -> mcp.ListResourcesResult fails { jsonrpc.RpcError } {
+fn list_resources(_cursor: Option<str>, mut _ctx: mcp.Context) -> mcp.ListResourcesResult fails { jsonrpc.RpcError } {
     mcp.ListResourcesResult { resources: [mcp.Resource { uri: "notes://today", name: "today" }] }
 }
 
@@ -116,7 +118,7 @@ Templates go in `list_resource_templates` as `mcp.ResourceTemplate { uri_templat
 ## Prompts
 
 ```rust
-fn list_prompts(_cursor: Option<str>) -> mcp.ListPromptsResult fails { jsonrpc.RpcError } {
+fn list_prompts(_cursor: Option<str>, mut _ctx: mcp.Context) -> mcp.ListPromptsResult fails { jsonrpc.RpcError } {
     mcp.ListPromptsResult {
         prompts: [mcp.Prompt { name: "summarize", arguments: [mcp.PromptArgument { name: "topic", required: .Some(true) }] }],
     }
@@ -134,7 +136,7 @@ fn get_prompt(params: mcp.GetPromptParams, mut ctx: mcp.Context) -> mcp.GetPromp
 Set `capabilities.completions` to `"{}"` and override `complete` to suggest values for a prompt or resource-template argument.
 
 ```rust
-fn complete(params: mcp.CompleteParams) -> mcp.CompleteResult fails { jsonrpc.RpcError } {
+fn complete(params: mcp.CompleteParams, mut _ctx: mcp.Context) -> mcp.CompleteResult fails { jsonrpc.RpcError } {
     let values: Vec<str> = []
     for t in ["groceries", "work", "travel"] {
         if t.starts_with(params.argument.value) { values.push(t.clone()) }
@@ -145,14 +147,14 @@ fn complete(params: mcp.CompleteParams) -> mcp.CompleteResult fails { jsonrpc.Rp
 
 ## The request context
 
-`call_tool`, `read_resource` and `get_prompt` receive an `mcp.Context` for the request.
+Every method but `info` and `watch` receives an `mcp.Context` for the request. A list may depend on who asks, such as on the token's scopes, but not on earlier requests.
 
 | Method | What it does |
 |---|---|
 | `ctx.progress(done, total, message)` | Sends `notifications/progress` if the client asked for progress, right away. |
 | `ctx.cancelled()` | Whether the client cancelled the request. No result is sent for a cancelled request. |
-| `ctx.log(level, logger, data)` | Sends `notifications/message` if the client asked for logs at that level. Logging is deprecated in 2026-07-28. |
-| `ctx.tools_changed()`, `ctx.prompts_changed()`, `ctx.resources_changed()`, `ctx.resource_updated(uri)` | Notifies clients listening on `subscriptions/listen`. |
+| `ctx.log(level, logger, data)` | Sends `notifications/message` if the client asked for logs at that level and the server sets `capabilities.logging` to `"{}"`. Logging is deprecated in 2026-07-28. |
+| `ctx.tools_changed()`, `ctx.prompts_changed()`, `ctx.resources_changed()`, `ctx.resource_updated(uri)` | Notifies clients listening on `subscriptions/listen`, if the capabilities promise it (`with_change_notifications()`). |
 | `ctx.client_has(capability)`, `ctx.require(capability)` | Checks the client's declared capabilities; `require` fails with `-32021`. |
 | `ctx.auth_info()` | The verified bearer token, on an HTTP endpoint with authorization. |
 
@@ -172,7 +174,7 @@ Code that makes its own `mcp.Context`, such as a test calling `mcp.handle_with`,
 
 ## Changes outside a request
 
-Override `watch` to announce changes that don't come from a request, such as a file the server serves changing on disk. The server runs it alongside itself and waits for it when it stops, so return once `w.stopping()` is true. `w.sleep(ms)` waits and returns `false` when the server is stopping:
+Override `watch` to announce changes that don't come from a request, such as a file the server serves changing on disk. The layer declares `needs { std.tasks.Tasks }` for `w.sleep`. The server runs `watch` alongside itself and waits for it when it stops, so return once `w.stopping()` is true. `w.sleep(ms)` waits and returns `false` when the server is stopping:
 
 ```rust
 fn watch(w: mcp.Watch) {
@@ -201,9 +203,10 @@ In 2026-07-28 a server can't send requests to the client. Instead it returns an 
 },
 ```
 
-`ctx.ask` returns `false` without asking when the client didn't declare the capability the request needs. When the handler asked, its return value is replaced by the `input_required` result.
+`ctx.ask` returns `false` without asking when the client didn't declare the capability the request needs, or the elicitation mode. When the handler asked, its return value is replaced by the `input_required` result.
 
 - `mcp.InputRequest.elicit(message, schema)` asks the user (`elicitation`).
+- `mcp.InputRequest.elicit_url(message, url)` asks the user to open a page, for input the client shouldn't see (`elicitation.url`).
 - `mcp.InputRequest.sample(prompt, max_tokens)` asks the client's model (`sampling`).
 - `mcp.InputRequest.list_roots()` asks for the client's roots (`roots`).
 

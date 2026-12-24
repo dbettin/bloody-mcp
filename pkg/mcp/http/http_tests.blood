@@ -22,7 +22,7 @@ priv layer EndlessPages: mcp.Handler {
             capabilities: mcp.ServerCapabilities {}.with_tools(),
         }
     }
-    fn list_tools(_cursor: Option<str>) -> mcp.ListToolsResult fails { jsonrpc.RpcError } {
+    fn list_tools(_cursor: Option<str>, mut _ctx: mcp.Context) -> mcp.ListToolsResult fails { jsonrpc.RpcError } {
         mcp.ListToolsResult { tools: [], next_cursor: .Some("again") }
     }
     fn call_tool(_params: mcp.CallToolParams, mut _ctx: mcp.Context) -> mcp.CallToolResult fails { jsonrpc.RpcError } {
@@ -273,4 +273,33 @@ test "the HTTP audit adds x-mcp-header problems to the core ones" {
         "tool `bad name`: a name must be 1 to 128 of A-Z a-z 0-9 _ - .",
         "tool `bad name`: x-mcp-header `Score` is on a property of type `number`; only string, integer and boolean are allowed",
     ]
+}
+
+/// A tool whose `region` is mirrored into a header, from a tool list that can fail.
+priv layer Regional(broken: bool): mcp.Handler {
+    fn info() -> mcp.ServerInfo {
+        mcp.ServerInfo { implementation: mcp.Implementation { name: "regional", version: "1.0.0" }, capabilities: mcp.ServerCapabilities {}.with_tools() }
+    }
+    fn list_tools(_cursor: Option<str>, mut _ctx: mcp.Context) -> mcp.ListToolsResult fails { jsonrpc.RpcError } {
+        if broken { fail jsonrpc.RpcError.internal_error("no database") }
+        mcp.ListToolsResult { tools: [mcp.Tool.new("run", "", r#"{"type":"object","properties":{"r\u00e9gion":{"type":"string","x-mcp-header":"Region"}}}"#)] }
+    }
+    fn call_tool(_params: mcp.CallToolParams, mut _ctx: mcp.Context) -> mcp.CallToolResult fails { jsonrpc.RpcError } {
+        mcp.CallToolResult.text("ran")
+    }
+}
+
+test "Mcp-Param headers must match the arguments, and a failing tool list runs nothing" {
+    let body: str = "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"run\",\"arguments\":{\"région\":\"eu\"},$META}}"
+    let right: Headers = Headers { params: [("mcp-param-region", "eu")], ..call_headers("run") }
+    provide { Regional(false) } {
+        assert answer(body, right, Options {}).status == 200
+        assert answer(body, call_headers("run"), Options {}) == mismatch("Header mismatch: missing Mcp-Param-Region header")
+        assert answer(body, Headers { params: [("mcp-param-region", "us")], ..call_headers("run") }, Options {}).status == 400
+        assert header_refusal(body, right, ["mcp-param-region"], .None) is .Some(r) && r.status == 400
+    }
+    provide { Regional(true) } {
+        let r: Reply = answer(body, right, Options {})
+        assert r.status == 500 && r.body.contains("no database") && !r.body.contains("ran")
+    }
 }

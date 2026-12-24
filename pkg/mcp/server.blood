@@ -16,8 +16,10 @@ pub shareable service Handler {
     /// The server's identity, capabilities and instructions.
     fn info() -> ServerInfo
 
-    /// `tools/list`: the tools this server offers, from `cursor` on.
-    fn list_tools(_cursor: Option<str>) -> ListToolsResult fails { jsonrpc.RpcError } {
+    /// `tools/list`: the tools this server offers, from `cursor` on. The list may depend on who
+    /// asks, through `ctx`, but not on earlier requests. Over HTTP it is also called before a
+    /// `tools/call`, to check the call's `Mcp-Param-*` headers.
+    fn list_tools(_cursor: Option<str>, mut _ctx: Context) -> ListToolsResult fails { jsonrpc.RpcError } {
         ListToolsResult {}
     }
 
@@ -31,12 +33,12 @@ pub shareable service Handler {
     }
 
     /// `resources/list`: the resources this server offers, from `cursor` on.
-    fn list_resources(_cursor: Option<str>) -> ListResourcesResult fails { jsonrpc.RpcError } {
+    fn list_resources(_cursor: Option<str>, mut _ctx: Context) -> ListResourcesResult fails { jsonrpc.RpcError } {
         ListResourcesResult {}
     }
 
     /// `resources/templates/list`: the resource templates this server offers, from `cursor` on.
-    fn list_resource_templates(_cursor: Option<str>) -> ListResourceTemplatesResult fails { jsonrpc.RpcError } {
+    fn list_resource_templates(_cursor: Option<str>, mut _ctx: Context) -> ListResourceTemplatesResult fails { jsonrpc.RpcError } {
         ListResourceTemplatesResult {}
     }
 
@@ -46,7 +48,7 @@ pub shareable service Handler {
     }
 
     /// `prompts/list`: the prompts this server offers, from `cursor` on.
-    fn list_prompts(_cursor: Option<str>) -> ListPromptsResult fails { jsonrpc.RpcError } {
+    fn list_prompts(_cursor: Option<str>, mut _ctx: Context) -> ListPromptsResult fails { jsonrpc.RpcError } {
         ListPromptsResult {}
     }
 
@@ -57,7 +59,7 @@ pub shareable service Handler {
 
     /// `completion/complete`: suggestions for a prompt or resource-template argument. Reachable
     /// when `capabilities.completions` is set.
-    fn complete(_params: CompleteParams) -> CompleteResult fails { jsonrpc.RpcError } {
+    fn complete(_params: CompleteParams, mut _ctx: Context) -> CompleteResult fails { jsonrpc.RpcError } {
         CompleteResult {}
     }
 
@@ -187,6 +189,7 @@ pub fn handle_with(payload: [u8], mut out: std.bytes.Bytes, mut ctx: Context) ->
         jsonrpc.IncomingItem.Invalid { id, error } => reject(id, error, mut out),
         jsonrpc.IncomingItem.Request { request } => {
             let jsonrpc.Request { id, method, params } = move request
+            if id == jsonrpc.Id.Null { return reject(id, null_id(), mut out) }
             let params_text: str = params ?? "{}"
             ctx.start(params_text)
             let id_text: std.bytes.Bytes = std.bytes.Bytes.new()
@@ -212,6 +215,27 @@ pub fn handle_with(payload: [u8], mut out: std.bytes.Bytes, mut ctx: Context) ->
             }
         },
     }
+}
+
+priv fn null_id() -> jsonrpc.RpcError {
+    jsonrpc.RpcError.invalid_request_msg("the request id must not be null")
+}
+
+/// A context for looking something up on behalf of the request `payload`, such as the tool list
+/// a transport checks headers against: it has the request's capabilities and `auth`, and
+/// reports no progress or logs.
+pub fn Context.lookup(payload: [u8], auth: Option<AuthInfo>) -> Context {
+    let params: str = try {
+        std.text.from_utf8_lossy(std.json.Cursor.new(payload).field("params")?.raw()?)
+    } catch {
+        std.json.Bad { .. } => "{}",
+    }
+    let c: Context = Context.new()
+    c.start(params)
+    c.progress_token = ""
+    c.log_level = .None
+    c.auth = auth.clone()
+    c
 }
 
 /// Reads the progress token from the request `params`, dropping anything left from a previous
@@ -337,31 +361,51 @@ priv fn check_input_responses(params: str) fails { jsonrpc.RpcError } {
 priv fn answer(method: str, params: str, mut ctx: Context) -> str needs { Handler } fails { jsonrpc.RpcError } {
     let info: ServerInfo = Handler.info()
     let caps: ServerCapabilities = info.capabilities
+    if caps.logging.is_empty() { ctx.log_level = .None }
     let body: str = match method {
         "server/discover" => std.json.encode(DiscoverResult {
             supported_versions: [LATEST_PROTOCOL_VERSION],
             capabilities: caps.clone(),
             instructions: info.instructions.clone(),
         }),
-        "tools/list" => std.json.encode(Handler.list_tools(decode_params<ListParams>(params)?.cursor)?),
+        "tools/list" => std.json.encode(Handler.list_tools(decode_params<ListParams>(params)?.cursor, mut ctx)?),
         "tools/call" => std.json.encode(call_tool(decode_params<CallToolParams>(params)?, mut ctx)?),
-        "completion/complete" => std.json.encode(Handler.complete(decode_params<CompleteParams>(params)?)?),
-        "resources/list" => std.json.encode(Handler.list_resources(decode_params<ListParams>(params)?.cursor)?),
-        "resources/templates/list" => std.json.encode(Handler.list_resource_templates(decode_params<ListParams>(params)?.cursor)?),
+        "completion/complete" => std.json.encode(at_most_100(Handler.complete(decode_params<CompleteParams>(params)?, mut ctx)?)),
+        "resources/list" => std.json.encode(Handler.list_resources(decode_params<ListParams>(params)?.cursor, mut ctx)?),
+        "resources/templates/list" => std.json.encode(Handler.list_resource_templates(decode_params<ListParams>(params)?.cursor, mut ctx)?),
         "resources/read" => std.json.encode(Handler.read_resource(decode_params<ReadResourceParams>(params)?, mut ctx)?),
-        "prompts/list" => std.json.encode(Handler.list_prompts(decode_params<ListParams>(params)?.cursor)?),
+        "prompts/list" => std.json.encode(Handler.list_prompts(decode_params<ListParams>(params)?.cursor, mut ctx)?),
         "prompts/get" => std.json.encode(Handler.get_prompt(decode_params<GetPromptParams>(params)?, mut ctx)?),
-        _ => Handler.extension_request(method, params, mut ctx)? ?? fail jsonrpc.RpcError.method_not_found_name(method),
+        _ => {
+            let own: Option<str> = Handler.extension_request(method, params, mut ctx)?
+            if ctx.reply.is_none() && !ctx.needs_input() { ctx.reply = .Some(own ?? fail jsonrpc.RpcError.method_not_found_name(method)) }
+            ""
+        },
     }
     if ctx.needs_input() { return with_server_meta(ctx.input_required(), info.implementation) }
-    if ctx.reply is .Some(r) { return with_server_meta(r, info.implementation) }
+    if ctx.reply is .Some(r) { return merge_result(r, info.implementation) ?? fail jsonrpc.RpcError.internal_error("handler wrote invalid JSON") }
+    if body.starts_with("{\"_meta\":") { return merge_result(body, info.implementation) ?? fail jsonrpc.RpcError.internal_error("handler wrote invalid JSON") }
     with_result_fields(body, info.implementation)
+}
+
+/// The most completion values one result may carry.
+priv const MAX_COMPLETIONS: u64 = 100
+
+/// `r` cut to the number of values the schema allows, saying there are more.
+priv fn at_most_100(move r: CompleteResult) -> CompleteResult {
+    let n: u64 = r.completion.values.len()
+    if n <= MAX_COMPLETIONS { return r }
+    let values: Vec<str> = r.completion.values[0..MAX_COMPLETIONS].to_vec()
+    CompleteResult { completion: Completion { values, total: .Some(r.completion.total ?? n), has_more: .Some(true) }, ..r }
 }
 
 /// Calls the tool, answering [[invalid_arguments]] as a tool error.
 priv fn call_tool(params: CallToolParams, mut ctx: Context) -> CallToolResult needs { Handler } fails { jsonrpc.RpcError } {
     try {
-        Handler.call_tool(params, mut ctx)?
+        let r: CallToolResult = Handler.call_tool(params, mut ctx)?
+        // A tool that couldn't ask and failed answers with its error, not with a bare retry.
+        if r.is_error == .Some(true) && ctx.asked.is_empty() { ctx.state_out = .None }
+        r
     } catch {
         jsonrpc.RpcError { code, message, data } => {
             let e: jsonrpc.RpcError = jsonrpc.RpcError { code, message, data }
@@ -395,7 +439,7 @@ priv fn check_version(method: str, params: str) fails { jsonrpc.RpcError } {
     }
     let .Some(v) = version else { fail jsonrpc.RpcError.invalid_params("Invalid params: _meta has no $META_PROTOCOL_VERSION") }
     let has_caps: bool = try {
-        p.field("_meta")?.opt_field(META_CLIENT_CAPABILITIES)?.is_some()
+        p.field("_meta")?.opt_field(META_CLIENT_CAPABILITIES)? is .Some(c) && c.kind()? == std.json.Kind.Object
     } catch {
         std.json.Bad { .. } => false,
     }
@@ -419,7 +463,7 @@ priv fn decode_params<P: std.Json>(params: str) -> P fails { jsonrpc.RpcError } 
     try {
         std.json.decode<P>(params)?
     } catch {
-        std.json.Bad { .. } => fail jsonrpc.RpcError.invalid_params("invalid params"),
+        std.json.Bad { field, expected, found, .. } => fail jsonrpc.RpcError.invalid_params("Invalid params: ${mismatch_text(field, expected, found, "the params")}"),
     }
 }
 
@@ -432,6 +476,39 @@ priv fn with_server_meta(body: str, server: Implementation) -> str {
     out.push("}")
     out.push(body[split..])
     out
+}
+
+/// `body`, a result a handler wrote or one that starts with its own `_meta`, with `resultType`
+/// (`"complete"` unless it has one) and `_meta` first, naming `server` next to its own `_meta`
+/// members. `.None` when `body` isn't a JSON object.
+priv fn merge_result(body: str, server: Implementation) -> Option<str> {
+    try {
+        let kind: str = "\"complete\""
+        let meta: str = ""
+        let rest: str = ""
+        let c: std.json.Cursor = std.json.Cursor.new(body)
+        if c.kind()? != std.json.Kind.Object { return .None }
+        loop {
+            let .Some(f) = c.next_field()? else { break }
+            let key: str = f.key_str()?
+            let value: str = std.text.from_utf8_lossy(f.value.raw()?)
+            if key == "resultType" {
+                kind = value
+            } else if key == "_meta" && f.value.kind()? == std.json.Kind.Object {
+                let m: std.json.Cursor = f.value
+                loop {
+                    let .Some(own) = m.next_field()? else { break }
+                    let name: str = own.key_str()?
+                    if name != META_SERVER_INFO { meta.push(",${std.json.encode(name)}:${std.text.from_utf8_lossy(own.value.raw()?)}") }
+                }
+            } else {
+                rest.push(",${std.json.encode(key)}:$value")
+            }
+        }
+        .Some("{\"resultType\":$kind,\"_meta\":{\"$META_SERVER_INFO\":${std.json.encode(server)}$meta}$rest}")
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
 }
 
 /// `body`, a JSON object, with `"resultType":"complete"` and `_meta` naming `server` added in

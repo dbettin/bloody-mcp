@@ -16,6 +16,12 @@ pub fn InputRequest.elicit(message: str, requested_schema: str) -> InputRequest 
     InputRequest { method: "elicitation/create", params: "{\"message\":$text,\"requestedSchema\":$requested_schema}" }
 }
 
+/// Asks the user to open `url`, for something the client shouldn't see, such as a payment or a
+/// password. The client must declare `elicitation.url`.
+pub fn InputRequest.elicit_url(message: str, url: str) -> InputRequest {
+    InputRequest { method: "elicitation/create", params: "{\"mode\":\"url\",\"message\":${std.json.encode(message)},\"url\":${std.json.encode(url)}}" }
+}
+
 /// Asks the client's model to answer `prompt` in at most `max_tokens` tokens.
 pub fn InputRequest.sample(prompt: str, max_tokens: u64) -> InputRequest {
     let text: str = std.json.encode(prompt)
@@ -33,6 +39,19 @@ pub fn InputRequest.capability(r: InputRequest) -> str {
         "elicitation/create" => "elicitation",
         "sampling/createMessage" => "sampling",
         _ => "roots",
+    }
+}
+
+/// Whether a client that declared `capabilities` (a JSON object) can fulfill `r`. An
+/// `elicitation` capability that names no mode means forms only.
+priv fn client_can(capabilities: str, r: InputRequest) -> bool {
+    try {
+        let .Some(declared) = std.json.Cursor.new(capabilities).opt_field(r.capability())? else { return false }
+        if r.method != "elicitation/create" { return true }
+        if std.json.Cursor.new(r.params).str_or("mode", "form")? == "url" { return declared.opt_field("url")?.is_some() }
+        declared.opt_field("form")?.is_some() || declared.opt_field("url")?.is_none()
+    } catch {
+        std.json.Bad { .. } => false,
     }
 }
 

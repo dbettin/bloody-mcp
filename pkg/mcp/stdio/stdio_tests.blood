@@ -120,5 +120,6 @@ test "serve sends changes announced outside a request to listen streams" {
         let text: str = std.sys.Stdio.Capture.stdout_text()?
         assert text.contains("notifications/tools/list_changed")
         assert text.contains(r#""text":"slow""#)
+        assert text.ends_with(r#"{"jsonrpc":"2.0","result":{"resultType":"complete","_meta":{"io.modelcontextprotocol/subscriptionId":"l"}},"id":"l"}"#.concat("\n"))
     }
 }

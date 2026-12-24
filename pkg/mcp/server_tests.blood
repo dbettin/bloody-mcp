@@ -15,7 +15,7 @@ priv layer TestServer: Handler {
             instructions: .Some("Adds numbers."),
         }
     }
-    fn list_tools(_cursor: Option<str>) -> ListToolsResult fails { jsonrpc.RpcError } {
+    fn list_tools(_cursor: Option<str>, mut _ctx: Context) -> ListToolsResult fails { jsonrpc.RpcError } {
         ListToolsResult { tools: [Tool.new("add", "Adds two integers", r#"{"type":"object","properties":{"a":{"type":"integer"},"b":{"type":"integer"}},"required":["a","b"]}"#)] }
     }
     fn call_tool(params: CallToolParams, mut _ctx: Context) -> CallToolResult fails { jsonrpc.RpcError } {
@@ -293,3 +293,183 @@ priv fn rejects(k: StateKey, state: str, binding: str) -> bool needs { std.sys.C
     (try k.open(state, binding)).is_err()
 }
 
+
+/// A server for the paths the others don't reach: input, logs, completions, an extension.
+priv layer Asking: Handler {
+    fn info() -> ServerInfo {
+        ServerInfo {
+            implementation: Implementation { name: "test", version: "1.0.0" },
+            capabilities: ServerCapabilities { completions: "{}", logging: "{}", extensions: r#"{"x/y":{}}"# }.with_tools().with_prompts().with_resources(),
+        }
+    }
+    fn list_prompts(cursor: Option<str>, mut ctx: Context) -> ListPromptsResult fails { jsonrpc.RpcError } {
+        let who: str = if ctx.auth_info() is .Some(a) { a.subject } else { "nobody" }
+        ListPromptsResult { prompts: [Prompt { name: "$who:${cursor ?? "first"}" }] }
+    }
+    fn list_resource_templates(_cursor: Option<str>, mut _ctx: Context) -> ListResourceTemplatesResult fails { jsonrpc.RpcError } {
+        ListResourceTemplatesResult { resource_templates: [ResourceTemplate { uri_template: "memo://{id}", name: "memo", icons: [Icon { src: "https://x.example/i.png", sizes: ["48x48"] }] }] }
+    }
+    fn complete(_params: CompleteParams, mut _ctx: Context) -> CompleteResult fails { jsonrpc.RpcError } {
+        let values: Vec<str> = []
+        for i in 0..150 { values.push("v$i") }
+        CompleteResult { completion: Completion { values } }
+    }
+    fn call_tool(params: CallToolParams, mut ctx: Context) -> CallToolResult fails { jsonrpc.RpcError } {
+        match params.name {
+            "form" => CallToolResult.text("${ctx.ask("q", InputRequest.elicit("First?", "{}"))} ${ctx.ask("q", InputRequest.elicit("Second?", "{}"))}"),
+            "url" => CallToolResult.text("${ctx.ask("u", InputRequest.elicit_url("Pay", "https://pay.example/\"1\""))}"),
+            "state" => {
+                ctx.keep_state("s")
+                if ctx.ask("r", InputRequest.list_roots()) { CallToolResult {} } else { CallToolResult.error("needs roots") }
+            },
+            "log" => {
+                ctx.log(.Info, .None, "\"low\"")
+                ctx.log(.Error, .Some("db"), "not json")
+                CallToolResult { meta: r#"{"trace":"t1"}"#, ..CallToolResult.text("logged") }
+            },
+            _ => {
+                ctx.require("sampling")?
+                CallToolResult.text(ctx.input("q") ?? "none")
+            },
+        }
+    }
+    fn extension_request(method: str, _params: str, mut _ctx: Context) -> Option<str> fails { jsonrpc.RpcError } {
+        match method {
+            "x/empty" => .Some(""),
+            "x/blank" => .Some("{ }"),
+            "x/own" => .Some(r#"{"a":1,"_meta":{"k":2},"resultType":"task"}"#),
+            _ => .None,
+        }
+    }
+}
+
+/// A `tools/call` of `tool` from a client that declares `capabilities`, with more `_meta` and
+/// params members.
+priv fn call_as(tool: str, capabilities: str, meta: str = "", params: str = "") -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$tool\"$params,\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":$capabilities$meta}}}"
+}
+
+test "a server asks only in elicitation modes the client declared" {
+    provide { Asking } {
+        for (caps, form, url) in [("{}", false, false), (r#"{"elicitation":{}}"#, true, false), (r#"{"elicitation":{"form":{}}}"#, true, false), (r#"{"elicitation":{"url":{}}}"#, false, true), (r#"{"elicitation":{"form":{},"url":{}}}"#, true, true)] {
+            assert reply(call_as("form", caps)).contains("input_required") == form
+            assert reply(call_as("url", caps)).contains("input_required") == url
+        }
+        assert reply(call_as("url", r#"{"elicitation":{"url":{}}}"#)).contains(r#""params":{"mode":"url","message":"Pay","url":"https://pay.example/\"1\""}"#)
+    }
+}
+
+test "asking twice under one key keeps the last request" {
+    provide { Asking } {
+        let got: str = reply(call_as("form", r#"{"elicitation":{}}"#))
+        assert got.contains("Second?") && !got.contains("First?")
+    }
+}
+
+test "a tool that couldn't ask answers with its error, not a bare requestState" {
+    provide { Asking } {
+        assert reply(call_as("state", "{}")).contains(r#""text":"needs roots"}],"isError":true"#)
+        let asked: str = reply(call_as("state", r#"{"roots":{}}"#))
+        assert asked.contains(r#""inputRequests":{"r":{"method":"roots/list","params":{}}},"requestState":"s""#)
+    }
+}
+
+test "a retry carries its answers, and malformed ones are refused" {
+    provide { Asking } {
+        assert reply(call_as("other", r#"{"sampling":{}}"#, "", r#","inputResponses":{"q":{"x":1}}"#)).contains(r#""text":"{\"x\":1}""#)
+        assert reply(call_as("other", r#"{"sampling":{}}"#, "", r#","inputResponses":{"q":1}"#)).contains("-32602")
+        assert reply(call_as("other", "{}")).contains(r#""code":-32021,"message":"Missing required client capability: sampling""#)
+    }
+}
+
+test "logs go out at the asked level, and only from a server that declares logging" {
+    let request: str = call_as("log", "{}", r#","io.modelcontextprotocol/logLevel":"warning""#)
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let ctx: Context = Context.new()
+    provide { Asking } { let _ = handle_with(request, mut out, mut ctx) }
+    assert ctx.notifications() == [r#"{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"error","logger":"db","data":"not json"}}"#]
+    assert (out.to_str() ?? "").contains(r#""_meta":{"io.modelcontextprotocol/serverInfo":{"name":"test","version":"1.0.0"},"trace":"t1"}"#)
+    out.clear()
+    provide { Quiet } { let _ = handle_with(request, mut out, mut ctx) }
+    assert ctx.notifications().is_empty()
+    ctx.close()
+}
+
+/// Logs without declaring `logging`.
+priv layer Quiet: Handler {
+    fn info() -> ServerInfo {
+        ServerInfo { implementation: Implementation { name: "quiet", version: "1.0.0" }, capabilities: ServerCapabilities {}.with_tools() }
+    }
+    fn call_tool(_params: CallToolParams, mut ctx: Context) -> CallToolResult fails { jsonrpc.RpcError } {
+        ctx.log(.Error, .None, "1")
+        CallToolResult {}
+    }
+}
+
+test "an extension's result keeps its own resultType and _meta" {
+    provide { Asking } {
+        let server: str = r#""io.modelcontextprotocol/serverInfo":{"name":"test","version":"1.0.0"}"#
+        assert reply(req("1", "x/blank", "")) == "{\"jsonrpc\":\"2.0\",\"result\":{\"resultType\":\"complete\",\"_meta\":{$server}},\"id\":1}"
+        assert reply(req("1", "x/own", "")) == "{\"jsonrpc\":\"2.0\",\"result\":{\"resultType\":\"task\",\"_meta\":{$server,\"k\":2},\"a\":1},\"id\":1}"
+        assert reply(req("1", "x/empty", "")).contains(r#""code":-32603,"message":"handler wrote invalid JSON""#)
+        assert reply(req("1", "x/none", "")).contains("-32601")
+    }
+}
+
+test "completions stop at 100 values and say there are more" {
+    provide { Asking } {
+        let got: str = reply(req("1", "completion/complete", r#""ref":{"type":"ref/prompt","name":"p"},"argument":{"name":"a","value":""}"#))
+        assert got.contains(r#""v99"],"total":150,"hasMore":true"#) && !got.contains("v100")
+    }
+}
+
+test "lists see the request's token and cursor" {
+    provide { Asking } {
+        let out: std.bytes.Bytes = std.bytes.Bytes.new()
+        let ctx: Context = Context.new().with_auth(AuthInfo { token: "t", subject: "ada", expires_at: 0 })
+        let _ = handle_with(req("1", "prompts/list", r#""cursor":"p2""#), mut out, mut ctx)
+        ctx.close()
+        assert out.to_str()?.contains(r#""prompts":[{"name":"ada:p2"}]"#)
+        assert reply(req("1", "resources/templates/list", "")).contains(r#""icons":[{"src":"https://x.example/i.png","sizes":["48x48"]}]"#)
+        assert reply(req("1", "prompts/list", r#""cursor":5"#)).contains(r#""message":"Invalid params: `cursor` must be "#)
+    }
+}
+
+test "a null id and client capabilities that aren't an object are refused" {
+    provide { TestServer } {
+        let out: std.bytes.Bytes = std.bytes.Bytes.new()
+        assert handle(req("null", "tools/list", ""), mut out) == Handled.Rejected(-32600)
+        assert reply(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":5}}}"#).contains("-32602")
+    }
+}
+
+test "listen refuses more than MAX_RESOURCE_SUBSCRIPTIONS resources" {
+    provide { Streaming } {
+        for (n, fits) in [(MAX_RESOURCE_SUBSCRIPTIONS, true), (MAX_RESOURCE_SUBSCRIPTIONS + 1, false)] {
+            let uris: Vec<str> = []
+            for i in 0..n { uris.push("\"memo://$i\"") }
+            let opened: Result<Subscription, jsonrpc.RpcError> = try listen(req("1", "subscriptions/listen", "\"notifications\":{\"resourceSubscriptions\":[${std.text.join(uris, ",")}]}"))
+            assert opened.is_ok() == fits
+        }
+    }
+}
+
+test "with_change_notifications covers the declared features only" {
+    let c: ServerCapabilities = ServerCapabilities {}.with_tools().with_resources().with_change_notifications()
+    assert std.json.encode(c) == r#"{"tools":{"listChanged":true},"resources":{"subscribe":true,"listChanged":true}}"#
+}
+
+test "a cancelled request reports nothing more" {
+    let request: str = r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"t","_meta":{"progressToken":"p9","io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
+    for (cancel, expected) in [(false, 2u64), (true, 0u64)] {
+        let sent: std.sync.Channel<str> = std.sync.Channel.unbounded()
+        let stop: std.tasks.CancelSource = std.tasks.CancelSource.new()
+        if cancel { stop.cancel() }
+        let ctx: Context = Context.new().live(sent.sink(), move stop)
+        let out: std.bytes.Bytes = std.bytes.Bytes.new()
+        provide { Streaming } { let _ = handle_with(request, mut out, mut ctx) }
+        assert sent.len() + ctx.notifications().len() == expected
+        ctx.close()
+        sent.release()
+    }
+}
