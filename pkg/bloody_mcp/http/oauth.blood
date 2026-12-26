@@ -234,14 +234,7 @@ pub fn OAuth.authorize(
     } catch {
         jsonrpc.RpcError { message, .. } => fail failed(message),
     }
-    let answer: Vec<(str, str)> = query_pairs(back)?
-    if lookup(answer, "error") is .Some(e) { fail failed("the authorization server refused: $e") }
-    if lookup(answer, "state") != .Some(state) { fail failed("the authorization response's state doesn't match the request") }
-    match lookup(answer, "iss") {
-        .Some(iss) => if iss != as_doc.issuer { fail failed("the authorization response came from issuer `$iss`, not `${as_doc.issuer}`") },
-        .None => if as_doc.authorization_response_iss_parameter_supported { fail failed("the authorization response has no `iss`") },
-    }
-    let .Some(code) = lookup(answer, "code") else { fail failed("the authorization response has no code") }
+    let code: str = code_from(back, state, as_doc)?
 
     let fields: str = ""
     form_field(mut fields, "grant_type", "authorization_code")
@@ -253,6 +246,19 @@ pub fn OAuth.authorize(
         .Ok(t) => o.keep(t, scope),
         .Err(why) => fail failed(why),
     }
+}
+
+/// The code in `back`, the URL the user returned to. Nothing in it is trusted, not even an
+/// error message, until its `state` and `iss` show that it answers this request.
+priv fn code_from(back: str, state: str, doc: ServerDoc) -> str fails { jsonrpc.Error } {
+    let answer: Vec<(str, str)> = query_pairs(back)?
+    if lookup(answer, "state") != .Some(state.clone()) { fail failed("the authorization response's state doesn't match the request") }
+    match lookup(answer, "iss") {
+        .Some(iss) => if iss != doc.issuer { fail failed("the authorization response came from another issuer than `${doc.issuer}`") },
+        .None => if doc.authorization_response_iss_parameter_supported { fail failed("the authorization response has no `iss`") },
+    }
+    if lookup(answer, "error") is .Some(e) { fail failed("the authorization server refused: $e") }
+    lookup(answer, "code") ?? fail failed("the authorization response has no code")
 }
 
 priv fn OAuth.keep(mut o: OAuth, t: TokenReply, scope: str) {

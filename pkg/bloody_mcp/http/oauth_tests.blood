@@ -193,3 +193,20 @@ test "secrets stay out of shown values and error messages" {
     let cut: str = excerpt(long)
     assert cut.len() < 300 && cut.ends_with("...")
 }
+
+priv fn sign_in_answer(query: str, doc: ServerDoc) -> str {
+    try { code_from("http://localhost:3000/callback?$query", "s1", doc)? } catch { jsonrpc.Error { message, .. } => message }
+}
+
+test "a sign-in answer is checked before anything in it is shown" {
+    let doc: ServerDoc = as_doc()
+    let strict: ServerDoc = ServerDoc { authorization_response_iss_parameter_supported: true, ..as_doc() }
+    assert sign_in_answer("code=c1&state=s1", doc) == "c1"
+    assert sign_in_answer("code=c1&state=s1&iss=https%3A%2F%2Fauth.example.com", strict) == "c1"
+    assert sign_in_answer("error=access_denied&state=s1", doc) == "authorization failed: the authorization server refused: access_denied"
+    for forged in ["error=call+555-0100", "error=call+555-0100&state=s2", "error=call+555-0100&state=s1&iss=https%3A%2F%2Fcall-555-0100.example.com"] {
+        let shown: str = sign_in_answer(forged, doc)
+        assert shown.starts_with("authorization failed: ") && !shown.contains("555-0100")
+    }
+    assert sign_in_answer("error=call+555-0100&state=s1", strict) == "authorization failed: the authorization response has no `iss`"
+}
