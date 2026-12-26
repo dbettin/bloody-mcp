@@ -115,3 +115,70 @@ test "Tokens.Jwt checks bearer tokens for an authorized endpoint" {
         assert authorize(.Some("Bearer ${good}x"), auth) is .Err(r) && r.status == 401
     }
 }
+
+/// The JWK Set with `own_key`'s public key under each of `kids`.
+priv fn keys_named(kids: Vec<str>) -> KeySet {
+    let jwk: str = ((try own_key()).ok() ?? return KeySet { keys: [] }).public_jwk()
+    let all: Vec<str> = []
+    for kid in kids { all.push("${jwk[..jwk.len() - 1]},\"kid\":\"$kid\"}") }
+    KeySet.parse("{\"keys\":[${std.text.join(all, ",")}]}").ok() ?? KeySet { keys: [] }
+}
+
+/// An authorization server that has replaced key `a` with `b`, then can't be reached, then
+/// has replaced `b` with `c`.
+priv layer Rotating: KeySource {
+    let reads: std.sync.Mutex<u64> = std.sync.Mutex.new(0)
+
+    fn read() -> KeySet fails { jsonrpc.Error, http.ClientError } {
+        let n: u64 = reads.with { n =>
+            n += 1
+            n
+        }
+        if n == 2 { fail failed("unreachable") }
+        keys_named([if n == 1 { "b" } else { "c" }])
+    }
+}
+
+test "RotatingJwt follows key rotation without letting bad tokens cause floods" {
+    let trust: Trust = Trust { keys: keys_named(["a"]), ..own_trust()? }
+    let tokens: Vec<str> = []
+    for kid in ["a", "b", "c", "x"] {
+        tokens.push(own_key()?.sign_jwt("{\"alg\":\"ES256\",\"kid\":\"$kid\"}", r#"{"iss":"https://as.example.com","aud":"https://api.example.com/mcp","exp":4000000000}"#))
+    }
+    provide { std.sys.Clock.Test, Rotating } {
+        std.sys.Clock.Test.advance(std.time.seconds(1))
+        provide { Tokens.RotatingJwt(trust) } {
+            assert (try Tokens.verify(tokens[0])).is_ok()
+            // The first unknown key reads the set again, which has `b` and no longer `a`.
+            assert (try Tokens.verify(tokens[1])).is_ok()
+            assert (try Tokens.verify(tokens[0])).is_err()
+            // Within 30 seconds of that, nothing reads. After it a read fails, and `b` stays.
+            std.sys.Clock.Test.advance(std.time.seconds(29))
+            for _ in 0..5 { assert (try Tokens.verify(tokens[3])).is_err() }
+            std.sys.Clock.Test.advance(std.time.seconds(1))
+            assert (try Tokens.verify(tokens[2])).is_err()
+            assert (try Tokens.verify(tokens[1])).is_ok()
+            // Ten minutes after the last good read, even a known key's token reads.
+            std.sys.Clock.Test.advance(std.time.seconds(569))
+            assert (try Tokens.verify(tokens[1])).is_ok()
+            std.sys.Clock.Test.advance(std.time.seconds(1))
+            assert (try Tokens.verify(tokens[1])).is_err()
+            assert (try Tokens.verify(tokens[2])).is_ok()
+        }
+    }
+}
+
+test "only a token for a missing key in a supported algorithm calls for a read" {
+    let keys: KeySet = keys_named(["a"])
+    for (header, missing) in [
+        (r#"{"alg":"ES256","kid":"a"}"#, false),
+        (r#"{"alg":"ES256"}"#, false),
+        (r#"{"alg":"ES256","kid":"b"}"#, true),
+        (r#"{"alg":"RS256","kid":"a"}"#, true),
+        (r#"{"alg":"none","kid":"b"}"#, false),
+        (r#"{"alg":"HS256","kid":"b"}"#, false),
+        ("not json", false),
+    ] {
+        assert lacks_key(keys, "${std.enc.base64_str(std.bytes.of_str(header), .UrlNoPad)}.e30.AA") == missing
+    }
+}

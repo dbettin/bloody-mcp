@@ -179,7 +179,27 @@ provide { std.tasks.PoolTasks, Notes, bloody_mcp.http.Tokens.Jwt(trust) } {
 }
 ```
 
-It accepts ES256, ES384, RS256 to RS512 and PS256 to PS512 signatures, and refuses `none`, shared-secret algorithms and a key used with an algorithm it wasn't published for. `iss` must equal `issuer` and `aud` must hold `audience`. `exp` is required, and `exp`, `nbf` and `iat` allow `leeway` of clock skew (60 seconds by default). Scopes come from `scope` or `scp`, the client from `client_id` or `azp`, and the subject from `sub`. The keys are fetched once; build a new `Trust` when the authorization server rotates them. `KeySet.parse` reads a JWK Set you already have.
+It accepts ES256, ES384, RS256 to RS512 and PS256 to PS512 signatures, and refuses `none`, shared-secret algorithms and a key used with an algorithm it wasn't published for. `iss` must equal `issuer` and `aud` must hold `audience`. `exp` is required, and `exp`, `nbf` and `iat` allow `leeway` of clock skew (60 seconds by default). Scopes come from `scope` or `scp`, the client from `client_id` or `azp`, and the subject from `sub`. `KeySet.parse` reads a JWK Set you already have.
+
+`Tokens.Jwt` keeps the keys it starts with. When the authorization server rotates its keys, use `Tokens.RotatingJwt(trust)` instead. It reads them again every 10 minutes, and when a token names a key it doesn't have, but never more than once every 30 seconds. If a read fails it keeps the keys it has. Tell it where to read them in a `KeySource` layer:
+
+```rust
+priv layer Published: bloody_mcp.http.KeySource needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots } {
+    fn read() -> bloody_mcp.http.KeySet fails { jsonrpc.Error, http.ClientError } {
+        provide { http.tls.Live, http.DnsLookup } {
+            bloody_mcp.http.KeySet.fetch("https://auth.example.com/.well-known/jwks.json", std.time.seconds(5))?
+        }
+    }
+}
+
+provide { std.tasks.PoolTasks, Notes, Published } {
+    provide { bloody_mcp.http.Tokens.RotatingJwt(trust) } {
+        bloody_mcp.http.serve_authorized(8000, bloody_mcp.http.Options { auth: .Some(auth) })?
+    }
+}
+```
+
+Tokens signed with a new key wait for the read, so give `fetch` a short timeout. The server doesn't report a failed read; log it in `read` if you want to know.
 
 A tool that needs more than the endpoint's `required_scopes` asks for them itself:
 

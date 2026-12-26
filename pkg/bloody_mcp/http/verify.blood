@@ -64,9 +64,11 @@ pub fn KeySet.parse(jwks: str) -> Result<KeySet, str> {
 }
 
 /// The keys published at `url`, the authorization server's `jwks_uri`. Requires HTTPS except
-/// for a loopback host.
-pub fn KeySet.fetch(url: str) -> KeySet needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } fails { jsonrpc.Error, http.ClientError } {
-    let .Some(body) = get_json(url, true)? else { fail failed("the JWK Set at $url could not be fetched") }
+/// for a loopback host. Fails when the whole fetch takes longer than `timeout`.
+pub fn KeySet.fetch(url: str, timeout: std.time.Duration = std.time.Duration { ns: 60_000_000_000 }) -> KeySet needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } fails { jsonrpc.Error, http.ClientError } {
+    // `http` reads 0 as no limit.
+    let ms: u64 = if timeout.ns > 1_000_000 { (timeout.ns / 1_000_000).to_u64() } else { 1 }
+    let .Some(body) = get_json(url, true, ms)? else { fail failed("the JWK Set at $url could not be fetched") }
     match KeySet.parse(body) {
         .Ok(keys) => keys,
         .Err(why) => fail failed("$why ($url)"),
@@ -77,19 +79,102 @@ pub fn KeySet.fetch(url: str) -> KeySet needs { http.Tls, std.sys.Net, std.sys.P
 pub fn KeySet.len(s: KeySet) -> u64 { s.keys.len() }
 
 /// Accepts JWT access tokens that `trust.keys` signed, issued by `trust.issuer` for
-/// `trust.audience`.
+/// `trust.audience`. The keys stay the same; [[Tokens.RotatingJwt]] follows their rotation.
 pub layer Tokens.Jwt(trust: Trust): Tokens needs { std.sys.Clock } {
     fn verify(token: str) -> bloody_mcp.AuthInfo fails { TokenError } {
-        let info: bloody_mcp.AuthInfo = verify_jwt(token, trust, std.time.wall_ns() / 1_000_000_000)?
-        // The endpoint compares `expires_at` with the clock too, so it carries the leeway.
-        let leeway: i64 = trust.leeway.ns / 1_000_000_000
-        bloody_mcp.AuthInfo { expires_at: if info.expires_at > std.i64.MAX - leeway { std.i64.MAX } else { info.expires_at + leeway }, ..info }
+        jwt_now(token, trust)?
     }
 }
 
+/// Where [[Tokens.RotatingJwt]] reads the authorization server's current keys, usually with
+/// [[KeySet.fetch]] and a timeout of a few seconds: tokens that name an unknown key wait for it.
+/// The server carries on with the keys it has when this fails, so log failures here.
+pub shareable service KeySource {
+    fn read() -> KeySet fails { jsonrpc.Error, http.ClientError }
+}
+
+/// Like [[Tokens.Jwt]], starting with `trust.keys` and reading them again from [[KeySource]]
+/// every 10 minutes and when a token names a key that isn't there. Reads at most once every 30
+/// seconds, however many bad tokens arrive, and keeps the keys it has when a read fails.
+pub layer Tokens.RotatingJwt(trust: Trust): Tokens needs { KeySource, std.sys.Clock } {
+    let keys: std.sync.Mutex<LiveKeys> = live_keys(trust)
+    // Held while reading, so tokens signed with a new key wait for it instead of failing.
+    let reading: std.sync.Mutex<bool> = std.sync.Mutex.new(false)
+
+    fn verify(token: str) -> bloody_mcp.AuthInfo fails { TokenError } {
+        let now: u64 = std.sys.Clock.now()
+        let (missing, old): (bool, bool) = keys.with { k =>
+            if k.read_at == 0 { k.read_at = now }
+            (lacks_key(k.set, token), k.due(false, now))
+        }
+        if missing || old {
+            reading.with { _ =>
+                if !(keys.with { k => k.begin(lacks_key(k.set, token), std.sys.Clock.now()) }) { return }
+                let got: Option<KeySet> = (try KeySource.read()).ok()
+                if got is .Some(set) {
+                    keys.with { k => k = LiveKeys { set: set.clone(), read_at: std.sys.Clock.now(), tried_at: k.tried_at } }
+                }
+            }
+        }
+        jwt_now(token, Trust { keys: keys.with { k => k.set.clone() }, ..trust.clone() })?
+    }
+}
+
+priv const KEYS_MAX_AGE: std.time.Duration = std.time.Duration { ns: 600_000_000_000 }
+priv const KEYS_RETRY: std.time.Duration = std.time.Duration { ns: 30_000_000_000 }
+
+/// The keys [[Tokens.RotatingJwt]] uses now, with clock times in nanoseconds.
+priv struct LiveKeys {
+    set: KeySet
+    /// When `set` was read; for the first set, when it was first used.
+    read_at: u64 = 0
+    /// The latest try, whether or not it worked.
+    tried_at: Option<u64> = .None
+}
+
+priv fn live_keys(trust: Trust) -> std.sync.Mutex<LiveKeys> {
+    std.sync.Mutex.new(LiveKeys { set: trust.keys.clone() })
+}
+
+/// Whether to read the keys again: they're old or a token's key is `missing`, and the last try
+/// isn't recent.
+priv fn LiveKeys.due(k: LiveKeys, missing: bool, now: u64) -> bool {
+    if k.tried_at is .Some(at) && now < at + KEYS_RETRY.ns.to_u64() { return false }
+    missing || now >= k.read_at + KEYS_MAX_AGE.ns.to_u64()
+}
+
+/// [[LiveKeys.due]], noting the try when it is.
+priv fn LiveKeys.begin(mut k: LiveKeys, missing: bool, now: u64) -> bool {
+    if !k.due(missing, now) { return false }
+    k.tried_at = .Some(now)
+    true
+}
+
+/// Whether `token` names a supported algorithm and a key `keys` doesn't have.
+priv fn lacks_key(keys: KeySet, token: str) -> bool {
+    if token.len() > MAX_TOKEN { return false }
+    let dot: u64 = std.text.find_byte_from(token, 0, { b => b == '.' }) ?? return false
+    let header: std.json.Value = json_segment(token[..dot].clone()) ?? return false
+    let alg: str = str_member(header, "alg") ?? return false
+    let supported: Vec<str> = ["ES256", "ES384", "RS256", "RS384", "RS512", "PS256", "PS384", "PS512"]
+    if !supported.contains(alg) { return false }
+    let kid: Option<str> = str_member(header, "kid")
+    !(keys.keys.any { k => signs(k, kid, alg) })
+}
+
+/// What `token` grants now. `expires_at` carries the leeway, since the endpoint compares it with
+/// the clock too.
+priv fn jwt_now(token: str, trust: Trust) -> bloody_mcp.AuthInfo needs { std.sys.Clock } fails { TokenError } {
+    let info: bloody_mcp.AuthInfo = verify_jwt(token, trust, std.time.wall_ns() / 1_000_000_000)?
+    let leeway: i64 = trust.leeway.ns / 1_000_000_000
+    bloody_mcp.AuthInfo { expires_at: if info.expires_at > std.i64.MAX - leeway { std.i64.MAX } else { info.expires_at + leeway }, ..info }
+}
+
+priv const MAX_TOKEN: u64 = 16_384
+
 /// What `token` grants at `now`, in seconds since 1970, or why it is refused.
 priv fn verify_jwt(token: str, trust: Trust, now: i64) -> bloody_mcp.AuthInfo fails { TokenError } {
-    if token.len() > 16_384 { fail refused("Token is too large") }
+    if token.len() > MAX_TOKEN { fail refused("Token is too large") }
     let parts: Vec<str> = []
     for p in token.split(".") { parts.push(p.clone()) }
     if parts.len() != 3 { fail refused("Token is not a signed JWT") }
@@ -107,9 +192,7 @@ priv fn verify_jwt(token: str, trust: Trust, now: i64) -> bloody_mcp.AuthInfo fa
     let ok: bool = false
     let candidates: u64 = 0
     for k in trust.keys.keys {
-        if kid is .Some(want) && !(k.kid is .Some(have) && have == want) { continue }
-        if k.alg is .Some(a) && a != alg { continue }
-        if !fits(k, alg) { continue }
+        if !signs(k, kid, alg) { continue }
         candidates += 1
         if signature_ok(k, alg, signed, sig) {
             ok = true
@@ -163,6 +246,13 @@ priv fn verify_jwt(token: str, trust: Trust, now: i64) -> bloody_mcp.AuthInfo fa
 }
 
 priv fn refused(message: str) -> TokenError { TokenError { message: message.clone() } }
+
+/// Whether `k` is a key for tokens that name `kid` and `alg`.
+priv fn signs(k: PublicKey, kid: Option<str>, alg: str) -> bool {
+    if kid is .Some(want) && !(k.kid is .Some(have) && have == want) { return false }
+    if k.alg is .Some(a) && a != alg { return false }
+    fits(k, alg)
+}
 
 /// Whether `k` can check a signature made with `alg`.
 priv fn fits(k: PublicKey, alg: str) -> bool {
