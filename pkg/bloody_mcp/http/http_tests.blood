@@ -303,3 +303,47 @@ test "Mcp-Param headers must match the arguments, and a failing tool list runs n
         assert r.status == 500 && r.body.contains("no database") && !r.body.contains("ran")
     }
 }
+
+test "only application/json bodies are taken, with any parameters" {
+    for ok in ["application/json", "Application/JSON", "application/json; charset=utf-8", " application/json ;x=1"] { assert is_json(ok) }
+    for bad in ["", "text/plain", "application/x-www-form-urlencoded", "application/jsonp", "text/plain; application/json", "application/json-seq"] { assert !is_json(bad) }
+}
+
+test "a listen stream hears nothing after its token expires" {
+    let sub: bloody_mcp.Subscription = bloody_mcp.Subscription { id: jsonrpc.Id.int(1), filter: bloody_mcp.SubscriptionFilter { tools_list_changed: .Some(true) } }
+    let short: http.ConnId = http.ConnId { slot: 1, gen: 1 }
+    let open: http.ConnId = http.ConnId { slot: 2, gen: 1 }
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, http.SseHub.Memory(http.SseHubConfig {}), Fanout.None } {
+        provide { Listeners.Local } {
+            Listeners.add(short, bloody_mcp.Subscription { expires_at: .Some(std.time.wall_ns() / 1_000_000_000 + 10), ..sub.clone() })
+            Listeners.add(open, sub)
+            Listeners.publish([bloody_mcp.Change.ToolsListChanged])
+            assert http.SseHub.drain_pending().len() == 2
+            std.sys.Clock.Test.advance(std.time.seconds(9))
+            Listeners.pump()
+            assert http.SseHub.drain_pending().is_empty()
+            std.sys.Clock.Test.advance(std.time.seconds(1))
+            Listeners.publish([bloody_mcp.Change.ToolsListChanged])
+            let last: Vec<http.SseDelivery> = http.SseHub.drain_pending()
+            assert last.len() == 2
+            assert last[0].conn == short && last[0].frame.data == sub.closing()
+            assert last[1].conn == open && last[1].frame.data.contains("list_changed")
+            Listeners.pump()
+            assert http.SseHub.drain_pending().is_empty()
+        }
+    }
+}
+
+test "a streamed answer that goes quiet gets a keepalive every 15 seconds" {
+    let sse: Headers = Headers { accept: .Some("text/event-stream") }
+    let second: u64 = 1_000_000_000
+    provide { Runner.Pool } {
+        let .Some(id) = Runner.start(http.ConnId { slot: 1, gen: 1 }, "", Incoming { headers: sse }) else { assert false; return }
+        for (at, quiet) in [(5u64, false), (19u64, false), (20u64, true), (21u64, false), (34u64, false), (35u64, true)] {
+            assert Runner.poll(id, at * second).quiet == quiet
+        }
+        Runner.finish(id, Finished { status: 200, body: "{}" })
+        let last: Polled = Runner.poll(id, 60 * second)
+        assert !last.quiet && last.finished.is_some()
+    }
+}

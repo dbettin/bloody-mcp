@@ -85,7 +85,8 @@ To run handlers on workers instead, provide `bloody_mcp.http.Lane(options)` as t
 
 Before a request reaches your handler, the endpoint refuses it when:
 
-- `Origin` names an origin that isn't allowed (`403`);
+- `Host` or `Origin` names one that isn't allowed, or `Origin` is sent twice (`403`);
+- `Content-Type` isn't `application/json` (`415`);
 - `MCP-Protocol-Version`, `Mcp-Method` or `Mcp-Name` is missing, sent twice or disagrees with the body (`400`, `-32020`);
 - an argument marked `x-mcp-header` in the tool's schema has a missing or different `Mcp-Param-*` header (`400`, `-32020`);
 - the body has no `_meta`, the wrong version or no client capabilities (`400`, `-32602` or `-32022`).
@@ -118,7 +119,7 @@ Header values must be printable ASCII; anything else arrives base64-encoded as `
 
 ## Responses
 
-A request is answered with one JSON object. When the client accepts `text/event-stream` and the handler reports progress or log messages before it finishes, the answer becomes an SSE stream that carries them as they happen and ends with the result. Closing that stream cancels the request. `subscriptions/listen` opens an SSE stream that stays open until the client closes it.
+A request is answered with one JSON object. When the client accepts `text/event-stream` and the handler reports progress or log messages before it finishes, the answer becomes an SSE stream that carries them as they happen and ends with the result. Closing that stream cancels the request. `subscriptions/listen` opens an SSE stream that stays open until the client closes it or the access token that opened it expires. A stream with nothing to send gets an SSE comment every 15 seconds, so proxies don't close it.
 
 ## Authorization
 
@@ -142,6 +143,8 @@ The endpoint then:
 - answers a request with no token, a bad token, a token for another resource or an expired token with `401`;
 - answers a token missing a required scope with `403`;
 - puts a `WWW-Authenticate` header on both that points clients at the metadata.
+
+When the token behind a `subscriptions/listen` stream expires, the client gets the final response to that request and no more notifications.
 
 Tokens are checked by the `bloody_mcp.http.Tokens` service. Implement it to introspect the token at your authorization server or to verify a signed JWT:
 

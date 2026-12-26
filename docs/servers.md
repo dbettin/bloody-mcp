@@ -186,6 +186,23 @@ fn watch(w: bloody_mcp.Watch) {
 
 `w.announce` takes the same changes as the request context: `.ToolsListChanged`, `.PromptsListChanged`, `.ResourcesListChanged` and `.ResourceUpdated(uri)`. Over HTTP they reach listen streams on every server thread within 20 ms. The demo server's `demo://clock` resource changes this way once a second.
 
+## Who may listen
+
+By default a client hears every change it asks for that the capabilities offer. Override `listen` when that depends on the caller. It gets the notifications the client may have and returns the ones this caller is allowed; failing refuses the subscription:
+
+```rust
+fn listen(asked: bloody_mcp.SubscriptionFilter, mut ctx: bloody_mcp.Context) -> bloody_mcp.SubscriptionFilter fails { jsonrpc.RpcError } {
+    ctx.require_scopes(["notes:read"])?
+    let mine: Vec<str> = []
+    for uri in asked.resource_subscriptions {
+        if may_read(ctx, uri) { mine.push(uri.clone()) }
+    }
+    bloody_mcp.SubscriptionFilter { resource_subscriptions: mine, ..asked }
+}
+```
+
+The client is told which notifications it will get. Check resources here whenever `read_resource` checks them, or a caller can learn when a resource it can't read changes.
+
 ## Asking the client for input
 
 In 2026-07-28 a server can't send requests to the client. Instead it returns an `input_required` result listing what it needs, and the client calls again with the answers. The SDK handles the wire format; a handler checks for an answer and asks if there is none.

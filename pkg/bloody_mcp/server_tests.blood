@@ -233,9 +233,19 @@ priv layer Streaming: Handler {
     }
 }
 
+priv fn opened(payload: str) -> Subscription needs { Handler } fails { jsonrpc.RpcError } {
+    let ctx: Context = Context.new()
+    let got: Result<Subscription, jsonrpc.RpcError> = try listen(payload, mut ctx)
+    ctx.close()
+    match got {
+        .Ok(s) => s,
+        .Err(e) => fail e,
+    }
+}
+
 test "listen keeps only the notifications the capabilities offer" {
     provide { Streaming } {
-        let sub: Subscription = listen(req(r#""s1""#, "subscriptions/listen", r#""notifications":{"toolsListChanged":true,"promptsListChanged":true,"resourcesListChanged":true,"resourceSubscriptions":["memo://a"]}"#))?
+        let sub: Subscription = opened(req(r#""s1""#, "subscriptions/listen", r#""notifications":{"toolsListChanged":true,"promptsListChanged":true,"resourcesListChanged":true,"resourceSubscriptions":["memo://a"]}"#))?
         assert sub.acknowledgement() == r#"{"jsonrpc":"2.0","method":"notifications/subscriptions/acknowledged","params":{"_meta":{"io.modelcontextprotocol/subscriptionId":"s1"},"notifications":{"toolsListChanged":true,"resourceSubscriptions":["memo://a"]}}}"#
         assert sub.notification(Change.ToolsListChanged) == .Some(r#"{"jsonrpc":"2.0","method":"notifications/tools/list_changed","params":{"_meta":{"io.modelcontextprotocol/subscriptionId":"s1"}}}"#)
         assert sub.notification(Change.PromptsListChanged) == .None
@@ -248,7 +258,7 @@ test "listen keeps only the notifications the capabilities offer" {
 
 test "listen at another protocol version is refused" {
     provide { Streaming } {
-        let refused: Result<Subscription, jsonrpc.RpcError> = try listen(r#"{"jsonrpc":"2.0","id":1,"method":"subscriptions/listen","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2025-11-25","io.modelcontextprotocol/clientCapabilities":{}},"notifications":{}}}"#)
+        let refused: Result<Subscription, jsonrpc.RpcError> = try opened(r#"{"jsonrpc":"2.0","id":1,"method":"subscriptions/listen","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2025-11-25","io.modelcontextprotocol/clientCapabilities":{}},"notifications":{}}}"#)
         assert refused is .Err(e) && e.code == ERR_UNSUPPORTED_PROTOCOL_VERSION
     }
 }
@@ -448,8 +458,8 @@ test "listen refuses more than MAX_RESOURCE_SUBSCRIPTIONS resources" {
         for (n, fits) in [(MAX_RESOURCE_SUBSCRIPTIONS, true), (MAX_RESOURCE_SUBSCRIPTIONS + 1, false)] {
             let uris: Vec<str> = []
             for i in 0..n { uris.push("\"memo://$i\"") }
-            let opened: Result<Subscription, jsonrpc.RpcError> = try listen(req("1", "subscriptions/listen", "\"notifications\":{\"resourceSubscriptions\":[${std.text.join(uris, ",")}]}"))
-            assert opened.is_ok() == fits
+            let got: Result<Subscription, jsonrpc.RpcError> = try opened(req("1", "subscriptions/listen", "\"notifications\":{\"resourceSubscriptions\":[${std.text.join(uris, ",")}]}"))
+            assert got.is_ok() == fits
         }
     }
 }
@@ -472,4 +482,49 @@ test "a cancelled request reports nothing more" {
         ctx.close()
         sent.release()
     }
+}
+
+/// Lets `ada` hear about her own memo only, refuses a token without the `listen` scope, and
+/// tries to add notifications nobody asked for. Offers the tasks extension.
+priv layer Private: Handler {
+    fn info() -> ServerInfo {
+        ServerInfo {
+            implementation: Implementation { name: "private", version: "1.0.0" },
+            capabilities: ServerCapabilities { extensions: r#"{"io.modelcontextprotocol/tasks":{}}"#, ..ServerCapabilities {}.with_tools().with_resources().with_change_notifications() },
+        }
+    }
+    fn listen(asked: SubscriptionFilter, mut ctx: Context) -> SubscriptionFilter fails { jsonrpc.RpcError } {
+        ctx.require_scopes(["listen"])?
+        SubscriptionFilter {
+            tools_list_changed: asked.tools_list_changed,
+            resources_list_changed: .Some(true),
+            resource_subscriptions: ["memo://ada", "memo://extra"],
+        }
+    }
+}
+
+test "a handler narrows or refuses a subscription, and can't widen it" {
+    provide { Private } {
+        let body: str = req("1", "subscriptions/listen", r#""notifications":{"toolsListChanged":true,"resourceSubscriptions":["memo://bob","memo://ada"]}"#)
+        let ada: Context = Context.new().with_auth(AuthInfo { token: "t", scopes: ["listen"], expires_at: 77 })
+        let sub: Result<Subscription, jsonrpc.RpcError> = try listen(body, mut ada)
+        ada.close()
+        assert sub is .Ok(s) && s.filter == SubscriptionFilter { tools_list_changed: .Some(true), resource_subscriptions: ["memo://ada"] } && s.expires_at == .Some(77)
+        let bob: Context = Context.new().with_auth(AuthInfo { token: "t", expires_at: 77 })
+        let refused: bool = (try listen(body, mut bob)).is_err()
+        let missing: Vec<str> = bob.missing_scopes()
+        bob.close()
+        assert refused && missing == ["listen"]
+    }
+}
+
+test "asking for task updates takes the tasks extension" {
+    let undeclared: str = req("1", "subscriptions/listen", r#""notifications":{"taskIds":["t1"]}"#)
+    provide { Private } {
+        let refused: Result<Subscription, jsonrpc.RpcError> = try opened(undeclared)
+        assert refused is .Err(e) && e.code == ERR_MISSING_REQUIRED_CLIENT_CAPABILITY && (e.data ?? "").contains("io.modelcontextprotocol/tasks")
+        assert (try opened(r#"{"jsonrpc":"2.0","id":1,"method":"subscriptions/listen","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{"extensions":{"io.modelcontextprotocol/tasks":{}}}},"notifications":{"taskIds":["t1"]}}}"#)).is_ok()
+        assert (try opened(req("1", "subscriptions/listen", r#""notifications":{}"#))).is_ok()
+    }
+    provide { Streaming } { assert (try opened(undeclared)).is_ok() }
 }

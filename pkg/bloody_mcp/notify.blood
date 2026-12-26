@@ -427,13 +427,17 @@ pub const MAX_RESOURCE_SUBSCRIPTIONS: u64 = 256
 pub struct Subscription {
     pub id: jsonrpc.Id
     pub filter: SubscriptionFilter
+    /// When the access token that opened the stream expires, in seconds since 1970. The
+    /// transport ends the stream then.
+    pub expires_at: Option<i64> = .None
 }
 
 /// Opens a subscription for the `subscriptions/listen` request `payload`, keeping only the
 /// notifications the server's capabilities offer: list changes where `listChanged` is set (for
 /// event types, in the events extension's settings), and resource updates where
-/// `resources.subscribe` is. Fails as [[handle]] would for a request it refuses.
-pub fn listen(payload: [u8]) -> Subscription needs { Handler } fails { jsonrpc.RpcError } {
+/// `resources.subscribe` is. [[Handler.listen]] then narrows them for the caller in `ctx`. Fails
+/// as [[handle]] would for a request it refuses.
+pub fn listen(payload: [u8], mut ctx: Context) -> Subscription needs { Handler } fails { jsonrpc.RpcError } {
     let .Some(head) = peek_request(payload) else { fail jsonrpc.RpcError.invalid_request_msg("not a JSON-RPC request") }
     let .Some(id) = head.id else { fail jsonrpc.RpcError.invalid_request_msg("subscriptions/listen must be a request") }
     if id == jsonrpc.Id.Null { fail null_id() }
@@ -445,6 +449,9 @@ pub fn listen(payload: [u8]) -> Subscription needs { Handler } fails { jsonrpc.R
         std.Malformed { .. } => "{}",
     }
     check_version(head.method, params)?
+    start_context(mut ctx, params)
+    ctx.progress_token = ""
+    ctx.log_level = .None
     let asked: SubscriptionFilter = decode_params<ListenParams>(params)?.notifications
     if asked.resource_subscriptions.len() > MAX_RESOURCE_SUBSCRIPTIONS {
         fail jsonrpc.RpcError.invalid_params("Invalid params: more than $MAX_RESOURCE_SUBSCRIPTIONS resource subscriptions")
@@ -460,16 +467,39 @@ pub fn listen(payload: [u8]) -> Subscription needs { Handler } fails { jsonrpc.R
     } catch {
         std.json.Bad { .. } => false,
     }
+    // Task updates aren't sent on this stream, but asking for them takes the extension.
+    if raw_field(caps.extensions, TASKS).is_some() && raw_field(raw_field(params, "notifications") ?? "", "taskIds").is_some() && !ctx.declares_extension(TASKS) {
+        fail missing_extension(TASKS)
+    }
+    let offered: SubscriptionFilter = SubscriptionFilter {
+        tools_list_changed: both(.Some(tools), asked.tools_list_changed),
+        prompts_list_changed: both(.Some(prompts), asked.prompts_list_changed),
+        resources_list_changed: both(.Some(resources), asked.resources_list_changed),
+        resource_subscriptions: if updates { asked.resource_subscriptions.clone() } else { [] },
+        events_list_changed: both(.Some(events), asked.events_list_changed),
+    }
+    let allowed: SubscriptionFilter = Handler.listen(offered, mut ctx)?
+    let uris: Vec<str> = []
+    for uri in offered.resource_subscriptions {
+        if allowed.resource_subscriptions.contains(uri) { uris.push(uri.clone()) }
+    }
     Subscription {
         id,
         filter: SubscriptionFilter {
-            tools_list_changed: if tools && asked.tools_list_changed == .Some(true) { .Some(true) } else { .None },
-            prompts_list_changed: if prompts && asked.prompts_list_changed == .Some(true) { .Some(true) } else { .None },
-            resources_list_changed: if resources && asked.resources_list_changed == .Some(true) { .Some(true) } else { .None },
-            resource_subscriptions: if updates { asked.resource_subscriptions.clone() } else { [] },
-            events_list_changed: if events && asked.events_list_changed == .Some(true) { .Some(true) } else { .None },
+            tools_list_changed: both(offered.tools_list_changed, allowed.tools_list_changed),
+            prompts_list_changed: both(offered.prompts_list_changed, allowed.prompts_list_changed),
+            resources_list_changed: both(offered.resources_list_changed, allowed.resources_list_changed),
+            resource_subscriptions: uris,
+            events_list_changed: both(offered.events_list_changed, allowed.events_list_changed),
         },
+        expires_at: if ctx.auth is .Some(a) { .Some(a.expires_at) } else { .None },
     }
+}
+
+priv const TASKS: str = "io.modelcontextprotocol/tasks"
+
+priv fn both(a: Option<bool>, b: Option<bool>) -> Option<bool> {
+    if a == .Some(true) && b == .Some(true) { .Some(true) } else { .None }
 }
 
 /// `notifications/subscriptions/acknowledged`, the first message on the stream, naming the

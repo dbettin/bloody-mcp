@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Checks the demo server on one thread over HTTP: a slow tool call doesn't hold up other
 # requests, a full queue answers 503, progress arrives while the tool runs, a client that hangs up cancels its call, a
-# checked header sent twice is refused, and changes announced outside a request reach listeners.
+# checked header sent twice or a body that isn't JSON is refused, and changes announced outside a request reach listeners.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 bin=$(mktemp -d)/demo-server
@@ -76,12 +76,24 @@ ok=$(grep -c '^200$' "$codes" || true); refused=$(grep -c '^503$' "$codes" || tr
 status=$(post tools/call echo "{\"name\":\"echo\",\"arguments\":{\"text\":\"hi\"},\"_meta\":{$meta}}" -H 'Mcp-Name: add' -o /dev/null -w '%{http_code}')
 [ "$status" = 400 ] || fail "a repeated Mcp-Name header got $status, not 400"
 
+# A web page can post plain text or a form to another origin without asking, but not JSON.
+for type in 'text/plain' 'application/x-www-form-urlencoded' ''; do
+  status=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$port/mcp -H "Content-Type:$type" -d '{}')
+  [ "$status" = 415 ] || fail "Content-Type '$type' got $status, not 415"
+done
+
+# Two Origin headers, the first one allowed.
+status=$(post tools/list "" "{\"_meta\":{$meta}}" -H 'Origin: http://localhost' -H 'Origin: https://evil.example' -o /dev/null -w '%{http_code}')
+[ "$status" = 403 ] || fail "a repeated Origin header got $status, not 403"
+
 # The demo announces that demo://clock changed once a second, from Handler.watch.
 updates=$(post subscriptions/listen "" "{\"notifications\":{\"resourceSubscriptions\":[\"demo://clock\"]},\"_meta\":{$meta}}" --max-time 2.5 | grep -c 'notifications/resources/updated' || true)
 [ "$updates" -ge 2 ] || fail "a listen stream heard $updates clock updates in 2.5 s"
 
 # With workers: 0 handlers run on the server thread; answers, progress and listen still work.
 kill $pid; wait $pid 2>/dev/null || true
+# The old port still accepts, then resets, for some milliseconds after the server is gone.
+port=$((port + 1))
 DEMO_THREADS=1 DEMO_WORKERS=0 "$bin" --http $port >/dev/null 2>&1 &
 pid=$!
 until curl -s -o /dev/null http://127.0.0.1:$port/mcp; do sleep 0.1; done
@@ -91,4 +103,4 @@ events=$(post tools/call countdown "{\"name\":\"countdown\",\"arguments\":{\"n\"
 status=$(post tools/call echo "{\"name\":\"echo\",\"arguments\":{\"text\":\"hi\"},\"_meta\":{$meta}}" -H 'Mcp-Name: add' -o /dev/null -w '%{http_code}')
 [ "$status" = 400 ] || fail "workers: 0 let a repeated Mcp-Name header through ($status)"
 
-echo "http: slow calls don't block, progress streams, hang-ups cancel, a full queue answers 503, repeated headers are refused, watched changes arrive, and workers: 0 serves too"
+echo "http: slow calls don't block, progress streams, hang-ups cancel, a full queue answers 503, repeated headers and other content types are refused, watched changes arrive, and workers: 0 serves too"

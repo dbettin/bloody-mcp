@@ -15,12 +15,13 @@ pub service Listeners {
     fn remove(conn: http.ConnId)
     /// Sends `changes` to this thread's streams now and to other threads' on their next tick.
     fn publish(changes: Vec<bloody_mcp.Change>)
-    /// Sends what other threads published since the last call.
+    /// Sends what other threads published since the last call, and ends the streams whose access
+    /// token has expired.
     fn pump()
 }
 
 /// Streams kept in memory, sharing changes with the other threads through [[Fanout]].
-pub layer Listeners.Local: Listeners needs { http.SseHub, Fanout } {
+pub layer Listeners.Local: Listeners needs { http.SseHub, Fanout, std.sys.Clock } {
     let open: std.sync.Mutex<Vec<Listener>> = std.sync.Mutex.new([])
     /// This thread's ID from `Fanout.register`, and the last change it has seen; 0 until first use.
     let place: std.sync.Mutex<Place> = std.sync.Mutex.new(Place {})
@@ -44,7 +45,25 @@ pub layer Listeners.Local: Listeners needs { http.SseHub, Fanout } {
         let at: Place = joined(place)
         let (changes, next): (Vec<bloody_mcp.Change>, u64) = Fanout.since(at.seen, at.me)
         place.with { p => p.seen = next }
-        if !changes.is_empty() { deliver(open, changes) }
+        if changes.is_empty() { end_expired(open) } else { deliver(open, changes) }
+    }
+}
+
+/// Ends the streams whose access token has expired: each gets the response to its request, and
+/// nothing after it.
+priv fn end_expired(open: std.sync.Mutex<Vec<Listener>>) needs { http.SseHub, std.sys.Clock } {
+    let ended: Vec<(http.ConnId, str)> = open.with { all =>
+        if !(all.any { l => l.sub.expires_at.is_some() }) { return [] }
+        let now: i64 = std.time.wall_ns() / 1_000_000_000
+        let out: Vec<(http.ConnId, str)> = []
+        for l in all {
+            if l.sub.expires_at is .Some(at) && at <= now { out.push((l.conn, l.sub.closing())) }
+        }
+        if !out.is_empty() { all.retain { l => !(l.sub.expires_at is .Some(at) && at <= now) } }
+        out
+    }
+    for e in ended {
+        let _ = http.SseHub.push_to(e.0, http.SseFrame.data(e.1.clone()))
     }
 }
 
@@ -63,7 +82,8 @@ priv struct Place {
     seen: u64 = 0
 }
 
-priv fn deliver(open: std.sync.Mutex<Vec<Listener>>, changes: Vec<bloody_mcp.Change>) needs { http.SseHub } {
+priv fn deliver(open: std.sync.Mutex<Vec<Listener>>, changes: Vec<bloody_mcp.Change>) needs { http.SseHub, std.sys.Clock } {
+    end_expired(open)
     let due: Vec<(http.ConnId, str)> = open.with { all =>
         let out: Vec<(http.ConnId, str)> = []
         for change in changes {

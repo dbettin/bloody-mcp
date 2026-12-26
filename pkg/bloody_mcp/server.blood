@@ -63,6 +63,15 @@ pub shareable service Handler {
         CompleteResult {}
     }
 
+    /// `subscriptions/listen`: what the caller may hear about, out of `asked`, which holds only
+    /// notifications the client asked for and the capabilities offer. Leave out resources the
+    /// caller may not read, or fail to refuse the subscription, such as with
+    /// [[Context.require_scopes]]. By default everyone hears everything they ask for. Over stdio
+    /// this runs between reading messages, so keep it quick.
+    fn listen(asked: SubscriptionFilter, mut _ctx: Context) -> SubscriptionFilter fails { jsonrpc.RpcError } {
+        asked.clone()
+    }
+
     /// A method outside the core protocol, such as an extension's. Return the result as a JSON
     /// object, or `.None` for Method not found. Reachable when `capabilities.extensions` is set.
     fn extension_request(_method: str, _params: str, mut _ctx: Context) -> Option<str> fails { jsonrpc.RpcError } {
@@ -191,7 +200,7 @@ pub fn handle_with(payload: [u8], mut out: std.bytes.Bytes, mut ctx: Context) ->
             let jsonrpc.Request { id, method, params } = move request
             if id == jsonrpc.Id.Null { return reject(id, null_id(), mut out) }
             let params_text: str = params ?? "{}"
-            ctx.start(params_text)
+            start_context(mut ctx, params_text)
             let id_text: std.bytes.Bytes = std.bytes.Bytes.new()
             jsonrpc.encode_id_into(id, mut id_text)
             ctx.request_id = id_text.to_str() ?? "null"
@@ -231,7 +240,7 @@ pub fn Context.lookup(payload: [u8], auth: Option<AuthInfo>) -> Context {
         std.json.Bad { .. } => "{}",
     }
     let c: Context = Context.new()
-    c.start(params)
+    start_context(mut c, params)
     c.progress_token = ""
     c.log_level = .None
     c.auth = auth.clone()
@@ -240,7 +249,7 @@ pub fn Context.lookup(payload: [u8], auth: Option<AuthInfo>) -> Context {
 
 /// Reads the progress token from the request `params`, dropping anything left from a previous
 /// request.
-priv fn Context.start(mut c: Context, params: str) {
+priv fn start_context(mut c: Context, params: str) {
     c.sent = []
     c.changed = []
     let meta: Option<str> = raw_field(params, "_meta")

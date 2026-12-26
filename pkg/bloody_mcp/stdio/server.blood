@@ -166,7 +166,9 @@ priv fn take_line(line: [u8], jobs: std.sync.Channel<Job>, out: std.sync.Channel
     let payload: [u8] = line[0..end]
     let head: Option<bloody_mcp.RequestHead> = bloody_mcp.peek_request(payload)
     if head is .Some(h) && h.method == "subscriptions/listen" && h.id is .Some(id) {
-        let opened: Result<bloody_mcp.Subscription, jsonrpc.RpcError> = try bloody_mcp.listen(payload)
+        let ctx: bloody_mcp.Context = bloody_mcp.Context.new()
+        let opened: Result<bloody_mcp.Subscription, jsonrpc.RpcError> = try bloody_mcp.listen(payload, mut ctx)
+        ctx.close()
         match opened {
             .Ok(sub) => {
                 let _ = out.send(sub.acknowledgement())
