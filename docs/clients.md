@@ -108,6 +108,25 @@ priv layer Browser: bloody_mcp.ClientHandler {
 
 The default `authorize` fails, so a client without one stops with the server's challenge. For an authorization server that approves without a user, such as a test server, `bloody_mcp.http.authorization_redirect(url)` follows the URL one step and returns the redirect.
 
+### Staying signed in
+
+Tokens last as long as the client value unless you store them. Implement `save_tokens` in the same layer; the client calls it after every new or refreshed token. Pass the latest text to `with_saved` on the next run:
+
+```rust
+priv layer Browser(move path: str): bloody_mcp.ClientHandler needs { std.sys.Fs } {
+    // answer and authorize as above
+
+    fn save_tokens(saved: str) {
+        let _ = try std.sys.Fs.write(path, std.bytes.of_str(saved))
+    }
+}
+
+let saved: str = (try std.sys.Fs.read_text(path)).ok() ?? ""
+let oauth = bloody_mcp.http.OAuth.new("http://localhost:8765/callback", "notes-app").with_saved(saved)
+```
+
+The text holds the access and refresh tokens and the client's registration, so keep it where you'd keep a password, such as a file only the user can read. It leaves out credentials you passed in. The client uses it only for the MCP server URL, authorization server and client ID it was saved for; otherwise, or when it can't be read, the user signs in again.
+
 ## Progress and notifications
 
 `call_tool_with` asks for progress and passes each notification the server streams before the result to a closure:

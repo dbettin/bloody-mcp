@@ -69,7 +69,9 @@ pub fn Client.with_header(move c: Client, name: str, value: str) -> Client {
 
 /// The client, getting access tokens through `oauth` when the server requires authorization.
 pub fn Client.with_oauth(move c: Client, move oauth: OAuth) -> Client {
-    Client { oauth: .Some(oauth), ..c }
+    let own: OAuth = oauth
+    use_for(mut own, c.url)
+    Client { oauth: .Some(own), ..c }
 }
 
 /// The server's identity from the `_meta` of its latest result, once it has answered.

@@ -188,6 +188,12 @@ pub service ClientHandler default ClientHandler.Refuse {
         let _ = url
         fail jsonrpc.RpcError.internal_error("this client can't send the user to sign in")
     }
+
+    /// Stores what an HTTP client got from an authorization server, so the next run can pass it
+    /// to `bloody_mcp.http.OAuth.with_saved` instead of signing in again. Called after each new
+    /// or refreshed token; `saved` replaces what was stored before. It holds secrets, so keep it
+    /// where you'd keep a password. Does nothing by default.
+    fn save_tokens(_saved: str) {}
 }
 
 /// Answers no input request.

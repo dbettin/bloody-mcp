@@ -24,17 +24,37 @@ pub struct OAuth {
     priv access_token: Option<str> = .None
     priv refresh_token: Option<str> = .None
     priv scope: str = ""
+    /// The MCP server the tokens are for; empty before the first use.
+    priv server_url: str = ""
+    /// What [[OAuth.with_saved]] was given, until the MCP server is known.
+    priv saved: Option<str> = .None
     /// The MCP server is on loopback, so its authorization server may be too.
     priv local_server: bool = false
 }
 
 /// A client's identity at one authorization server. Showing it leaves out the secret.
-@derive(Eq)
+@derive(Eq, std.Json)
 priv struct Registration {
     client_id: str
     client_secret: Option<str> = .None
     /// `none`, `client_secret_basic` or `client_secret_post`.
     method: str = "none"
+    /// Where the client registered to receive the user; empty when it didn't register.
+    redirect_uri: str = ""
+}
+
+/// What [[bloody_mcp.ClientHandler.save_tokens]] stores.
+@derive(std.Json)
+priv struct SavedTokens {
+    server_url: str
+    issuer: str
+    client_id: str
+    /// The client's own registration; credentials the app was given are left out.
+    registration: Option<Registration> = .None
+    access_token: str
+    refresh_token: Option<str> = .None
+    token_type: str
+    scope: str
 }
 
 impl std.Show for Registration {
@@ -64,6 +84,58 @@ pub fn OAuth.with_credentials(move o: OAuth, issuer: str, client_id: str, client
         preset_issuer: .Some(issuer.clone()),
         ..o
     }
+}
+
+/// Starts with the tokens an earlier run passed to [[bloody_mcp.ClientHandler.save_tokens]].
+/// They are used only for the same MCP server, authorization server and client; anything else,
+/// or text that can't be read, is ignored and the user signs in.
+pub fn OAuth.with_saved(move o: OAuth, saved: str) -> OAuth {
+    OAuth { saved: .Some(saved.clone()), ..o }
+}
+
+/// Ties `o` to the MCP server at `server_url`: drops tokens for any other, and takes up the
+/// saved ones if they're for it.
+priv fn use_for(mut o: OAuth, server_url: str) {
+    if !o.server_url.is_empty() && o.server_url != server_url { o.forget() }
+    o.server_url = server_url.clone()
+    let .Some(text) = o.saved.clone() else { return }
+    o.saved = .None
+    let s: SavedTokens = (try std.json.decode<SavedTokens>(text)).ok() ?? return
+    if s.server_url != server_url || s.access_token.is_empty() { return }
+    if o.preset_issuer is .Some(bound) && !same_issuer(bound, s.issuer) { return }
+    let client: Registration = (if o.preset.is_some() { o.preset.clone() } else { s.registration.clone() }) ?? return
+    if client.client_id != s.client_id { return }
+    if o.preset.is_none() { o.registration = .Some(client) }
+    o.issuer = .Some(s.issuer.clone())
+    o.access_token = .Some(s.access_token.clone())
+    o.refresh_token = s.refresh_token.clone()
+    o.token_type = s.token_type.clone()
+    o.scope = s.scope.clone()
+}
+
+/// The tokens as text for [[OAuth.with_saved]], once there are some.
+priv fn saved_text(o: OAuth) -> Option<str> {
+    let .Some(access_token) = o.access_token.clone() else { return .None }
+    let .Some(issuer) = o.issuer.clone() else { return .None }
+    let client: Registration = (if o.preset.is_some() { o.preset.clone() } else { o.registration.clone() }) ?? return .None
+    .Some(std.json.encode(SavedTokens {
+        server_url: o.server_url.clone(),
+        issuer,
+        client_id: client.client_id.clone(),
+        registration: if o.preset.is_some() { .None } else { .Some(client) },
+        access_token,
+        refresh_token: o.refresh_token.clone(),
+        token_type: o.token_type.clone(),
+        scope: o.scope.clone(),
+    }))
+}
+
+/// Drops the client's registration and tokens.
+priv fn OAuth.forget(mut o: OAuth) {
+    o.registration = .None
+    o.access_token = .None
+    o.refresh_token = .None
+    o.scope = ""
 }
 
 @derive(std.Json)
@@ -135,8 +207,20 @@ priv fn check_server(o: OAuth, issuer: str, as_doc: ServerDoc) fails { jsonrpc.E
 }
 
 /// Gets a new access token after the server at `server_url` answered `status` with
-/// `challenge`, its `WWW-Authenticate` header.
+/// `challenge`, its `WWW-Authenticate` header, and passes it to
+/// [[bloody_mcp.ClientHandler.save_tokens]].
 pub fn OAuth.authorize(
+    mut o: OAuth,
+    server_url: str,
+    status: u16,
+    challenge: Option<str>,
+) needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, bloody_mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
+    use_for(mut o, server_url)
+    o.get_token(server_url, status, challenge)?
+    if saved_text(o) is .Some(text) { bloody_mcp.ClientHandler.save_tokens(text) }
+}
+
+priv fn OAuth.get_token(
     mut o: OAuth,
     server_url: str,
     status: u16,
@@ -153,12 +237,7 @@ pub fn OAuth.authorize(
         fail failed("the server's metadata names resource `${prm.resource}`, not `$server_url`")
     }
     let .Some(issuer) = prm.authorization_servers.get_cloned(0) else { fail failed("the server's metadata names no authorization server") }
-    if o.issuer is .Some(bound) && bound != issuer {
-        o.registration = .None
-        o.access_token = .None
-        o.refresh_token = .None
-        o.scope = ""
-    }
+    if o.issuer is .Some(bound) && bound != issuer { o.forget() }
     o.issuer = .Some(issuer.clone())
 
     let as_doc: ServerDoc = server_doc(issuer, o.local_server)?
@@ -196,11 +275,15 @@ pub fn OAuth.authorize(
         form_field(mut fields, "grant_type", "refresh_token")
         form_field(mut fields, "refresh_token", refresh)
         form_field(mut fields, "resource", prm.resource)
-        if o.token_request(as_doc, client, fields)? is .Ok(t) {
-            let had: str = o.scope.clone()
-            o.keep(t, had)
-            if o.refresh_token.is_none() { o.refresh_token = .Some(refresh.clone()) }
-            return
+        match o.token_request(as_doc, client, fields)? {
+            .Ok(t) => {
+                let had: str = o.scope.clone()
+                o.keep(t, had)
+                if o.refresh_token.is_none() { o.refresh_token = .Some(refresh.clone()) }
+                return
+            },
+            // The authorization server no longer knows this client, so it registers again below.
+            .Err(why) => if why.contains("invalid_client") { client.redirect_uri = "" },
         }
         o.refresh_token = .None
     }
@@ -212,6 +295,12 @@ pub fn OAuth.authorize(
             .Err(why) => fail failed(why),
         }
         return
+    }
+
+    // A saved registration can be for the redirect URI of an earlier run.
+    if o.registration is .Some(r) && !r.redirect_uri.is_empty() && client.redirect_uri != o.redirect_uri {
+        client = register(o, as_doc)?
+        o.registration = .Some(client.clone())
     }
 
     let verifier: str = random_text(32)?
@@ -332,7 +421,7 @@ priv fn register(o: OAuth, doc: ServerDoc) -> Registration needs { http.Tls, std
         _ => fail failed("the registration answer has no client_id"),
     }
     let method: str = r.token_endpoint_auth_method ?? (if r.client_secret.is_some() { "client_secret_basic" } else { "none" })
-    Registration { client_id: r.client_id.clone(), client_secret: r.client_secret.clone(), method }
+    Registration { client_id: r.client_id.clone(), client_secret: r.client_secret.clone(), method, redirect_uri: o.redirect_uri.clone() }
 }
 
 /// The protected resource metadata, from `named` (the challenge's `resource_metadata`) or the
@@ -390,13 +479,13 @@ priv struct Fetched {
 }
 
 /// Sends `req` to `url` once, without following redirects, and reads the whole answer, up to
-/// 1 MiB. Cleartext `http://` and private addresses are allowed only for a loopback `url`, and
+/// 1 MiB, within `total_ms`. Cleartext `http://` and private addresses are allowed only for a loopback `url`, and
 /// only when `local` says loopback is expected, so a remote server can't send the client to
 /// services on its own machine.
-priv fn fetch(url: str, move req: http.ClientRequest, local: bool) -> Fetched needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } fails { http.ClientError } {
+priv fn fetch(url: str, move req: http.ClientRequest, local: bool, total_ms: u64 = 60_000) -> Fetched needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } fails { http.ClientError } {
     let loopback: bool = local && is_loopback_url(url)
     let config: http.StreamConfig = http.StreamConfig { allow_http: loopback, allow_private_ips: loopback, max_body_bytes: .Some(1 << 20) }
-    let s: http.HttpStream = http.HttpStream.open(req.with_timeout(http.ClientTimeout { connect_ms: 10_000, headers_ms: 30_000, total_ms: 60_000, idle_ms: 30_000 }), config)?
+    let s: http.HttpStream = http.HttpStream.open(req.with_timeout(http.ClientTimeout { connect_ms: 10_000, headers_ms: 30_000, total_ms, idle_ms: 30_000 }), config)?
     defer http.HttpStream.close(move s)
     let body: std.bytes.Bytes = std.bytes.Bytes.new()
     loop {
@@ -413,8 +502,8 @@ priv fn excerpt(body: str) -> str {
 }
 
 /// The body of a `GET` to `url` when it answers 2xx, and `.None` otherwise.
-priv fn get_json(url: str, local: bool) -> Option<str> needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } fails { jsonrpc.Error, http.ClientError } {
-    let reply: Fetched = fetch(url, with(http.ClientRequest.get(url), "Accept", "application/json")?, local)?
+priv fn get_json(url: str, local: bool, total_ms: u64 = 60_000) -> Option<str> needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } fails { jsonrpc.Error, http.ClientError } {
+    let reply: Fetched = fetch(url, with(http.ClientRequest.get(url), "Accept", "application/json")?, local, total_ms)?
     if reply.status >= 200 && reply.status < 300 { .Some(reply.body.clone()) } else { .None }
 }
 

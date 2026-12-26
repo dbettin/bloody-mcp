@@ -210,3 +210,51 @@ test "a sign-in answer is checked before anything in it is shown" {
     }
     assert sign_in_answer("error=call+555-0100&state=s1", strict) == "authorization failed: the authorization response has no `iss`"
 }
+
+priv fn app() -> OAuth { OAuth.new("http://localhost:3000/callback", "test") }
+
+test "saved tokens come back only for the same server, issuer and client" {
+    let url: str = "https://mcp.example.com/mcp"
+    let issuer: str = "https://auth.example.com"
+    let used: OAuth = OAuth {
+        server_url: url.clone(),
+        issuer: .Some(issuer.clone()),
+        registration: .Some(Registration { client_id: "c1", client_secret: .Some("s1"), method: "client_secret_basic", redirect_uri: "http://localhost:3000/callback" }),
+        access_token: .Some("at"),
+        refresh_token: .Some("rt"),
+        scope: "read",
+        ..app()
+    }
+    let saved: str = saved_text(used) ?? ""
+    let back: OAuth = app().with_saved(saved)
+    use_for(mut back, url)
+    assert back.access_token == .Some("at") && back.refresh_token == .Some("rt") && back.scope == "read"
+    assert back.registration == used.registration && back.issuer == .Some(issuer.clone())
+    assert saved_text(back) == .Some(saved.clone())
+
+    // The same value used with another server gives up the first one's tokens.
+    use_for(mut back, "https://other.example.com/mcp")
+    assert back.access_token.is_none() && back.refresh_token.is_none() && back.registration.is_none()
+
+    for (o, server) in [
+        (app().with_saved(saved), "https://evil.example.com/mcp"),
+        (app().with_saved(saved), "https://mcp.example.com/mcp2"),
+        (app().with_credentials(issuer, "other", .None).with_saved(saved), url.clone()),
+        (app().with_credentials("https://auth2.example.com", "c1", .None).with_saved(saved), url.clone()),
+        (app().with_saved("not json"), url.clone()),
+        (app().with_saved(""), url.clone()),
+    ] {
+        let p: OAuth = o.clone()
+        use_for(mut p, server)
+        assert p.access_token.is_none() && p.refresh_token.is_none() && p.registration.is_none()
+    }
+}
+
+test "credentials the app was given are not saved" {
+    let o: OAuth = OAuth { server_url: "https://m.example.com", issuer: .Some("https://auth.example.com"), access_token: .Some("at"), ..OAuth.new("http://localhost/cb", "t").with_credentials("https://auth.example.com", "app", .Some("s3cret")) }
+    let saved: str = saved_text(o) ?? ""
+    assert saved.contains("\"client_id\":\"app\"") && !saved.contains("s3cret")
+    let back: OAuth = OAuth.new("http://localhost/cb", "t").with_saved(saved).with_credentials("https://auth.example.com", "app", .Some("s3cret"))
+    use_for(mut back, "https://m.example.com")
+    assert back.access_token == .Some("at")
+}
