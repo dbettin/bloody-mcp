@@ -11,7 +11,7 @@
 <p align="center">
   <a href="https://github.com/dbettin/bloody-mcp/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/dbettin/bloody-mcp/actions/workflows/ci.yml/badge.svg"></a>
   <a href="https://modelcontextprotocol.io/specification/2026-07-28"><img alt="MCP 2026-07-28" src="https://img.shields.io/badge/MCP-2026--07--28-b91c1c"></a>
-  <a href="https://github.com/anomalyco/blood"><img alt="Blood 0.0.23" src="https://img.shields.io/badge/Blood-0.0.23-7f1d1d"></a>
+  <a href="https://github.com/anomalyco/blood"><img alt="Blood 0.0.24" src="https://img.shields.io/badge/Blood-0.0.24-7f1d1d"></a>
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-444"></a>
 </p>
 
@@ -125,7 +125,7 @@ provide { bloody_mcp.ClientHandler.Refuse } {
 
 ## Development
 
-With Blood 0.0.23 and Clang 16 or later:
+With Blood 0.0.24 and Clang 16 or later:
 
 ```sh
 blood test
