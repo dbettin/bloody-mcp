@@ -111,6 +111,10 @@ pub fn Caller.receive<R: std.Json>(mut c: Caller, out: Outgoing, message: str) -
         std.json.Bad { .. } => .None,
     }
     if server.is_some() { c.server = server }
+    // The spec reads a negative `ttlMs` as 0, which is also what a missing one decodes to.
+    if (raw_field(raw, "ttlMs") ?? "").starts_with("-") {
+        response = jsonrpc.Response { outcome: jsonrpc.Outcome.Result { raw: without(raw, ["ttlMs"]) }, ..response }
+    }
     .Result(response.decode_result<R>()?)
 }
 
@@ -207,22 +211,22 @@ pub fn Caller.retry(c: Caller, params: str, needed: InputRequired) -> str needs 
     answers.push("}")
     let out: str = "{\"inputResponses\":$answers"
     if needed.state is .Some(s) { out.push(",\"requestState\":${std.json.encode(s)}") }
-    let rest: str = members(without_input(params))?
+    let rest: str = members(without(params, ["inputResponses", "requestState"]))?
     if rest.trim() != "}" { out.push(",") }
     out.push(rest)
     out
 }
 
-/// `params` without the `inputResponses` and `requestState` of an earlier round.
-priv fn without_input(params: str) -> str {
+/// `object`, a JSON object, without the members `keys`; anything else is returned as it is.
+priv fn without(object: str, keys: Vec<str>) -> str {
     try {
         let out: str = "{"
         let first: bool = true
-        let c: std.json.Cursor = std.json.Cursor.new(params)
+        let c: std.json.Cursor = std.json.Cursor.new(object)
         loop {
             let .Some(f) = c.next_field()? else { break }
             let key: str = f.key_str()?
-            if key == "inputResponses" || key == "requestState" { continue }
+            if keys.contains(key) { continue }
             if !first { out.push(",") }
             first = false
             out.push(std.json.encode(key))
@@ -232,7 +236,7 @@ priv fn without_input(params: str) -> str {
         out.push("}")
         out
     } catch {
-        std.json.Bad { .. } => params.clone(),
+        std.json.Bad { .. } => object.clone(),
     }
 }
 
@@ -371,13 +375,23 @@ priv fn protocol_error(move message: str) -> jsonrpc.Error {
 }
 
 /// `params`, a JSON object, with the 2026-07-28 request `_meta` added in front of its members:
-/// the protocol version, the client capabilities, `info` and the progress token if any.
+/// the protocol version, the client capabilities, `info` and the progress token if any, then
+/// whatever else a `_meta` already in `params` holds.
 priv fn with_request_meta(params: str, info: Implementation, capabilities: str, progress_token: Option<i64>) -> str fails { jsonrpc.Error } {
     let out: str = "{\"_meta\":{\"$META_PROTOCOL_VERSION\":\"$LATEST_PROTOCOL_VERSION\",\"$META_CLIENT_CAPABILITIES\":$capabilities,\"$META_CLIENT_INFO\":"
     out.push(std.json.encode(info))
     if progress_token is .Some(t) { out.push(",\"progressToken\":$t") }
-    out.push("}")
-    let rest: str = members(params)?
+    let own: Option<str> = raw_field(params, "_meta")
+    if own is .Some(meta) {
+        let ours: Vec<str> = [META_PROTOCOL_VERSION, META_CLIENT_CAPABILITIES, META_CLIENT_INFO]
+        if progress_token.is_some() { ours.push("progressToken") }
+        let more: str = members(without(meta, ours))?
+        if more != "}" { out.push(",") }
+        out.push(more)
+    } else {
+        out.push("}")
+    }
+    let rest: str = members(if own.is_some() { without(params, ["_meta"]) } else { params.clone() })?
     if rest.trim() != "}" { out.push(",") }
     out.push(rest)
     out

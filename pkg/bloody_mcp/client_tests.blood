@@ -270,3 +270,29 @@ test "a request that times out is cancelled" {
         assert t.sent[1] == r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1,"reason":"timed out"}}"#
     }
 }
+
+test "a caller's own _meta is merged into the client's, which wins" {
+    let c: Caller = Caller.new(client_info())
+    let ours: str = r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"tester","version":"0.1.0"}"#
+    let params: str = r#"{"name":"t","_meta":{"traceparent":"00-ab","io.modelcontextprotocol/protocolVersion":"1999-01-01","progressToken":"mine"},"x":1}"#
+    assert c.start("tools/call", params)?.message.contains("\"params\":{$ours,\"traceparent\":\"00-ab\",\"progressToken\":\"mine\"},\"name\":\"t\",\"x\":1}")
+    assert c.start("tools/call", params, true)?.message.contains("\"params\":{$ours,\"progressToken\":2,\"traceparent\":\"00-ab\"},\"name\":\"t\",\"x\":1}")
+    assert c.start("tools/list", r#"{"_meta":{}}"#)?.message.contains("\"params\":{$ours}}")
+    let refused: bool = try { let _ = c.start("tools/list", r#"{"_meta":7}"#)?; false } catch { jsonrpc.Error { kind, .. } => kind == .InvalidRequest }
+    assert refused
+}
+
+test "a negative ttlMs reads as 0" {
+    provide { ClientHandler.Refuse } {
+        let c: Client<Script> = Client.new(Script {
+            sent: [],
+            replies: [
+                r#"{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"a","inputSchema":{}}],"ttlMs":-1,"cacheScope":"public"}}"#,
+                r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[],"ttlMs":5000}}"#,
+            ],
+        }, client_info())
+        let page: ListToolsResult = c.list_tools()?
+        assert page.ttl_ms == 0 && page.tools.len() == 1 && page.cache_scope == "public"
+        assert c.list_tools()?.ttl_ms == 5000
+    }
+}
