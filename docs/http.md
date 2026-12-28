@@ -77,7 +77,7 @@ provide {
 
 The function needs `http.SseHub`; provide `http.SseHub.Memory(http.SseHubConfig {})` at the program root. List every public host name in `allowed_hosts`, or requests to it get `403`.
 
-To run handlers on workers instead, provide `bloody_mcp.http.Lane(options)` as the `http.WorkerLane` and fork `bloody_mcp.http.run_requests(options)` in the same scope as the server. Call `bloody_mcp.http.stop_requests()` when the server returns, so the workers end. `Handler.watch` runs only if you also fork `bloody_mcp.watch_changes`.
+To run handlers on workers instead, provide `bloody_mcp.http.Lane(options)` as the `http.WorkerLane` and fork `bloody_mcp.http.run_requests(options)` in the same scope as the server. Provide `bloody_mcp.http.HangUps` around the `http.serve_exchange` call, or a client that hangs up doesn't cancel its request. Call `bloody_mcp.http.stop_requests()` when the server returns, so the workers end. `Handler.watch` runs only if you also fork `bloody_mcp.watch_changes`.
 
 `bloody_mcp.http.answer` answers a single request body without a server, which is how the tests drive it.
 

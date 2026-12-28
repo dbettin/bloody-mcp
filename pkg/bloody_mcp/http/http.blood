@@ -349,7 +349,12 @@ priv fn serve_on(listener: std.os.Fd, options: Options) needs { bloody_mcp.Handl
                 workers.join_ok()
             }
             let tick: u64 = std.num.min(Hooks.tick_ms() ?? RELAY_MS, RELAY_MS)
-            http.serve_exchange_on(listener, http.ServeOptions { tick_ms: .Some(tick) })?
+            let served: http.ServeOptions = http.ServeOptions { tick_ms: .Some(tick) }
+            if options.workers == 0 {
+                http.serve_exchange_on(listener, served)?
+            } else {
+                provide { HangUps } { http.serve_exchange_on(listener, served)? }
+            }
         }
     }
 }

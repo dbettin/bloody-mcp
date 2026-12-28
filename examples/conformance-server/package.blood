@@ -9,5 +9,7 @@ Package {
         Dep { name: "bloody_mcp.ext.events", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "bloody_mcp.ext.apps", caps: [.Clock, .Random, .Scheduler] }
         Dep { name: "bloody_mcp.http", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "jsonrpc", source: .Blood }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]
 }
