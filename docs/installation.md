@@ -21,22 +21,28 @@ blood pkg add github:dbettin/bloody-mcp --branch=main --path=pkg/bloody_mcp/stdi
 
 ## HTTP
 
-The first time you add `bloody_mcp.http`, `blood pkg add` stops and prints the `grants` that Blood's `http` package needs. Paste them into `package.blood` and run the same command again:
+HTTP projects also need Blood's `http` package. Add it first: `blood pkg add http` stops and prints the `grants` its own dependencies need.
+
+```sh
+blood pkg add http \
+  --caps=.Clock --caps=.Fs --caps=.Net --caps=.Process --caps=.Random --caps=.Scheduler
+```
+
+Paste the grants inside `Package { ... }` in `package.blood`, next to `deps`, and run the command again:
+
+```rust
+grants: [
+    Grant { via: ["http", "schedule"], caps: [.Clock] }
+    Grant { via: ["http", "tls"], caps: [.Fs] }
+    Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+]
+```
+
+Then add `bloody_mcp.http`:
 
 ```sh
 blood pkg add github:dbettin/bloody-mcp --branch=main --path=pkg/bloody_mcp/http --name=bloody_mcp.http \
   --caps=.Clock --caps=.Fs --caps=.Net --caps=.Process --caps=.Random --caps=.Scheduler
-```
-
-The grants go inside `Package { ... }`, next to `deps`:
-
-```rust
-grants: [
-    Grant { via: ["bloody_mcp.http", "http"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
-    Grant { via: ["bloody_mcp.http", "http", "schedule"], caps: [.Clock] }
-    Grant { via: ["bloody_mcp.http", "tls"], caps: [.Fs] }
-    Grant { via: ["bloody_mcp.http", "http", "tls.io"], caps: [.Fs, .Net] }
-]
 ```
 
 ## Extensions

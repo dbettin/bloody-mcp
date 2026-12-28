@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Installs the SDK into a new project with the `blood pkg add` commands in the README and
-# docs/installation.md, pointed at this checkout, and checks the README's server against it.
+# docs/installation.md, pointed at this checkout, and checks the README's server and an HTTP client.
 # Inside this workspace Blood doesn't check the capabilities packages grant each other; here it
 # does.
 set -euo pipefail
@@ -65,4 +65,8 @@ print("namespace app\n\n" + server[:server.index("pub fn main")] + main[main.ind
 EOF
   blood check
 done
-echo "install: the documented install commands and server check against $rev"
+
+# An HTTP client, which names the `http` package's own types.
+sed 's/^namespace http_client/namespace app/' "$root/examples/http-client/main.blood" > main.blood
+blood check
+echo "install: the documented install commands, server and HTTP client check against $rev"

@@ -10,4 +10,4 @@ That serves the handler `Notes` at `http://127.0.0.1:8000/mcp`. `serve_parallel`
 
 HTTPS and token signatures use Blood's own cryptography, which is pre-alpha and unaudited. See [SECURITY.md](https://github.com/dbettin/bloody-mcp/blob/main/SECURITY.md).
 
-Install it with the command in [Installation](https://github.com/dbettin/bloody-mcp/blob/main/docs/installation.md#http). Guides: [HTTP and authorization](https://github.com/dbettin/bloody-mcp/blob/main/docs/http.md), [Clients](https://github.com/dbettin/bloody-mcp/blob/main/docs/clients.md#over-http).
+Install it with the commands in [Installation](https://github.com/dbettin/bloody-mcp/blob/main/docs/installation.md#http). Guides: [HTTP and authorization](https://github.com/dbettin/bloody-mcp/blob/main/docs/http.md), [Clients](https://github.com/dbettin/bloody-mcp/blob/main/docs/clients.md#over-http).
