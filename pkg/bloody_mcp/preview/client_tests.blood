@@ -1,0 +1,183 @@
+namespace bloody_mcp.preview
+
+priv const LOOKUP: str = r#"{"type":"object","properties":{"title":{"type":"string"}},"required":["title"]}"#
+
+priv fn lookup_tool() -> Tool {
+    Tool.new("lookup", "Looks up a book", r#"{"type":"object"}"#, LOOKUP)
+}
+
+test "a typed result is checked against the pinned output schema and its own schema" {
+    let ok: Called = check_result(lookup_tool(), r#"{"resultType":"complete","result":{"title":"Dune"},"resultSchema":{"type":"object","properties":{"title":{"type":"string"}},"required":["title"]}}"#)?
+    assert ok == Called { value: r#"{"title":"Dune"}"#, schema: LOOKUP, is_error: false }
+    assert (try check_result(lookup_tool(), r#"{"result":{"name":"Dune"},"resultSchema":{}}"#)).is_err()
+    assert (try check_result(lookup_tool(), r#"{"result":{"title":"Dune"},"resultSchema":{"type":"object","required":["isbn"]}}"#)).is_err()
+    assert (try check_result(lookup_tool(), r#"{"result":{"title":"Dune"}}"#)).is_err()
+    assert (try check_result(lookup_tool(), r#"{"resultSchema":{}}"#)).is_err()
+    assert (try check_result(lookup_tool(), r#"{"result":{"title":"Dune"},"resultSchema":{},"content":[]}"#)).is_err()
+    assert (try check_result(lookup_tool(), r#"{"result":{"title":"Dune"},"resultSchema":true}"#)).is_err()
+}
+
+test "a null result, references into the output schema's id, and the stale marker are read" {
+    let side_effect: Tool = Tool.new("ping", "Pings", r#"{"type":"object"}"#, r#"{"type":"null"}"#)
+    assert check_result(side_effect, r#"{"result":null,"resultSchema":{"type":"null"}}"#)?.value == "null"
+    let report: Tool = Tool.new("report", "Rows", r#"{"type":"object"}"#, r##"{"$id":"urn:example:report","$defs":{"Rows":{"type":"array","items":{"type":"integer"}}},"anyOf":[{"$ref":"#/$defs/Rows"},{"type":"string"}]}"##)
+    let rows: Called = check_result(report, r##"{"result":[1,2],"resultSchema":{"$ref":"urn:example:report#/$defs/Rows"},"_meta":{"io.modelcontextprotocol/stale":true}}"##)?
+    assert rows.stale
+    assert (try check_result(report, r##"{"result":["x"],"resultSchema":{"$ref":"urn:example:report#/$defs/Rows"}}"##)).is_err()
+}
+
+test "an execution error must be a string with the string schema" {
+    let failed: Called = check_result(lookup_tool(), r#"{"isError":true,"result":"No such book","resultSchema":{"type":"string"}}"#)?
+    assert failed.is_error && failed.text() == .Some("No such book")
+    assert (try check_result(lookup_tool(), r#"{"isError":true,"result":{"code":1},"resultSchema":{"type":"string"}}"#)).is_err()
+    assert (try check_result(lookup_tool(), r#"{"isError":true,"result":"x","resultSchema":{}}"#)).is_err()
+}
+
+test "a string result reads back as its text" {
+    let log: Called = check_result(Tool.new("build", "Builds", r#"{"type":"object"}"#, STRING_SCHEMA), r#"{"result":"Build failed.\nMissing file: main.ts","resultSchema":{"type":"string"}}"#)?
+    assert log.text() == .Some("Build failed.\nMissing file: main.ts")
+}
+
+test "a listed tool needs object schemas and a well-formed tag" {
+    assert (try check_tools(ListToolsResult { tools: [lookup_tool()] })).is_ok()
+    assert (try check_tools(ListToolsResult { tools: [Tool { output_schema: "true", ..lookup_tool() }] })).is_err()
+    assert (try check_tools(ListToolsResult { tools: [lookup_tool().with_version_tag("not valid")] })).is_err()
+    assert call_meta(lookup_tool()) == ""
+    assert call_meta(lookup_tool().with_version_tag("v1")) == r#""io.modelcontextprotocol/versionTag":"v1""#
+}
+
+// ---------------------------------------------------------------------------------------------
+// A client and server in process
+// ---------------------------------------------------------------------------------------------
+
+/// A shelf whose `publish` tool changes between editions.
+priv layer Edition(n: u64): Tools {
+    fn list_tools(_cursor: Option<str>, mut _ctx: bloody_mcp.Context) -> ListToolsResult fails { jsonrpc.RpcError } {
+        let description: str = if n == 1 { "Publishes a report" } else { "Publishes a report to a destination" }
+        ListToolsResult { tools: [Tool.new("publish", description, r#"{"type":"object"}"#, STRING_SCHEMA)] }
+    }
+
+    fn call_tool(params: bloody_mcp.CallToolParams, mut _ctx: bloody_mcp.Context) -> ToolResult fails { jsonrpc.RpcError } {
+        if params.name != "publish" { fail bloody_mcp.unknown_tool(params.name) }
+        ToolResult.text("published")
+    }
+}
+
+/// Answers each message with the server at the next edition in `editions`, so a test can
+/// change the tool between listing and calling.
+priv struct Rolling {
+    editions: Vec<u64>
+    sent: Vec<str> = []
+    replies: Vec<str> = []
+}
+
+impl bloody_mcp.Transport for Rolling {
+    fn send(mut t: Rolling, message: str) fails { std.sys.IoError } {
+        t.sent.push(message.clone())
+        let n: u64 = (try t.editions.remove(0)).ok() ?? 1
+        let out: std.bytes.Bytes = std.bytes.Bytes.new()
+        let handled: bloody_mcp.Handled = provide { std.sys.Clock.Fixed, Library, Edition(n), Revision(Options {}) } { bloody_mcp.handle(message, mut out) }
+        if !(handled is .Notification) { t.replies.push(out.to_str() ?? "") }
+    }
+
+    fn receive(mut t: Rolling, _timeout: Option<std.time.Duration>) -> Option<str> fails { std.sys.IoError } {
+        (try t.replies.remove(0)).ok()
+    }
+}
+
+priv fn rolling(editions: Vec<u64>) -> bloody_mcp.Client<Rolling> {
+    bloody_mcp.Client.new(Rolling { editions: editions.clone() }, bloody_mcp.Implementation { name: "tester", version: "0.1.0" }).with_protocol_version(PROTOCOL_VERSION)
+}
+
+test "a client lists at 2027-03-30, pins the tool and sends its tag with the call" {
+    provide { bloody_mcp.ClientHandler.Refuse } {
+        let c: bloody_mcp.Client<Rolling> = rolling([1, 1])
+        let page: ListToolsResult = list_tools(mut c)?
+        let publish: Tool = page.tools[0].clone()
+        assert publish.version_tag.is_some()
+        let called: Called = call_tool(mut c, publish)?
+        assert called.text() == .Some("published") && !called.stale && !called.is_error
+        let sent: Vec<str> = c.into_transport().sent
+        assert sent[0].contains(r#""io.modelcontextprotocol/protocolVersion":"2027-03-30""#)
+        assert sent[1].contains("\"io.modelcontextprotocol/versionTag\":${std.json.encode(publish.version_tag ?? "")}")
+        assert !sent[0].contains("versionTag")
+    }
+}
+
+test "a call prepared before the tool changed is refused, and the client can tell why" {
+    provide { bloody_mcp.ClientHandler.Refuse } {
+        let c: bloody_mcp.Client<Rolling> = rolling([1, 2, 2, 2])
+        let before: Tool = list_tools(mut c)?.tools[0].clone()
+        let refused: bool = try {
+            let _ = call_tool(mut c, before)?
+            false
+        } catch {
+            jsonrpc.Error { code, kind, message, data, at } => is_version_tag_mismatch(jsonrpc.Error { code, kind, message, data, at }),
+            std.sys.IoError { .. } => false,
+        }
+        assert refused
+        let after: Tool = list_tools(mut c)?.tools[0].clone()
+        assert after.version_tag != before.version_tag
+        assert call_tool(mut c, after)?.text() == .Some("published")
+    }
+}
+
+test "a stable client keeps working against the same server" {
+    provide { bloody_mcp.ClientHandler.Refuse } {
+        let c: bloody_mcp.Client<Rolling> = bloody_mcp.Client.new(Rolling { editions: [1, 1] }, bloody_mcp.Implementation { name: "old", version: "1.0.0" })
+        let tools: bloody_mcp.ListToolsResult = c.list_tools()?
+        assert tools.tools[0].name == "publish" && tools.tools[0].output_schema == ""
+        assert c.call_tool("publish")?.content == [bloody_mcp.Content.text("published")]
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Streamable HTTP
+// ---------------------------------------------------------------------------------------------
+
+priv fn http_call(tag_meta: str) -> str {
+    let meta: str = if tag_meta.is_empty() { "" } else { ",\"$META_VERSION_TAG\":${std.json.encode(tag_meta)}" }
+    "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"publish\",\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2027-03-30\",\"io.modelcontextprotocol/clientCapabilities\":{}$meta}}}"
+}
+
+priv fn http_req(body: str) -> http.TestReq {
+    http.TestReq.post("/mcp")
+        .header("MCP-Protocol-Version", "2027-03-30")
+        .header("Mcp-Method", "tools/call")
+        .header("Mcp-Name", "publish")
+        .header("Accept", "application/json, text/event-stream")
+        .body_json(body)
+}
+
+test "over HTTP the tag header must match the body, and a refusal is 409" {
+    provide {
+        std.sys.Clock.Fixed, std.sys.Random.Fixed,
+        Library, Edition(2), Revision(Options {}),
+        http.SseHub.Memory(http.SseHubConfig {}),
+        bloody_mcp.http.Tokens.None, bloody_mcp.http.Runner.Pool,
+        bloody_mcp.http.Fanout.None, bloody_mcp.http.Listeners.Local, bloody_mcp.http.Hooks.None,
+        bloody_mcp.http.Endpoint(bloody_mcp.http.Options {}),
+        VersionTags("/mcp"),
+    } {
+        let srv: http.TestServer = http.TestServer.new()?
+        let lookup: bloody_mcp.Context = bloody_mcp.Context.new()
+        let current: str = (find_tool(Options {}, "publish", mut lookup) ?? Tool.new("", "", "", "")).version_tag ?? ""
+        lookup.close()
+
+        let ok = srv.call(http_req(http_call(current)).header(VERSION_TAG_HEADER, current))
+        assert ok.status == 200
+        assert ok.body_text()?.contains(r#""result":"published""#)
+
+        let old = srv.call(http_req(http_call("sha256:old")).header(VERSION_TAG_HEADER, "sha256:old"))
+        assert old.status == 409
+        assert old.body_text()? == r#"{"jsonrpc":"2.0","error":{"code":-32030,"message":"Version tag mismatch"},"id":5}"#
+
+        let differs = srv.call(http_req(http_call(current)).header(VERSION_TAG_HEADER, "sha256:other"))
+        assert differs.status == 400
+        assert differs.body_text()?.contains(r#""code":-32020"#)
+        assert srv.call(http_req(http_call(current))).status == 400
+        assert srv.call(http_req(http_call("")).header(VERSION_TAG_HEADER, current)).status == 400
+        assert srv.call(http_req(http_call(current)).header(VERSION_TAG_HEADER, "a, b")).status == 400
+        assert srv.call(http_req(http_call(""))).status == 200
+    }
+}

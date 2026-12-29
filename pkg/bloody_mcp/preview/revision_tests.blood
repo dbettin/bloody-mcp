@@ -1,0 +1,218 @@
+namespace bloody_mcp.preview
+
+priv layer Library: bloody_mcp.Handler {
+    fn info() -> bloody_mcp.ServerInfo {
+        bloody_mcp.ServerInfo {
+            implementation: bloody_mcp.Implementation { name: "library", version: "1.0.0" },
+            capabilities: bloody_mcp.ServerCapabilities {}.with_tools().with_prompts().with_resources(),
+        }
+    }
+
+    fn list_prompts(_cursor: Option<str>, mut _ctx: bloody_mcp.Context) -> bloody_mcp.ListPromptsResult fails { jsonrpc.RpcError } {
+        bloody_mcp.ListPromptsResult { prompts: [bloody_mcp.Prompt { name: "summarize", description: .Some("Summarize a book") }] }
+    }
+
+    fn get_prompt(params: bloody_mcp.GetPromptParams, mut _ctx: bloody_mcp.Context) -> bloody_mcp.GetPromptResult fails { jsonrpc.RpcError } {
+        if params.name != "summarize" { fail bloody_mcp.unknown_prompt(params.name) }
+        bloody_mcp.GetPromptResult { messages: [bloody_mcp.PromptMessage.user("Summarize it")] }
+    }
+
+    fn list_resource_templates(_cursor: Option<str>, mut _ctx: bloody_mcp.Context) -> bloody_mcp.ListResourceTemplatesResult fails { jsonrpc.RpcError } {
+        bloody_mcp.ListResourceTemplatesResult { resource_templates: [bloody_mcp.ResourceTemplate { uri_template: "book://{id}", name: "book" }] }
+    }
+
+    fn read_resource(params: bloody_mcp.ReadResourceParams, mut _ctx: bloody_mcp.Context) -> bloody_mcp.ReadResourceResult fails { jsonrpc.RpcError } {
+        bloody_mcp.ReadResourceResult { contents: [bloody_mcp.ResourceContents.text(params.uri.clone(), "A book")] }
+    }
+}
+
+priv const BOOK_SCHEMA: str = r#"{"type":"object","properties":{"title":{"type":"string"},"pages":{"type":"integer"}},"required":["title","pages"]}"#
+
+@derive(std.Json)
+priv struct Book {
+    title: str
+    pages: u64
+}
+
+priv layer Shelf: Tools {
+    fn list_tools(_cursor: Option<str>, mut _ctx: bloody_mcp.Context) -> ListToolsResult fails { jsonrpc.RpcError } {
+        ListToolsResult {
+            tools: [
+                Tool.new("lookup", "Looks up a book", r#"{"type":"object","properties":{"id":{"type":"string"}}}"#, BOOK_SCHEMA),
+                Tool.new("blurb", "A book's blurb", r#"{"type":"object"}"#, STRING_SCHEMA).with_version_tag("blurb:v2"),
+                Tool.new("broken", "Returns the wrong shape", r#"{"type":"object"}"#, BOOK_SCHEMA),
+                Tool.new("query", "Runs a query", r#"{"type":"object"}"#, "{}"),
+            ],
+        }
+    }
+
+    fn call_tool(params: bloody_mcp.CallToolParams, mut _ctx: bloody_mcp.Context) -> ToolResult fails { jsonrpc.RpcError } {
+        match params.name {
+            "lookup" => if params.arguments.contains("missing") { ToolResult.error("No such book") } else { ToolResult.of(Book { title: "Dune", pages: 412 }) },
+            "blurb" => ToolResult.text("Line one.\nLine two."),
+            "broken" => ToolResult.of(Book { title: "Dune", pages: 412 }).with_schema(STRING_SCHEMA),
+            "query" => ToolResult.value("[]").with_schema(r#"{"type":"array","items":{"type":"object","properties":{"id":{"type":"integer"}}}}"#),
+            _ => fail bloody_mcp.unknown_tool(params.name),
+        }
+    }
+
+    fn compatible(_method: str, name: str, pinned: str) -> bool {
+        name == "blurb" && pinned == "blurb:v1"
+    }
+}
+
+/// A request for `method` at `version` with `params` members (no braces) and `_meta` members
+/// `meta` added after the required ones.
+priv fn request(version: str, method: str, params: str, meta: str) -> str {
+    let m: str = "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"$version\",\"io.modelcontextprotocol/clientCapabilities\":{}"
+    if !meta.is_empty() { m.push(","); m.push(meta) }
+    m.push("}")
+    let p: str = if params.is_empty() { m.clone() } else { "$params,$m" }
+    "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$method\",\"params\":{$p}}"
+}
+
+priv fn answer(options: Options, message: str) -> str needs { std.sys.Clock } {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    provide { Library, Shelf, Revision(options) } {
+        let _ = bloody_mcp.handle(std.bytes.of_str(message), mut out)
+    }
+    out.to_str() ?? ""
+}
+
+priv fn call(options: Options, version: str, tool: str, meta: str) -> str needs { std.sys.Clock } {
+    answer(options, request(version, "tools/call", "\"name\":\"$tool\"", meta))
+}
+
+priv fn tag(name: str) -> str needs { std.sys.Clock } {
+    let listed: str = answer(Options {}, request(PROTOCOL_VERSION, "tools/list", "", ""))
+    let tools: ListToolsResult = try {
+        std.json.decode_bytes<ListToolsResult>(std.json.Cursor.new(listed).field("result")?.raw()?)?
+    } catch {
+        std.json.Bad { .. } => ListToolsResult {},
+    }
+    for t in tools.tools {
+        if t.name == name { return t.version_tag.clone() ?? "" }
+    }
+    ""
+}
+
+test "discovery and version errors list both revisions" {
+    provide { std.sys.Clock.Fixed } {
+        assert answer(Options {}, request(PROTOCOL_VERSION, "server/discover", "", "")).contains(r#""supportedVersions":["2027-03-30","2026-07-28"]"#)
+        assert answer(Options {}, request("2026-07-28", "server/discover", "", "")).contains(r#""supportedVersions":["2027-03-30","2026-07-28"]"#)
+        let old: str = answer(Options {}, request("2025-11-25", "tools/list", "", ""))
+        assert old.contains(r#""code":-32022"#)
+        assert old.contains(r#""supported":["2027-03-30","2026-07-28"]"#)
+    }
+}
+
+test "2027-03-30 lists every tool with its output schema and a version tag" {
+    provide { std.sys.Clock.Fixed } {
+        let listed: str = answer(Options {}, request(PROTOCOL_VERSION, "tools/list", "", ""))
+        assert listed.contains(r#"{"name":"lookup","description":"Looks up a book","inputSchema":{"type":"object","properties":{"id":{"type":"string"}}},"outputSchema":{"type":"object","properties":{"title":{"type":"string"},"pages":{"type":"integer"}},"required":["title","pages"]},"versionTag":"sha256:"#)
+        assert listed.contains(r#""outputSchema":{"type":"string"},"versionTag":"blurb:v2""#)
+        assert listed.contains(r#""name":"query","description":"Runs a query","inputSchema":{"type":"object"},"outputSchema":{},"versionTag":"#)
+        assert tag("lookup") == tag("lookup")
+        assert tag("lookup") != tag("broken")
+    }
+}
+
+test "2026-07-28 lists the same tools without tags, keeping only object output schemas" {
+    provide { std.sys.Clock.Fixed } {
+        let listed: str = answer(Options {}, request("2026-07-28", "tools/list", "", ""))
+        assert !listed.contains("versionTag")
+        assert listed.contains(r#"{"name":"lookup","description":"Looks up a book","inputSchema":{"type":"object","properties":{"id":{"type":"string"}}},"outputSchema":{"type":"object""#)
+        assert listed.contains(r#"{"name":"blurb","description":"A book's blurb","inputSchema":{"type":"object"}}"#)
+    }
+}
+
+test "2027-03-30 calls return one typed result with its schema" {
+    provide { std.sys.Clock.Fixed } {
+        let book: str = call(Options {}, PROTOCOL_VERSION, "lookup", "")
+        assert book.contains(r#""result":{"title":"Dune","pages":412},"resultSchema":{"type":"object","properties":{"title":{"type":"string"},"pages":{"type":"integer"}},"required":["title","pages"]}"#)
+        assert !book.contains("content")
+        assert call(Options {}, PROTOCOL_VERSION, "blurb", "").contains(r#""result":"Line one.\nLine two.","resultSchema":{"type":"string"}"#)
+        assert call(Options {}, PROTOCOL_VERSION, "query", "").contains(r#""result":[],"resultSchema":{"type":"array""#)
+        let failed: str = answer(Options {}, request(PROTOCOL_VERSION, "tools/call", r#""name":"lookup","arguments":{"id":"missing"}"#, ""))
+        assert failed.contains(r#""isError":true,"result":"No such book","resultSchema":{"type":"string"}"#)
+        assert call(Options {}, PROTOCOL_VERSION, "nope", "").contains(r#""code":-32602"#)
+        let broken: str = call(Options {}, PROTOCOL_VERSION, "broken", "")
+        assert broken.contains(r#""code":-32603"#)
+        assert !broken.contains("Dune")
+    }
+}
+
+test "2026-07-28 calls get the same values as content and structured content" {
+    provide { std.sys.Clock.Fixed } {
+        assert call(Options {}, "2026-07-28", "lookup", "").contains(r#""content":[{"type":"text","text":"{\"title\":\"Dune\",\"pages\":412}"}],"structuredContent":{"title":"Dune","pages":412}"#)
+        let blurb: str = call(Options {}, "2026-07-28", "blurb", "")
+        assert blurb.contains(r#""content":[{"type":"text","text":"Line one.\nLine two."}]"#)
+        assert !blurb.contains("structuredContent")
+        assert !blurb.contains("resultSchema")
+    }
+}
+
+test "a call prepared with the current tag runs, an outdated one is refused before it runs" {
+    provide { std.sys.Clock.Fixed } {
+        let current: str = tag("lookup")
+        let ok: str = call(Options {}, PROTOCOL_VERSION, "lookup", "\"$META_VERSION_TAG\":${std.json.encode(current)}")
+        assert ok.contains(r#""result":{"title":"Dune""#)
+        assert !ok.contains(META_STALE)
+        let old: str = call(Options {}, PROTOCOL_VERSION, "lookup", "\"$META_VERSION_TAG\":\"sha256:old\"")
+        assert old == r#"{"jsonrpc":"2.0","error":{"code":-32030,"message":"Version tag mismatch"},"id":1}"#
+        assert call(Options {}, PROTOCOL_VERSION, "gone", "\"$META_VERSION_TAG\":\"x1\"").contains(r#""code":-32030"#)
+        assert call(Options {}, PROTOCOL_VERSION, "lookup", "\"$META_VERSION_TAG\":\"has space\"").contains(r#""code":-32602"#)
+        assert call(Options {}, PROTOCOL_VERSION, "lookup", "\"$META_VERSION_TAG\":7").contains(r#""code":-32602"#)
+    }
+}
+
+test "compatible and stale-policy calls run once and are marked stale" {
+    provide { std.sys.Clock.Fixed } {
+        let compatible: str = call(Options {}, PROTOCOL_VERSION, "blurb", "\"$META_VERSION_TAG\":\"blurb:v1\"")
+        assert compatible.contains(r#""_meta":{"io.modelcontextprotocol/serverInfo":{"name":"library","version":"1.0.0"},"io.modelcontextprotocol/stale":true}"#)
+        assert compatible.contains(r#""result":"Line one.\nLine two.""#)
+        let stale: str = call(Options { tags: .Stale }, PROTOCOL_VERSION, "lookup", "\"$META_VERSION_TAG\":\"sha256:old\"")
+        assert stale.contains(r#""io.modelcontextprotocol/stale":true"#)
+        assert stale.contains(r#""result":{"title":"Dune""#)
+        let ignored: str = call(Options { tags: .Ignore }, PROTOCOL_VERSION, "lookup", "\"$META_VERSION_TAG\":\"sha256:old\"")
+        assert !ignored.contains(META_STALE)
+        assert ignored.contains(r#""result":{"#)
+    }
+}
+
+test "a missing tag is refused only when required, and never on an earlier revision" {
+    provide { std.sys.Clock.Fixed } {
+        assert call(Options {}, PROTOCOL_VERSION, "lookup", "").contains(r#""result":{"#)
+        assert call(Options { require_tags: true }, PROTOCOL_VERSION, "lookup", "").contains(r#""code":-32030"#)
+        assert call(Options { require_tags: true, tags: .Stale }, PROTOCOL_VERSION, "lookup", "").contains(r#""io.modelcontextprotocol/stale":true"#)
+        let legacy: str = call(Options { require_tags: true }, "2026-07-28", "lookup", "\"$META_VERSION_TAG\":\"sha256:old\"")
+        assert legacy.contains(r#""structuredContent":{"title":"Dune""#)
+    }
+}
+
+test "prompts, templates and reads carry and check tags too" {
+    provide { std.sys.Clock.Fixed } {
+        let prompts: str = answer(Options {}, request(PROTOCOL_VERSION, "prompts/list", "", ""))
+        let expected: str = prompt_tag(bloody_mcp.Prompt { name: "summarize", description: .Some("Summarize a book") })
+        assert prompts.contains("{\"name\":\"summarize\",\"description\":\"Summarize a book\",\"versionTag\":${std.json.encode(expected)}}")
+        assert answer(Options {}, request(PROTOCOL_VERSION, "prompts/get", r#""name":"summarize""#, "\"$META_VERSION_TAG\":${std.json.encode(expected)}")).contains("Summarize it")
+        assert answer(Options {}, request(PROTOCOL_VERSION, "prompts/get", r#""name":"summarize""#, "\"$META_VERSION_TAG\":\"p0\"")).contains(r#""code":-32030"#)
+
+        let templates: str = answer(Options {}, request(PROTOCOL_VERSION, "resources/templates/list", "", ""))
+        let book: str = template_tag(bloody_mcp.ResourceTemplate { uri_template: "book://{id}", name: "book" })
+        assert templates.contains("\"versionTag\":${std.json.encode(book)}")
+        assert answer(Options {}, request(PROTOCOL_VERSION, "resources/read", r#""uri":"book://42""#, "\"$META_VERSION_TAG\":${std.json.encode(book)}")).contains("A book")
+        assert answer(Options {}, request(PROTOCOL_VERSION, "resources/read", r#""uri":"book://42""#, "\"$META_VERSION_TAG\":\"r0\"")).contains(r#""code":-32030"#)
+        assert answer(Options {}, request(PROTOCOL_VERSION, "resources/read", r#""uri":"other://42""#, "\"$META_VERSION_TAG\":${std.json.encode(book)}")).contains(r#""code":-32030"#)
+        assert answer(Options { require_tags: true }, request(PROTOCOL_VERSION, "resources/read", r#""uri":"book://42""#, "")).contains("A book")
+    }
+}
+
+test "templates match the URIs they expand to" {
+    assert template_matches("book://{id}", "book://42")
+    assert !template_matches("book://{id}", "book://42/pages")
+    assert template_matches("file:///{+path}", "file:///a/b/c.txt")
+    assert template_matches("weather://{city}/today", "weather://london/today")
+    assert !template_matches("weather://{city}/today", "weather:///today")
+    assert !template_matches("book://{id}", "film://42")
+}

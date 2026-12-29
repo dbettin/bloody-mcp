@@ -1,0 +1,612 @@
+/// Server Cards (SEP-2127): a public JSON document that tells a client what a remote MCP server
+/// is and where to connect, served before any MCP connection exists.
+///
+/// A server hosts its card at `<MCP URL>/server-card`, and a domain lists its cards in an AI
+/// Catalog at `/.well-known/ai-catalog.json`. [[Serve]] answers both above any `http.Exchange`,
+/// such as `bloody_mcp.http.Endpoint`, with the CORS, caching and `ETag` headers the extension asks for.
+/// [[fetch_catalog]] and [[fetch_card]] read them on the client side.
+///
+/// Cards are advisory: a client prefers what `server/discover` reports once it connects.
+namespace bloody_mcp.ext.cards
+
+/// The extension identifier.
+pub const EXTENSION_ID: str = "io.modelcontextprotocol/server-card"
+/// The JSON Schema every card names in `$schema`.
+pub const CARD_SCHEMA: str = "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json"
+/// The media type of a Server Card.
+pub const CARD_TYPE: str = "application/mcp-server-card+json"
+/// The media type of an AI Catalog.
+pub const CATALOG_TYPE: str = "application/ai-catalog+json"
+/// Where a domain publishes its AI Catalog.
+pub const CATALOG_PATH: str = "/.well-known/ai-catalog.json"
+/// The suffix a card's location adds to the MCP endpoint's URL.
+pub const CARD_SUFFIX: str = "/server-card"
+
+// ---------------------------------------------------------------------------------------------
+// The card
+// ---------------------------------------------------------------------------------------------
+
+/// A value a user supplies or a card presets, for a remote's URL variables and headers.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct Input {
+    @std.Json(omit_empty: true)
+    pub description: Option<str> = .None
+    @std.Json(omit_empty: true)
+    pub is_required: Option<bool> = .None
+    @std.Json(omit_empty: true)
+    pub is_secret: Option<bool> = .None
+    /// `"string"`, `"number"`, `"boolean"` or `"filepath"`.
+    @std.Json(omit_empty: true)
+    pub format: Option<str> = .None
+    @std.Json(rename: "default", omit_empty: true)
+    pub default_value: Option<str> = .None
+    @std.Json(omit_empty: true)
+    pub placeholder: Option<str> = .None
+    /// A preset value the user can't change. `{name}` refers to the input's own variables.
+    @std.Json(omit_empty: true)
+    pub value: Option<str> = .None
+    @std.Json(omit_empty: true)
+    pub choices: Vec<str> = []
+}
+
+/// An HTTP header a remote requires or accepts (`KeyValueInput` in the schema).
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct Header {
+    pub name: str
+    @std.Json(omit_empty: true)
+    pub description: Option<str> = .None
+    @std.Json(omit_empty: true)
+    pub is_required: Option<bool> = .None
+    @std.Json(omit_empty: true)
+    pub is_secret: Option<bool> = .None
+    @std.Json(omit_empty: true)
+    pub format: Option<str> = .None
+    @std.Json(rename: "default", omit_empty: true)
+    pub default_value: Option<str> = .None
+    @std.Json(omit_empty: true)
+    pub placeholder: Option<str> = .None
+    @std.Json(omit_empty: true)
+    pub value: Option<str> = .None
+    @std.Json(omit_empty: true)
+    pub choices: Vec<str> = []
+    /// Variables that `{name}` placeholders in `value` refer to.
+    @std.Json(omit_empty: true)
+    pub variables: Map<str, Input> = Map.new()
+}
+
+/// A header the user must supply, such as an API key: required, and secret when `secret`.
+pub fn Header.required(name: str, description: str, secret: bool) -> Header {
+    Header { name: name.clone(), description: .Some(description.clone()), is_required: .Some(true), is_secret: if secret { .Some(true) } else { .None } }
+}
+
+/// Where and how to connect to the server over HTTP.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct Remote {
+    /// `"streamable-http"` or `"sse"`.
+    @std.Json(rename: "type")
+    pub kind: str = "streamable-http"
+    /// The endpoint, possibly with `{name}` placeholders from `variables`.
+    pub url: str
+    @std.Json(omit_empty: true)
+    pub headers: Vec<Header> = []
+    @std.Json(omit_empty: true)
+    pub variables: Map<str, Input> = Map.new()
+    @std.Json(omit_empty: true)
+    pub supported_protocol_versions: Vec<str> = []
+    /// A JSON object from extension identifiers to information a client needs before
+    /// connecting; empty means absent. It does not say which extensions the server supports.
+    @std.Json(raw: true, omit_empty: true)
+    pub extensions_info: str = ""
+}
+
+/// A Streamable HTTP remote at `url` that speaks the protocol versions this SDK speaks.
+pub fn Remote.streamable_http(url: str) -> Remote {
+    Remote { url: url.clone(), supported_protocol_versions: [bloody_mcp.LATEST_PROTOCOL_VERSION] }
+}
+
+/// The remote with `header` added.
+pub fn Remote.with_header(move r: Remote, header: Header) -> Remote {
+    let headers: Vec<Header> = r.headers.clone()
+    headers.push(header.clone())
+    Remote { headers, ..r }
+}
+
+/// Where the server's source lives.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct Repository {
+    pub url: str
+    /// The hosting service, such as `"github"`.
+    pub source: str
+    @std.Json(omit_empty: true)
+    pub subfolder: Option<str> = .None
+    @std.Json(omit_empty: true)
+    pub id: Option<str> = .None
+}
+
+/// An icon a client can show.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct Icon {
+    pub src: str
+    @std.Json(omit_empty: true)
+    pub mime_type: Option<str> = .None
+    @std.Json(omit_empty: true)
+    pub sizes: Vec<str> = []
+    /// `"light"` or `"dark"`.
+    @std.Json(omit_empty: true)
+    pub theme: Option<str> = .None
+}
+
+/// A Server Card: a remote server's identity and connection details. It lists no tools,
+/// prompts or resources, which a client reads at run time.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct ServerCard {
+    @std.Json(rename: "$$schema")
+    pub schema: str = CARD_SCHEMA
+    /// Reverse-DNS name with one slash, such as `com.example/weather`.
+    pub name: str
+    pub version: str
+    /// What the server does, in 1 to 100 characters.
+    pub description: str
+    @std.Json(omit_empty: true)
+    pub title: Option<str> = .None
+    @std.Json(omit_empty: true)
+    pub website_url: Option<str> = .None
+    @std.Json(omit_empty: true)
+    pub repository: Option<Repository> = .None
+    @std.Json(omit_empty: true)
+    pub icons: Vec<Icon> = []
+    @std.Json(omit_empty: true)
+    pub remotes: Vec<Remote> = []
+    /// A JSON object of namespaced vendor data; empty means absent.
+    @std.Json(rename: "_meta", raw: true, omit_empty: true)
+    pub meta: str = ""
+}
+
+/// The card of a server named `name` (reverse DNS, such as `com.example/weather`) with the
+/// identity in `info`, reached at the Streamable HTTP endpoint `url`. Its description is
+/// `info.description`, or `info.name` when that is unset.
+pub fn ServerCard.of(name: str, info: bloody_mcp.Implementation, url: str) -> ServerCard {
+    ServerCard {
+        name: name.clone(),
+        version: info.version.clone(),
+        description: info.description.clone() ?? info.name.clone(),
+        title: info.title.clone(),
+        website_url: info.website_url.clone(),
+        remotes: [Remote.streamable_http(url)],
+    }
+}
+
+/// Why a card, catalog or fetched document isn't valid.
+@derive(Eq, Show)
+pub struct CardError {
+    pub message: str
+}
+
+priv fn bad(move message: str) -> CardError {
+    CardError { message }
+}
+
+/// Checks the card against the schema's rules, failing with the first one it breaks.
+pub fn ServerCard.check(c: ServerCard) fails { CardError } {
+    if c.schema != CARD_SCHEMA { fail bad("$$schema must be $CARD_SCHEMA") }
+    check_name(c.name)?
+    if c.version.is_empty() || c.version.len() > 255 { fail bad("version must be 1 to 255 characters") }
+    if is_version_range(c.version) { fail bad("version `${c.version}` is a range, not a version") }
+    if c.description.is_empty() || std.text.char_count(c.description) > 100 { fail bad("description must be 1 to 100 characters") }
+    if c.title is .Some(t) && (t.is_empty() || std.text.char_count(t) > 100) { fail bad("title must be 1 to 100 characters") }
+    if c.website_url is .Some(u) && !is_http_url(u) { fail bad("websiteUrl must be an http or https URL") }
+    if c.repository is .Some(r) && !is_http_url(r.url) { fail bad("repository.url must be an http or https URL") }
+    for r in c.remotes { check_remote(r)? }
+    if !c.meta.is_empty() { check_object(c.meta, "_meta")? }
+}
+
+/// `name` is `namespace/name`, with letters, digits, `.` and `-` before the slash and also `_`
+/// after it, 3 to 200 characters in all.
+priv fn check_name(name: str) fails { CardError } {
+    let bytes: [u8] = std.bytes.of_str(name)
+    if bytes.len() < 3 || bytes.len() > 200 { fail bad("name must be 3 to 200 characters") }
+    let slash: Option<u64> = find(name, "/")
+    let .Some(at) = slash else { fail bad("name `$name` needs one `/` between namespace and name") }
+    if at == 0 || at + 1 == bytes.len() { fail bad("name `$name` needs a namespace and a name around `/`") }
+    for i in 0..bytes.len() {
+        let b: u8 = bytes[i]
+        let alnum: bool = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+        let ok: bool = if i < at { alnum || b == '.' || b == '-' } else if i == at { true } else { alnum || b == '.' || b == '-' || b == '_' }
+        if !ok { fail bad("name `$name` may hold only letters, digits, `.`, `-`, and `_` after the slash") }
+    }
+}
+
+/// A version range such as `^1.2.3`, `~1.2`, `>=1.0`, `1.x` or `1.*`.
+priv fn is_version_range(v: str) -> bool {
+    if v.starts_with("^") || v.starts_with("~") || v.starts_with(">") || v.starts_with("<") || v.starts_with("=") { return true }
+    if v.contains("*") || v.contains(" ") || v.contains("||") { return true }
+    for part in v.split(".") {
+        if part == "x" || part == "X" { return true }
+    }
+    false
+}
+
+priv fn check_remote(r: Remote) fails { CardError } {
+    if r.kind != "streamable-http" && r.kind != "sse" { fail bad("remote type must be `streamable-http` or `sse`") }
+    let templated: bool = r.url.starts_with("{")
+    if !templated && !is_http_url(r.url) { fail bad("remote url `${r.url}` must start with http://, https:// or a {variable}") }
+    if r.url.contains(" ") || r.url.contains("\t") || r.url.contains("\n") { fail bad("remote url `${r.url}` has whitespace") }
+    for h in r.headers {
+        if h.name.is_empty() { fail bad("a remote header has no name") }
+    }
+    if !r.extensions_info.is_empty() {
+        check_object(r.extensions_info, "extensionsInfo")?
+        let keys: Vec<str> = object_keys(r.extensions_info)
+        for k in keys {
+            if !k.contains("/") { fail bad("extensionsInfo key `$k` needs a namespace prefix ending in `/`") }
+        }
+    }
+}
+
+/// Where `pattern` first starts in `text`.
+priv fn find(text: str, pattern: str) -> Option<u64> {
+    (try text.find(pattern)).ok()
+}
+
+priv fn is_http_url(u: str) -> bool {
+    (u.starts_with("https://") && u.len() > 8) || (u.starts_with("http://") && u.len() > 7)
+}
+
+priv fn check_object(json: str, field: str) fails { CardError } {
+    let kind: Result<std.json.Kind, std.json.Bad> = try std.json.Cursor.new(json).kind()
+    if kind != .Ok(std.json.Kind.Object) { fail bad("$field must be a JSON object") }
+}
+
+priv fn object_keys(json: str) -> Vec<str> {
+    let out: Vec<str> = []
+    try {
+        let c: std.json.Cursor = std.json.Cursor.new(json)
+        loop {
+            let .Some(member) = c.next_field()? else { break }
+            out.push(std.text.from_utf8_lossy(member.key_raw))
+        }
+    } catch {
+        std.json.Bad { .. } => return out,
+    }
+    out
+}
+
+/// The URL the card of the endpoint at `endpoint` is served at: the endpoint's URL, without its
+/// query or fragment, plus `/server-card`.
+pub fn card_url(endpoint: str) -> str {
+    let base: str = endpoint.clone()
+    if find(base, "#") is .Some(i) { base = base[0..i].clone() }
+    if find(base, "?") is .Some(i) { base = base[0..i].clone() }
+    while base.ends_with("/") { base = base[0..base.len() - 1].clone() }
+    "$base$CARD_SUFFIX"
+}
+
+/// The path part of `url` (`/` when it has none), without its query or fragment.
+pub fn url_path(url: str) -> str {
+    let rest: str = if find(url, "://") is .Some(i) { url[i + 3..].clone() } else { url.clone() }
+    let .Some(slash) = find(rest, "/") else { return "/" }
+    let path: str = rest[slash..].clone()
+    if find(path, "#") is .Some(i) { path = path[0..i].clone() }
+    if find(path, "?") is .Some(i) { path = path[0..i].clone() }
+    if path.is_empty() { "/" } else { path }
+}
+
+/// The AI Catalog identifier of the card named `namespace/name`: `urn:air:<namespace with its
+/// labels reversed>:mcp:<name>`, so `com.example/weather` is `urn:air:example.com:mcp:weather`.
+pub fn catalog_identifier(card_name: str) -> str {
+    let .Some(at) = find(card_name, "/") else { return "urn:air:$card_name" }
+    let ns: str = card_name[0..at].clone()
+    let labels: Vec<str> = ns.split(".")
+    let reversed: str = ""
+    for i in 0..labels.len() {
+        if i > 0 { reversed.push(".") }
+        reversed.push(labels[labels.len() - 1 - i])
+    }
+    "urn:air:$reversed:mcp:${card_name[at + 1..]}"
+}
+
+// ---------------------------------------------------------------------------------------------
+// The catalog
+// ---------------------------------------------------------------------------------------------
+
+/// One entry of an AI Catalog: a card by `url`, or inline as `data`.
+@derive(std.Json, Eq, Show)
+pub struct CatalogEntry {
+    pub identifier: str
+    @std.Json(rename: "type")
+    pub kind: str = CARD_TYPE
+    @std.Json(omit_empty: true)
+    pub url: Option<str> = .None
+    @std.Json(omit_empty: true)
+    pub data: Option<ServerCard> = .None
+}
+
+/// Who publishes a catalog.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct CatalogHost {
+    pub display_name: str
+    @std.Json(omit_empty: true)
+    pub identifier: Option<str> = .None
+    @std.Json(omit_empty: true)
+    pub documentation_url: Option<str> = .None
+    @std.Json(omit_empty: true)
+    pub logo_url: Option<str> = .None
+}
+
+/// An AI Catalog: the AI artifacts a domain publishes, here MCP Server Cards.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct Catalog {
+    pub spec_version: str = "1.0"
+    @std.Json(omit_empty: true)
+    pub host: Option<CatalogHost> = .None
+    pub entries: Vec<CatalogEntry> = []
+}
+
+/// The entries that hold Server Cards, by `url` or inline.
+pub fn Catalog.cards(c: Catalog) -> Vec<CatalogEntry> {
+    let out: Vec<CatalogEntry> = []
+    for e in c.entries {
+        if e.kind == CARD_TYPE { out.push(e.clone()) }
+    }
+    out
+}
+
+/// Checks each entry: an identifier, and exactly one of `url` (an http or https URL) and `data`
+/// (a valid card) for a Server Card entry.
+pub fn Catalog.check(c: Catalog) fails { CardError } {
+    for e in c.entries {
+        if e.identifier.is_empty() { fail bad("a catalog entry has no identifier") }
+        if e.kind != CARD_TYPE { continue }
+        match (e.url, e.data) {
+            (.Some(u), .None) => if !is_http_url(u) { fail bad("entry `${e.identifier}` has url `$u`, which isn't an http or https URL") },
+            (.None, .Some(card)) => card.check()?,
+            _ => fail bad("entry `${e.identifier}` needs exactly one of url and data"),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Serving
+// ---------------------------------------------------------------------------------------------
+
+/// A card and where it's served: [[card_url]] of its first remote.
+@derive(Eq, Show)
+pub struct Hosted {
+    pub card: ServerCard
+    /// The absolute URL of the card, which the catalog lists.
+    pub url: str
+    /// The path [[Serve]] answers it on.
+    pub path: str
+    /// The card as JSON, written once.
+    pub body: str
+}
+
+/// `card`, checked, served next to its first remote's endpoint.
+pub fn Hosted.new(card: ServerCard) -> Hosted fails { CardError } {
+    card.check()?
+    let .Some(first) = (try card.remotes.get(0)).ok() else { fail bad("a hosted card needs a remote, which it's served next to") }
+    if first.url.starts_with("{") { fail bad("a hosted card's first remote needs a fixed URL, not `${first.url}`") }
+    let url: str = card_url(first.url)
+    Hosted { card: card.clone(), path: url_path(url), url, body: std.json.encode(card) }
+}
+
+/// How the catalog lists this card.
+pub fn Hosted.entry(h: Hosted) -> CatalogEntry {
+    CatalogEntry { identifier: catalog_identifier(h.card.name), url: .Some(h.url.clone()) }
+}
+
+/// What [[Serve]] answers: the hosted cards and, when `catalog` is set, an AI Catalog listing
+/// them and `extra` entries, at [[CATALOG_PATH]].
+pub struct Site {
+    pub cards: Vec<Hosted> = []
+    /// Serve `/.well-known/ai-catalog.json`.
+    pub catalog: bool = true
+    pub host: Option<CatalogHost> = .None
+    /// Entries for cards hosted elsewhere, or inline cards.
+    pub extra: Vec<CatalogEntry> = []
+    /// The first route id the documents take, two per document (`GET` and `OPTIONS`). Choose
+    /// ids no other layer uses; `bloody_mcp.http.Endpoint` takes 0 and 1.
+    pub first_route_id: u32 = 900
+}
+
+/// The catalog [[Serve]] publishes for `site`, failing when two cards share a name or URL or an
+/// entry is invalid.
+pub fn Site.catalog_document(s: Site) -> Catalog fails { CardError } {
+    let entries: Vec<CatalogEntry> = []
+    let seen: Vec<str> = []
+    for h in s.cards {
+        if seen.contains(h.card.name) || seen.contains(h.url) { fail bad("each card in a catalog needs its own name and url; `${h.card.name}` repeats") }
+        seen.push(h.card.name.clone())
+        seen.push(h.url.clone())
+        entries.push(h.entry())
+    }
+    for e in s.extra { entries.push(e.clone()) }
+    let c: Catalog = Catalog { host: s.host.clone(), entries }
+    c.check()?
+    c
+}
+
+/// One document [[Serve]] answers.
+@derive(Eq, Show)
+pub struct Document {
+    pub path: str
+    pub body: str
+    pub kind: str
+}
+
+/// The documents of a [[Site]], checked and written once, for [[Serve]].
+@derive(Eq, Show)
+pub struct Documents {
+    pub items: Vec<Document> = []
+    pub first_route_id: u32 = 900
+}
+
+/// The site's documents, failing when its catalog is invalid or two documents share a path.
+pub fn Site.documents(s: Site) -> Documents fails { CardError } {
+    let items: Vec<Document> = []
+    for h in s.cards { items.push(Document { path: h.path.clone(), body: h.body.clone(), kind: CARD_TYPE }) }
+    if s.catalog { items.push(Document { path: CATALOG_PATH, body: std.json.encode(s.catalog_document()?), kind: CATALOG_TYPE }) }
+    let paths: Vec<str> = []
+    for d in items {
+        if paths.contains(d.path) { fail bad("two documents are served at `${d.path}`") }
+        paths.push(d.path.clone())
+    }
+    Documents { items, first_route_id: s.first_route_id }
+}
+
+/// The HTTP answer to a `method` request for a discovery document `body` of media type `kind`,
+/// with the request's `If-None-Match` header `known`: the document with CORS, caching and an
+/// `ETag`, `304` when `known` already names it, `204` to a CORS preflight, and `405` to anything
+/// but `GET`, `HEAD` and `OPTIONS`.
+pub fn respond(method: str, known: Option<str>, body: str, kind: str) -> http.Response {
+    let cors: Vec<(str, str)> = [
+        ("Access-Control-Allow-Origin", "*"),
+        ("Access-Control-Allow-Methods", "GET"),
+        ("Access-Control-Allow-Headers", "Content-Type, If-None-Match"),
+        ("Access-Control-Expose-Headers", "ETag"),
+    ]
+    if method != "GET" && method != "HEAD" {
+        let res: http.Response = http.Response.empty(if method == "OPTIONS" { 204 } else { 405 }).with_header("Allow", "GET, HEAD, OPTIONS")
+        for h in cors { res = res.with_header(h.0, h.1) }
+        return res
+    }
+    let tag: str = etag(body)
+    let res: http.Response = if known is .Some(k) && (std.text.trim(k) == "*" || k.contains(tag)) {
+        http.Response.empty(304)
+    } else {
+        http.Response.text(200, body.clone()).with_header("Content-Type", kind)
+    }
+    for h in cors { res = res.with_header(h.0, h.1) }
+    res.with_header("Cache-Control", "public, max-age=3600").with_header("ETag", tag)
+}
+
+/// A strong entity tag: the base64 SHA-256 of `body`, quoted.
+pub fn etag(body: str) -> str {
+    let digest: [u8; 32] = std.crypto.sha256(std.bytes.of_str(body))
+    "\"${std.enc.base64_str(digest, .Standard)}\""
+}
+
+/// Serves `docs`, from [[Site.documents]], above the `http.Exchange` below, which answers every
+/// other request.
+pub layer Serve(docs: Documents): http.Exchange needs { http.Exchange } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        let id: u32 = docs.first_route_id
+        for d in docs.items {
+            b.add(http.Method.Get, d.path, id)?
+            b.add(http.Method.Options, d.path, id + 1)?
+            id += 2
+        }
+        http.Exchange.routes(mut b)?
+    }
+
+    fn check_head(meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
+        if document_of(docs, meta.route_id).is_some() { http.ExchangeHeadVerdict.Proceed } else { http.Exchange.check_head(meta, req) }
+    }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
+        let .Some(doc) = document_of(docs, meta.route_id) else { return http.Exchange.handle(meta, mut req, body) }
+        http.Outcome.Reply(respond(method_name(req.method()), req.header("If-None-Match"), doc.body, doc.kind))
+    }
+    ..
+}
+
+/// The document route `id` serves, if it's one of `docs`.
+priv fn document_of(docs: Documents, id: u32) -> Option<Document> {
+    if id == http.NO_ROUTE || id < docs.first_route_id { return .None }
+    (try docs.items.get((id - docs.first_route_id).to_u64() / 2)).ok()
+}
+
+priv fn method_name(m: http.Method) -> str {
+    match m {
+        http.Method.Get => "GET",
+        http.Method.Head => "HEAD",
+        http.Method.Options => "OPTIONS",
+        _ => "OTHER",
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Fetching
+// ---------------------------------------------------------------------------------------------
+
+/// The largest discovery document [[fetch_catalog]] and [[fetch_card]] read, 1 MiB.
+pub const MAX_DOCUMENT_BYTES: u64 = 1 << 20
+
+/// `body` as a valid AI Catalog.
+pub fn parse_catalog(body: str) -> Catalog fails { CardError } {
+    let c: Catalog = try { std.json.decode<Catalog>(body)? } catch { std.json.Bad { .. } => fail bad("the catalog isn't a valid AI Catalog document") }
+    c.check()?
+    c
+}
+
+/// `body` as a valid Server Card.
+pub fn parse_card(body: str) -> ServerCard fails { CardError } {
+    let c: ServerCard = try { std.json.decode<ServerCard>(body)? } catch { std.json.Bad { .. } => fail bad("the document isn't a valid Server Card") }
+    c.check()?
+    c
+}
+
+/// The AI Catalog of the domain at `origin` (such as `https://example.com`), from
+/// [[CATALOG_PATH]].
+pub fn fetch_catalog(origin: str) -> Catalog needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } fails { CardError, http.ClientError } {
+    let base: str = origin.clone()
+    while base.ends_with("/") { base = base[0..base.len() - 1].clone() }
+    parse_catalog(get("$base$CATALOG_PATH", CATALOG_TYPE)?)?
+}
+
+/// The Server Card at `url`, asked for with its media type.
+pub fn fetch_card(url: str) -> ServerCard needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } fails { CardError, http.ClientError } {
+    parse_card(get(url, CARD_TYPE)?)?
+}
+
+/// Every Server Card the domain at `origin` lists: inline cards as given, and cards by `url`
+/// fetched. Fails on the first card it can't read.
+pub fn discover(origin: str) -> Vec<ServerCard> needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } fails { CardError, http.ClientError } {
+    let out: Vec<ServerCard> = []
+    for e in fetch_catalog(origin)?.cards() {
+        match (e.url, e.data) {
+            (_, .Some(card)) => out.push(card.clone()),
+            (.Some(u), .None) => out.push(fetch_card(u)?),
+            _ => (),
+        }
+    }
+    out
+}
+
+/// The body of a `GET` to `url` asking for `accept`, without following redirects. Cleartext
+/// `http://` and private addresses are allowed only for loopback hosts.
+priv fn get(url: str, accept: str) -> str needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } fails { CardError, http.ClientError } {
+    if !is_http_url(url) { fail bad("`$url` isn't an http or https URL") }
+    let local: bool = is_loopback(url)
+    if url.starts_with("http://") && !local { fail bad("`$url` must use https") }
+    let req: http.ClientRequest = try { http.ClientRequest.get(url).with_header("Accept", accept)? } catch { _ => fail bad("can't send a request to `$url`") }
+    let config: http.StreamConfig = http.StreamConfig { allow_http: local, allow_private_ips: local, max_body_bytes: .Some(MAX_DOCUMENT_BYTES) }
+    let s: http.HttpStream = http.HttpStream.open(req.with_timeout(http.ClientTimeout { connect_ms: 10_000, headers_ms: 30_000, total_ms: 60_000, idle_ms: 30_000 }), config)?
+    defer http.HttpStream.close(move s)
+    let body: std.bytes.Bytes = std.bytes.Bytes.new()
+    loop {
+        let .Some(chunk) = s.next_chunk()? else { break }
+        body.push_bytes(chunk)
+    }
+    let status: u16 = s.status()
+    if status < 200 || status >= 300 { fail bad("`$url` answered HTTP $status") }
+    body.to_str() ?? fail bad("`$url` answered with a body that isn't UTF-8")
+}
+
+/// Whether `url`'s host is `localhost`, `127.0.0.1` or `[::1]`.
+priv fn is_loopback(url: str) -> bool {
+    let rest: str = if find(url, "://") is .Some(i) { url[i + 3..].clone() } else { url.clone() }
+    let end: u64 = find(rest, "/") ?? rest.len()
+    let host: str = std.text.ascii_lower_str(rest[0..end].clone())
+    if host.starts_with("[::1]") { return true }
+    let name: str = if find(host, ":") is .Some(i) { host[0..i].clone() } else { host.clone() }
+    name == "localhost" || name == "127.0.0.1"
+}
