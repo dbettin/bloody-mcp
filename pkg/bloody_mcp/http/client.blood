@@ -74,6 +74,12 @@ pub fn Client.with_oauth(move c: Client, move oauth: OAuth) -> Client {
     Client { oauth: .Some(own), ..c }
 }
 
+/// The client, sending `version` as the protocol version of every request. See
+/// [[bloody_mcp.Caller.with_protocol_version]].
+pub fn Client.with_protocol_version(move c: Client, version: str) -> Client {
+    Client { caller: c.caller.with_protocol_version(version), ..c }
+}
+
 /// The server's identity from the `_meta` of its latest result, once it has answered.
 pub fn Client.server_info(c: Client) -> Option<bloody_mcp.Implementation> {
     c.caller.server_info()
@@ -192,6 +198,17 @@ pub fn Client.request_with<R: std.Json>(
     on_notification: jsonrpc.Notification -> (),
 ) -> R needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, bloody_mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
     c.send<R>(method, params, progress, [], on_notification)?
+}
+
+/// Sends `method` with `params`, adding `headers` to each `POST`, and decodes its result as `R`.
+/// For headers a revision or extension defines, such as `bloody_mcp.preview`'s version tag.
+pub fn Client.request_with_headers<R: std.Json>(
+    mut c: Client,
+    method: str,
+    params: str,
+    headers: Vec<(str, str)>,
+) -> R needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, bloody_mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
+    c.send<R>(method, params, false, headers, { _ => () })?
 }
 
 priv fn Client.send<R: std.Json>(
