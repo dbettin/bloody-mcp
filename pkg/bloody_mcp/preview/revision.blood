@@ -1,7 +1,7 @@
 /// The planned `2027-03-30` revision, server side: typed tool results (SEP-3676) and version tags
 /// on primitives (SEP-3681).
 ///
-/// Write tools once in a [[Tools]] layer, returning a [[ToolResult]] that holds one JSON value,
+/// Write tools once in a [[Tools]] layer, returning a [[Tool.Result]] that holds one JSON value,
 /// and put [[Revision]] above your `bloody_mcp.Handler`:
 ///
 /// ```blood
@@ -53,7 +53,7 @@ pub struct Tool {
     @std.Json(raw: true)
     pub output_schema: str = "{}"
     @std.Json(omit_empty: true)
-    pub annotations: Option<bloody_mcp.ToolAnnotations> = .None
+    pub annotations: Option<bloody_mcp.Tool.Annotations> = .None
     /// Changes whenever the definition does. [[Revision]] fills in [[definition_tag]] when this
     /// is unset and [[Options.auto_tags]] is on.
     @std.Json(omit_empty: true)
@@ -102,17 +102,17 @@ pub fn Tool.legacy(t: Tool) -> bloody_mcp.Tool {
 /// The result of `tools/list` at `2027-03-30`.
 @derive(std.Json, Eq, Show)
 @std.Json(rename_all: "camelCase")
-pub struct ListToolsResult {
+pub struct Tool.Page {
     pub tools: Vec<Tool> = []
     @std.Json(omit_empty: true)
     pub next_cursor: Option<str> = .None
     pub ttl_ms: u64 = 0
-    pub cache_scope: str = "private"
+    pub cache_scope: bloody_mcp.CacheScope = .Private
 }
 
 /// What one tool call returns: one JSON value on success, or an error message the model sees.
 @derive(Eq, Show)
-pub enum ToolResult {
+pub enum Tool.Result {
     /// `value` (JSON text) matches the tool's output schema and `schema`, which describes this
     /// value; an empty `schema` repeats the output schema.
     Value { value: str, schema: str = "" }
@@ -121,30 +121,30 @@ pub enum ToolResult {
 }
 
 /// A successful result holding `json`, one JSON value as text.
-pub fn ToolResult.value(json: str) -> ToolResult {
-    ToolResult.Value { value: json.clone() }
+pub fn Tool.Result.value(json: str) -> Tool.Result {
+    Tool.Result.Value { value: json.clone() }
 }
 
 /// A successful result holding `value` encoded as JSON.
-pub fn ToolResult.of<T: std.Json>(value: T) -> ToolResult {
-    ToolResult.Value { value: std.json.encode(value) }
+pub fn Tool.Result.json<T: std.Json>(value: T) -> Tool.Result {
+    Tool.Result.Value { value: std.json.encode(value) }
 }
 
 /// A successful result holding the string `text`, which a host shows the model as it is.
-pub fn ToolResult.text(text: str) -> ToolResult {
-    ToolResult.Value { value: std.json.encode(text) }
+pub fn Tool.Result.text(text: str) -> Tool.Result {
+    Tool.Result.Value { value: std.json.encode(text) }
 }
 
 /// A failed result explaining the failure to the model.
-pub fn ToolResult.error(message: str) -> ToolResult {
-    ToolResult.Error { message: message.clone() }
+pub fn Tool.Result.error(message: str) -> Tool.Result {
+    Tool.Result.Error { message: message.clone() }
 }
 
 /// The result, describing its value with `schema` (JSON text), such as the columns of a query
 /// that returned no rows, or the one branch of a union that matched.
-pub fn ToolResult.with_schema(move r: ToolResult, schema: str) -> ToolResult {
+pub fn Tool.Result.with_schema(move r: Tool.Result, schema: str) -> Tool.Result {
     match move r {
-        ToolResult.Value { value, .. } => ToolResult.Value { value, schema: schema.clone() },
+        Tool.Result.Value { value, .. } => Tool.Result.Value { value, schema: schema.clone() },
         other => other,
     }
 }
@@ -153,14 +153,14 @@ pub fn ToolResult.with_schema(move r: ToolResult, schema: str) -> ToolResult {
 pub shareable service Tools {
     /// `tools/list`: the tools this server offers, from `cursor` on. As with
     /// `bloody_mcp.Handler.list_tools`, the list may depend on who asks, through `ctx`.
-    fn list_tools(_cursor: Option<str>, mut _ctx: bloody_mcp.Context) -> ListToolsResult fails { jsonrpc.RpcError } {
-        ListToolsResult {}
+    fn list_tools(_cursor: Option<str>, mut _ctx: bloody_mcp.Context) -> Tool.Page fails { jsonrpc.RpcError } {
+        Tool.Page {}
     }
 
-    /// `tools/call`: runs one tool. Return [[ToolResult.error]] for a failure the model should
+    /// `tools/call`: runs one tool. Return [[Tool.Result.error]] for a failure the model should
     /// see; fail with an `RpcError` only for an unknown tool (`bloody_mcp.unknown_tool`). Ask for input
     /// and report progress through `ctx`, as with `bloody_mcp.Handler.call_tool`.
-    fn call_tool(params: bloody_mcp.CallToolParams, mut _ctx: bloody_mcp.Context) -> ToolResult fails { jsonrpc.RpcError } {
+    fn call_tool(params: bloody_mcp.Tool.Call, mut _ctx: bloody_mcp.Context) -> Tool.Result fails { jsonrpc.RpcError } {
         fail bloody_mcp.unknown_tool(params.name)
     }
 
@@ -189,6 +189,7 @@ pub enum TagPolicy {
 }
 
 /// How a [[Revision]] server treats version tags.
+@derive(Copy)
 pub struct Options {
     pub tags: TagPolicy = TagPolicy.Enforce
     /// Treat a call without a version tag, to a primitive that has one, as outdated. Reads of
@@ -211,21 +212,21 @@ pub layer Revision(options: Options): bloody_mcp.Handler needs { bloody_mcp.Hand
         supported_versions()
     }
 
-    fn list_tools(cursor: Option<str>, mut ctx: bloody_mcp.Context) -> bloody_mcp.ListToolsResult fails { jsonrpc.RpcError } {
-        let page: ListToolsResult = Tools.list_tools(cursor, mut ctx)?
+    fn list_tools(cursor: Option<str>, mut ctx: bloody_mcp.Context) -> bloody_mcp.Tool.Page fails { jsonrpc.RpcError } {
+        let page: Tool.Page = Tools.list_tools(cursor, mut ctx)?
         let tools: Vec<bloody_mcp.Tool> = []
         for t in page.tools { tools.push(t.legacy()) }
-        bloody_mcp.ListToolsResult { tools, next_cursor: page.next_cursor.clone(), ttl_ms: page.ttl_ms, cache_scope: page.cache_scope.clone() }
+        bloody_mcp.Tool.Page { tools, next_cursor: page.next_cursor.clone(), ttl_ms: page.ttl_ms, cache_scope: page.cache_scope }
     }
 
-    fn call_tool(params: bloody_mcp.CallToolParams, mut ctx: bloody_mcp.Context) -> bloody_mcp.CallToolResult fails { jsonrpc.RpcError } {
+    fn call_tool(params: bloody_mcp.Tool.Call, mut ctx: bloody_mcp.Context) -> bloody_mcp.Tool.Result fails { jsonrpc.RpcError } {
         match Tools.call_tool(params, mut ctx)? {
-            ToolResult.Value { value, .. } => {
+            Tool.Result.Value { value, .. } => {
                 let is_object: bool = (try std.json.Cursor.new(value).kind()).ok() == .Some(std.json.Kind.Object)
                 let text: str = (try std.json.decode<str>(value)).ok() ?? value.clone()
-                bloody_mcp.CallToolResult { content: [bloody_mcp.Content.text(text)], structured_content: if is_object { value.clone() } else { "" } }
+                bloody_mcp.Tool.Result { content: [bloody_mcp.Content.text(text)], structured_content: if is_object { value.clone() } else { "" } }
             },
-            ToolResult.Error { message } => bloody_mcp.CallToolResult.error(message.clone()),
+            Tool.Result.Error { message } => bloody_mcp.Tool.Result.error(message.clone()),
         }
     }
 
@@ -244,19 +245,19 @@ priv fn answer_revised(options: Options, method: str, params: str, mut ctx: bloo
         "tools/list" => .Some(list_revised(options, cursor, mut ctx)?),
         "tools/call" => .Some(call_revised(options, params, mut ctx)?),
         "prompts/list" => {
-            let page: bloody_mcp.ListPromptsResult = bloody_mcp.Handler.list_prompts(cursor, mut ctx)?
+            let page: bloody_mcp.Prompt.Page = bloody_mcp.Handler.list_prompts(cursor, mut ctx)?
             let items: Vec<str> = []
             for p in page.prompts { items.push(with_tag(std.json.encode(p), if options.auto_tags { .Some(prompt_tag(p)) } else { .None })) }
             .Some(list_body("prompts", items, page.next_cursor, page.ttl_ms, page.cache_scope))
         },
         "resources/list" => {
-            let page: bloody_mcp.ListResourcesResult = bloody_mcp.Handler.list_resources(cursor, mut ctx)?
+            let page: bloody_mcp.Resource.Page = bloody_mcp.Handler.list_resources(cursor, mut ctx)?
             let items: Vec<str> = []
             for r in page.resources { items.push(with_tag(std.json.encode(r), if options.auto_tags { .Some(resource_tag(r)) } else { .None })) }
             .Some(list_body("resources", items, page.next_cursor, page.ttl_ms, page.cache_scope))
         },
         "resources/templates/list" => {
-            let page: bloody_mcp.ListResourceTemplatesResult = bloody_mcp.Handler.list_resource_templates(cursor, mut ctx)?
+            let page: bloody_mcp.Resource.Template.Page = bloody_mcp.Handler.list_resource_templates(cursor, mut ctx)?
             let items: Vec<str> = []
             for t in page.resource_templates { items.push(with_tag(std.json.encode(t), if options.auto_tags { .Some(template_tag(t)) } else { .None })) }
             .Some(list_body("resourceTemplates", items, page.next_cursor, page.ttl_ms, page.cache_scope))
@@ -266,36 +267,36 @@ priv fn answer_revised(options: Options, method: str, params: str, mut ctx: bloo
 }
 
 priv fn list_revised(options: Options, cursor: Option<str>, mut ctx: bloody_mcp.Context) -> str needs { Tools } fails { jsonrpc.RpcError } {
-    let page: ListToolsResult = Tools.list_tools(cursor, mut ctx)?
+    let page: Tool.Page = Tools.list_tools(cursor, mut ctx)?
     let tools: Vec<Tool> = []
     for t in page.tools {
         if !is_schema_object(t.output_schema) { fail jsonrpc.RpcError.internal_error("tool `${t.name}` has no outputSchema object, which $PROTOCOL_VERSION requires") }
         tools.push(if options.auto_tags && t.version_tag.is_none() { t.clone().tagged() } else { t.clone() })
     }
-    std.json.encode(ListToolsResult { tools, ..page })
+    std.json.encode(Tool.Page { tools, ..page })
 }
 
 /// Runs a `tools/call` and encodes its typed result: `result` and `resultSchema`, or a string
 /// error with `isError`. A value that doesn't match the tool's output schema and its own
 /// result schema is an internal error, so a client never sees an invalid result.
 priv fn call_revised(options: Options, params: str, mut ctx: bloody_mcp.Context) -> str needs { Tools } fails { jsonrpc.RpcError } {
-    let call: bloody_mcp.CallToolParams = try { std.json.decode<bloody_mcp.CallToolParams>(params)? } catch { std.json.Bad { .. } => fail jsonrpc.RpcError.invalid_params("invalid params") }
+    let call: bloody_mcp.Tool.Call = try { std.json.decode<bloody_mcp.Tool.Call>(params)? } catch { std.json.Bad { .. } => fail jsonrpc.RpcError.invalid_params("invalid params") }
     let .Some(tool) = find_tool(options, call.name, mut ctx) else { fail bloody_mcp.unknown_tool(call.name) }
-    let result: ToolResult = Tools.call_tool(call, mut ctx)?
+    let result: Tool.Result = Tools.call_tool(call, mut ctx)?
     if ctx.needs_input() { return "{}" }
     match result {
-        ToolResult.Value { value, schema } => {
+        Tool.Result.Value { value, schema } => {
             let runtime: str = if schema.is_empty() { tool.output_schema.clone() } else { schema.clone() }
             let checked: Result<(), SchemaError> = try {
                 if !is_schema_object(runtime) { fail SchemaError { message: "resultSchema must be a JSON object" } }
-                let registry: Registry = Registry.of([tool.output_schema.clone(), runtime.clone()])?
+                let registry: Registry = Registry.from_schemas([tool.output_schema.clone(), runtime.clone()])?
                 validate(value, tool.output_schema, registry)?
                 if runtime != tool.output_schema { validate(value, runtime, registry)? }
             }
             if checked is .Err(e) { fail jsonrpc.RpcError.internal_error("tool `${call.name}` returned a value its schemas reject: ${e.message}") }
             "{\"result\":$value,\"resultSchema\":$runtime}"
         },
-        ToolResult.Error { message } => "{\"isError\":true,\"result\":${std.json.encode(message)},\"resultSchema\":$STRING_SCHEMA}",
+        Tool.Result.Error { message } => "{\"isError\":true,\"result\":${std.json.encode(message)},\"resultSchema\":$STRING_SCHEMA}",
     }
 }
 
@@ -307,7 +308,7 @@ priv fn find_tool(options: Options, name: str, mut ctx: bloody_mcp.Context) -> O
     let cursor: Option<str> = .None
     let seen: Vec<str> = []
     for _ in 0u64..MAX_PAGES {
-        let page: ListToolsResult = try { Tools.list_tools(cursor, mut ctx)? } catch { jsonrpc.RpcError { .. } => return .None }
+        let page: Tool.Page = try { Tools.list_tools(cursor, mut ctx)? } catch { jsonrpc.RpcError { .. } => return .None }
         for t in page.tools {
             if t.name == name { return .Some(if options.auto_tags && t.version_tag.is_none() { t.clone().tagged() } else { t.clone() }) }
         }
@@ -346,9 +347,9 @@ pub fn resource_tag(r: bloody_mcp.Resource) -> str {
 }
 
 /// The version tag of a resource template: its definition without `annotations.lastModified`.
-pub fn template_tag(t: bloody_mcp.ResourceTemplate) -> str {
+pub fn template_tag(t: bloody_mcp.Resource.Template) -> str {
     let annotations: Option<bloody_mcp.Annotations> = if t.annotations is .Some(a) { .Some(bloody_mcp.Annotations { last_modified: .None, ..a.clone() }) } else { .None }
-    definition_tag(std.json.encode(bloody_mcp.ResourceTemplate { annotations, ..t.clone() }))
+    definition_tag(std.json.encode(bloody_mcp.Resource.Template { annotations, ..t.clone() }))
 }
 
 /// Whether `tag` has the form SEP-3681 allows: 1 to 256 of `A-Z a-z 0-9 . _ ~ : + / = -`.
@@ -379,7 +380,7 @@ pub fn version_tag_mismatch() -> jsonrpc.RpcError {
 }
 
 /// What checking a request's version tag decided.
-@derive(Eq, Show)
+@derive(Copy, Eq, Show)
 pub enum TagVerdict {
     /// Run it as usual.
     Current
@@ -441,7 +442,7 @@ priv fn find_prompt(name: str, mut ctx: bloody_mcp.Context) -> Option<bloody_mcp
     let cursor: Option<str> = .None
     let seen: Vec<str> = []
     for _ in 0u64..MAX_PAGES {
-        let page: bloody_mcp.ListPromptsResult = try { bloody_mcp.Handler.list_prompts(cursor, mut ctx)? } catch { jsonrpc.RpcError { .. } => return .None }
+        let page: bloody_mcp.Prompt.Page = try { bloody_mcp.Handler.list_prompts(cursor, mut ctx)? } catch { jsonrpc.RpcError { .. } => return .None }
         for p in page.prompts {
             if p.name == name { return .Some(p.clone()) }
         }
@@ -459,7 +460,7 @@ priv fn find_resource_tag(options: Options, uri: str, mut ctx: bloody_mcp.Contex
     let cursor: Option<str> = .None
     let seen: Vec<str> = []
     for _ in 0u64..MAX_PAGES {
-        let page: bloody_mcp.ListResourcesResult = try { bloody_mcp.Handler.list_resources(cursor, mut ctx)? } catch { jsonrpc.RpcError { .. } => break }
+        let page: bloody_mcp.Resource.Page = try { bloody_mcp.Handler.list_resources(cursor, mut ctx)? } catch { jsonrpc.RpcError { .. } => break }
         for r in page.resources {
             if r.uri == uri { return .Some(if options.auto_tags { resource_tag(r) } else { "" }) }
         }
@@ -471,7 +472,7 @@ priv fn find_resource_tag(options: Options, uri: str, mut ctx: bloody_mcp.Contex
     cursor = .None
     seen = []
     for _ in 0u64..MAX_PAGES {
-        let page: bloody_mcp.ListResourceTemplatesResult = try { bloody_mcp.Handler.list_resource_templates(cursor, mut ctx)? } catch { jsonrpc.RpcError { .. } => return .None }
+        let page: bloody_mcp.Resource.Template.Page = try { bloody_mcp.Handler.list_resource_templates(cursor, mut ctx)? } catch { jsonrpc.RpcError { .. } => return .None }
         for t in page.resource_templates {
             if template_matches(t.uri_template, uri) { return .Some(if options.auto_tags { template_tag(t) } else { "" }) }
         }
@@ -530,7 +531,7 @@ priv fn with_tag(item: str, tag: Option<str>) -> str {
 }
 
 /// A list result with `items` (JSON objects) under `field`.
-priv fn list_body(field: str, items: Vec<str>, next_cursor: Option<str>, ttl_ms: u64, cache_scope: str) -> str {
+priv fn list_body(field: str, items: Vec<str>, next_cursor: Option<str>, ttl_ms: u64, cache_scope: bloody_mcp.CacheScope) -> str {
     let out: str = "{\"$field\":["
     for i in 0..items.len() {
         if i > 0 { out.push(",") }

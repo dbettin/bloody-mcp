@@ -7,17 +7,8 @@
 This serves the README's [`Weather` handler](../README.md#server) at `http://127.0.0.1:8000/mcp`:
 
 ```rust
-pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, bloody_mcp.http.Hooks } {
-    try {
-        provide { std.tasks.PoolTasks, Weather } { bloody_mcp.http.serve(8000)? }
-        0
-    } catch {
-        std.sys.IoError { kind, path } => {
-            std.sys.Stdio.eprintln("weather: ${std.text.show(std.sys.IoError { kind, path })}")
-            1
-        },
-        _ => 1,
-    }
+pub fn main() needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, bloody_mcp.http.Hooks } fails { std.sys.IoError } {
+    provide { std.tasks.PoolTasks, Weather } { bloody_mcp.http.serve(8000)? }
 }
 ```
 
@@ -32,7 +23,8 @@ The function that calls `serve` lists `bloody_mcp.http.Hooks` in its `needs`; th
 | `allowed_hosts` | none | Host names allowed in the `Host` header besides loopback ones. Any other gets `403`. A server reached by name, such as `mcp.example.com`, lists it here. |
 | `allowed_origins` | none | Browser origins allowed besides loopback ones. Any other `Origin` gets `403`, which blocks DNS rebinding. The endpoint sends no CORS headers, so a page on another origin needs a proxy that adds them. |
 | `auth` | none | Require bearer tokens (below). |
-| `workers` | 16 | Requests each server thread runs at once on worker tasks, up to `bloody_mcp.http.HTTP_WORKERS`. `0` runs handlers on the server thread (below). |
+| `threads` | 1 | Threads that accept connections (below). |
+| `workers` | 16 | Requests each server thread runs at once on worker tasks, up to `bloody_mcp.http.MAX_WORKERS`. `0` runs handlers on the server thread (below). |
 
 A server for other machines sets both `address` and `allowed_hosts`:
 
@@ -42,17 +34,17 @@ bloody_mcp.http.serve(8000, bloody_mcp.http.Options { address: "0.0.0.0", allowe
 
 The HTTP client is stricter about where it connects: it allows plain `http://` and private addresses only for a loopback URL ([Clients](clients.md#over-http)).
 
-`serve` accepts connections on one thread and runs requests on up to 16 worker tasks, so the caller provides `std.tasks.PoolTasks`. A slow handler holds up only its own request, and a client that closes the connection cancels its request: `ctx.cancelled()` turns true.
+By default `serve` accepts connections on one thread and runs requests on up to 16 worker tasks, so the caller provides `std.tasks.PoolTasks`. A slow handler holds up only its own request, and a client that closes the connection cancels its request: `ctx.cancelled()` turns true.
 
 With `workers: 0`, handlers run on the server thread instead. That serves about twice as many requests per second on several threads ([Benchmarks](benchmarks.md)), but a slow handler holds up every request on its thread, progress arrives only with the answer, and hanging up doesn't cancel. It suits servers whose handlers answer quickly.
 
-To use every core, call `serve_parallel` with a thread count:
+To use every core, set `threads`:
 
 ```rust
-provide { std.tasks.PoolTasks, Notes } { bloody_mcp.http.serve_parallel(8000, std.tasks.Tasks.width())? }
+provide { std.tasks.PoolTasks, Notes } { bloody_mcp.http.serve(8000, bloody_mcp.http.Options { threads: std.tasks.Tasks.width() })? }
 ```
 
-Each thread accepts its own connections on the same port (`SO_REUSEPORT`), and all of them call the same handler, so a handler layer may keep state only in `std.sync` types such as `Mutex`. A change notification reaches listen streams on the same thread at once and those on other threads within 20 ms. `serve_parallel_authorized` is the version that checks tokens.
+Each thread accepts its own connections on the same port (`SO_REUSEPORT`), and all of them call the same handler, so a handler layer may keep state only in `std.sync` types such as `Mutex`. A change notification reaches listen streams on the same thread at once and those on other threads within 20 ms.
 
 ### In your own server
 
@@ -150,7 +142,7 @@ Tokens are checked by the `bloody_mcp.http.Tokens` service. Implement it to intr
 
 ```rust
 priv layer CheckTokens: bloody_mcp.http.Tokens {
-    fn verify(token: str) -> bloody_mcp.AuthInfo fails { bloody_mcp.http.TokenError } {
+    fn verify(token: str) -> bloody_mcp.AuthInfo fails { bloody_mcp.http.Tokens.Error } {
         // look the token up
         bloody_mcp.AuthInfo {
             token: token.clone(),

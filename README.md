@@ -58,23 +58,20 @@ priv struct ForecastArgs {
 
 priv layer Weather: bloody_mcp.Handler {
     fn info() -> bloody_mcp.ServerInfo {
-        bloody_mcp.ServerInfo {
-            implementation: bloody_mcp.Implementation { name: "weather", version: "1.0.0" },
-            capabilities: bloody_mcp.ServerCapabilities {}.with_tools(),
-        }
+        bloody_mcp.ServerInfo.new("weather", "1.0.0").with_tools()
     }
 
-    fn list_tools(_cursor: Option<str>, mut _ctx: bloody_mcp.Context) -> bloody_mcp.ListToolsResult fails { jsonrpc.RpcError } {
-        bloody_mcp.ListToolsResult { tools: [bloody_mcp.Tool.of<ForecastArgs>("forecast", "Gets the forecast for a city")] }
+    fn list_tools(_cursor: Option<str>, mut _ctx: bloody_mcp.Context) -> bloody_mcp.Tool.Page fails { jsonrpc.RpcError } {
+        bloody_mcp.Tool.Page { tools: [bloody_mcp.Tool.from_args<ForecastArgs>("forecast", "Gets the forecast for a city")] }
     }
 
-    fn call_tool(params: bloody_mcp.CallToolParams, mut ctx: bloody_mcp.Context) -> bloody_mcp.CallToolResult fails { jsonrpc.RpcError } {
-        match params.name {
+    fn call_tool(call: bloody_mcp.Tool.Call, mut ctx: bloody_mcp.Context) -> bloody_mcp.Tool.Result fails { jsonrpc.RpcError } {
+        match call.name {
             "forecast" => {
-                let args: ForecastArgs = params.input<ForecastArgs>()?
-                bloody_mcp.CallToolResult.text("Sunny in ${args.city}")
+                let args = call.input<ForecastArgs>()?
+                bloody_mcp.Tool.Result.text("Sunny in ${args.city}")
             },
-            _ => fail bloody_mcp.unknown_tool(params.name),
+            _ => fail bloody_mcp.unknown_tool(call.name),
         }
     }
 }

@@ -16,7 +16,7 @@ pub enum Status {
     Cancelled
 }
 
-pub fn Status.wire(s: Status) -> str {
+pub fn Status.to_str(s: Status) -> str {
     match s {
         .Working => "working",
         .InputRequired => "input_required",
@@ -307,7 +307,7 @@ priv fn millis_of(d: std.time.Duration) -> i64 {
 
 /// The task as `tasks/get` returns it, without `resultType`.
 priv fn task_json(r: Record) -> str {
-    let out: str = "{\"taskId\":${std.json.encode(r.id)},\"status\":\"${r.status.wire()}\""
+    let out: str = "{\"taskId\":${std.json.encode(r.id)},\"status\":\"${r.status.to_str()}\""
     if r.message is .Some(m) { out.push(",\"statusMessage\":${std.json.encode(m)}") }
     out.push(",\"createdAt\":\"${std.time.format_rfc3339(std.time.Timestamp { ns: r.created_ns })}\"")
     out.push(",\"lastUpdatedAt\":\"${std.time.format_rfc3339(std.time.Timestamp { ns: r.updated_ns })}\"")
@@ -397,11 +397,11 @@ pub fn wanted(ctx: bloody_mcp.Context) -> bool {
 /// Answers the request with a new task that runs `kind` with `input` (JSON text) on a worker.
 /// Fails with Missing required client capability when the client didn't declare the tasks
 /// extension. Return its result from `call_tool`; the task handle replaces it.
-pub fn start(mut ctx: bloody_mcp.Context, kind: str, input: str) -> bloody_mcp.CallToolResult needs { Store } fails { jsonrpc.RpcError } {
+pub fn start(mut ctx: bloody_mcp.Context, kind: str, input: str) -> bloody_mcp.Tool.Result needs { Store } fails { jsonrpc.RpcError } {
     if !wanted(ctx) { fail bloody_mcp.missing_extension(EXTENSION) }
     let task: str = Store.create(kind, input, principal(ctx), ctx.client_capabilities()) ?? fail jsonrpc.RpcError.internal_error("Too many tasks still running: wait for some to finish")
     ctx.reply_with("{\"resultType\":\"task\",${task[1..]}")
-    bloody_mcp.CallToolResult {}
+    bloody_mcp.Tool.Result {}
 }
 
 /// Answers `tasks/get`, `tasks/update` and `tasks/cancel`; `.None` for any other method. Call it
@@ -523,7 +523,7 @@ pub fn input(task_id: str, requests: Vec<(str, bloody_mcp.InputRequest)>) -> Opt
 }
 
 /// Finishes the task with `result`, what the tool call would have returned.
-pub fn complete(task_id: str, result: bloody_mcp.CallToolResult) needs { Store } {
+pub fn complete(task_id: str, result: bloody_mcp.Tool.Result) needs { Store } {
     let body: str = std.json.encode(result)
     let rest: str = body[1..].clone()
     Store.finish(task_id, .Completed, if rest == "}" { "{\"resultType\":\"complete\"}" } else { "{\"resultType\":\"complete\",$rest" })

@@ -2,31 +2,25 @@ namespace bloody_mcp.http
 
 priv layer Greeter: bloody_mcp.Handler {
     fn info() -> bloody_mcp.ServerInfo {
-        bloody_mcp.ServerInfo {
-            implementation: bloody_mcp.Implementation { name: "greeter", version: "1.0.0" },
-            capabilities: bloody_mcp.ServerCapabilities {}.with_tools(),
-        }
+        bloody_mcp.ServerInfo.new("greeter", "1.0.0").with_tools()
     }
-    fn call_tool(params: bloody_mcp.CallToolParams, mut ctx: bloody_mcp.Context) -> bloody_mcp.CallToolResult fails { jsonrpc.RpcError } {
+    fn call_tool(params: bloody_mcp.Tool.Call, mut ctx: bloody_mcp.Context) -> bloody_mcp.Tool.Result fails { jsonrpc.RpcError } {
         if params.name != "greet" && params.name != "grüßen" { fail bloody_mcp.unknown_tool(params.name) }
         ctx.progress(1.0, .None, .None)
-        bloody_mcp.CallToolResult.text("hello")
+        bloody_mcp.Tool.Result.text("hello")
     }
 }
 
 /// A handler whose tool list never ends: every page points at the next one.
 priv layer EndlessPages: bloody_mcp.Handler {
     fn info() -> bloody_mcp.ServerInfo {
-        bloody_mcp.ServerInfo {
-            implementation: bloody_mcp.Implementation { name: "endless", version: "1.0.0" },
-            capabilities: bloody_mcp.ServerCapabilities {}.with_tools(),
-        }
+        bloody_mcp.ServerInfo.new("endless", "1.0.0").with_tools()
     }
-    fn list_tools(_cursor: Option<str>, mut _ctx: bloody_mcp.Context) -> bloody_mcp.ListToolsResult fails { jsonrpc.RpcError } {
-        bloody_mcp.ListToolsResult { tools: [], next_cursor: .Some("again") }
+    fn list_tools(_cursor: Option<str>, mut _ctx: bloody_mcp.Context) -> bloody_mcp.Tool.Page fails { jsonrpc.RpcError } {
+        bloody_mcp.Tool.Page { tools: [], next_cursor: .Some("again") }
     }
-    fn call_tool(_params: bloody_mcp.CallToolParams, mut _ctx: bloody_mcp.Context) -> bloody_mcp.CallToolResult fails { jsonrpc.RpcError } {
-        bloody_mcp.CallToolResult.text("done")
+    fn call_tool(_params: bloody_mcp.Tool.Call, mut _ctx: bloody_mcp.Context) -> bloody_mcp.Tool.Result fails { jsonrpc.RpcError } {
+        bloody_mcp.Tool.Result.text("done")
     }
 }
 
@@ -190,14 +184,14 @@ data: "#
 /// Accepts `good` for this resource with scope `read`, `other` for another resource, and
 /// `stale`, which expired.
 priv layer TestTokens: Tokens {
-    fn verify(token: str) -> bloody_mcp.AuthInfo fails { TokenError } {
+    fn verify(token: str) -> bloody_mcp.AuthInfo fails { Tokens.Error } {
         match token {
             "good" => bloody_mcp.AuthInfo { token: "good", scopes: ["read"], expires_at: 100, resource: .Some("https://api.example.com/mcp/") },
             "upper" => bloody_mcp.AuthInfo { token: "upper", scopes: ["read"], expires_at: 100, resource: .Some("HTTPS://API.Example.com/mcp") },
             "path" => bloody_mcp.AuthInfo { token: "path", scopes: ["read"], expires_at: 100, resource: .Some("https://api.example.com/MCP") },
             "other" => bloody_mcp.AuthInfo { token: "other", scopes: ["read"], expires_at: 100, resource: .Some("https://evil.example.com/mcp") },
             "stale" => bloody_mcp.AuthInfo { token: "stale", scopes: ["read"], expires_at: 0, resource: .Some("https://api.example.com/mcp") },
-            _ => fail TokenError { message: "unknown token" },
+            _ => fail Tokens.Error { message: "unknown token" },
         }
     }
 }
@@ -278,14 +272,14 @@ test "the HTTP audit adds x-mcp-header problems to the core ones" {
 /// A tool whose `region` is mirrored into a header, from a tool list that can fail.
 priv layer Regional(broken: bool): bloody_mcp.Handler {
     fn info() -> bloody_mcp.ServerInfo {
-        bloody_mcp.ServerInfo { implementation: bloody_mcp.Implementation { name: "regional", version: "1.0.0" }, capabilities: bloody_mcp.ServerCapabilities {}.with_tools() }
+        bloody_mcp.ServerInfo.new("regional", "1.0.0").with_tools()
     }
-    fn list_tools(_cursor: Option<str>, mut _ctx: bloody_mcp.Context) -> bloody_mcp.ListToolsResult fails { jsonrpc.RpcError } {
+    fn list_tools(_cursor: Option<str>, mut _ctx: bloody_mcp.Context) -> bloody_mcp.Tool.Page fails { jsonrpc.RpcError } {
         if broken { fail jsonrpc.RpcError.internal_error("no database") }
-        bloody_mcp.ListToolsResult { tools: [bloody_mcp.Tool.new("run", "", r#"{"type":"object","properties":{"r\u00e9gion":{"type":"string","x-mcp-header":"Region"}}}"#)] }
+        bloody_mcp.Tool.Page { tools: [bloody_mcp.Tool.new("run", "", r#"{"type":"object","properties":{"r\u00e9gion":{"type":"string","x-mcp-header":"Region"}}}"#)] }
     }
-    fn call_tool(_params: bloody_mcp.CallToolParams, mut _ctx: bloody_mcp.Context) -> bloody_mcp.CallToolResult fails { jsonrpc.RpcError } {
-        bloody_mcp.CallToolResult.text("ran")
+    fn call_tool(_params: bloody_mcp.Tool.Call, mut _ctx: bloody_mcp.Context) -> bloody_mcp.Tool.Result fails { jsonrpc.RpcError } {
+        bloody_mcp.Tool.Result.text("ran")
     }
 }
 
@@ -310,7 +304,7 @@ test "only application/json bodies are taken, with any parameters" {
 }
 
 test "a listen stream hears nothing after its token expires" {
-    let sub: bloody_mcp.Subscription = bloody_mcp.Subscription { id: jsonrpc.Id.int(1), filter: bloody_mcp.SubscriptionFilter { tools_list_changed: .Some(true) } }
+    let sub: bloody_mcp.Subscription = bloody_mcp.Subscription { id: jsonrpc.Id.int(1), filter: bloody_mcp.Subscription.Filter { tools_list_changed: .Some(true) } }
     let short: http.ConnId = http.ConnId { slot: 1, gen: 1 }
     let open: http.ConnId = http.ConnId { slot: 2, gen: 1 }
     provide { std.sys.Clock.Test, std.sys.Random.Fixed, http.SseHub.Memory(http.SseHubConfig {}), Fanout.None } {

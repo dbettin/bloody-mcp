@@ -14,7 +14,7 @@ priv layer Endpoint: http.Exchange {
 
 priv fn weather() -> ServerCard {
     let info: bloody_mcp.Implementation = bloody_mcp.Implementation { name: "weather", version: "1.2.0", title: .Some("Weather"), description: .Some("Forecasts for any city") }
-    let card: ServerCard = ServerCard.of("com.example/weather", info, "https://api.example.com/mcp")
+    let card: ServerCard = ServerCard.from_info("com.example/weather", info, "https://api.example.com/mcp")
     let remote: Remote = Remote.streamable_http("https://api.example.com/mcp").with_header(Header.required("X-Api-Key", "Your API key", true))
     ServerCard { remotes: [remote], ..card }
 }
@@ -58,18 +58,18 @@ test "a card is served at the endpoint's URL plus /server-card, and listed under
 test "a catalog refuses two cards with one name, and entries with both or neither of url and data" {
     let h: Hosted = Hosted.new(weather())?
     assert (try Site { cards: [h.clone(), h.clone()] }.documents()).is_err()
-    let both: CatalogEntry = CatalogEntry { identifier: "urn:air:a", url: .Some("https://a.example/mcp/server-card"), data: .Some(weather()) }
+    let both: Catalog.Entry = Catalog.Entry { identifier: "urn:air:a", url: .Some("https://a.example/mcp/server-card"), data: .Some(weather()) }
     assert (try Site { extra: [both] }.documents()).is_err()
-    assert (try Site { extra: [CatalogEntry { identifier: "urn:air:a" }] }.documents()).is_err()
-    let other: CatalogEntry = CatalogEntry { identifier: "urn:air:agents", kind: "application/a2a-agent-card+json" }
-    let inline: CatalogEntry = CatalogEntry { identifier: "urn:air:example.com:mcp:inline", data: .Some(weather()) }
+    assert (try Site { extra: [Catalog.Entry { identifier: "urn:air:a" }] }.documents()).is_err()
+    let other: Catalog.Entry = Catalog.Entry { identifier: "urn:air:agents", kind: "application/a2a-agent-card+json" }
+    let inline: Catalog.Entry = Catalog.Entry { identifier: "urn:air:example.com:mcp:inline", data: .Some(weather()) }
     let c: Catalog = Site { cards: [h], extra: [other, inline] }.catalog_document()?
     assert c.cards().len() == 2
     assert parse_catalog(std.json.encode(c))? == c
 }
 
 test "the card and catalog are served with CORS, caching and an ETag, and the endpoint still answers below them" {
-    let docs: Documents = Site { cards: [Hosted.new(weather())?], host: .Some(CatalogHost { display_name: "Example" }) }.documents()?
+    let docs: Documents = Site { cards: [Hosted.new(weather())?], host: .Some(Catalog.Host { display_name: "Example" }) }.documents()?
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, http.SseHub.Memory(http.SseHubConfig {}), Endpoint, Serve(docs) } {
         let srv: http.TestServer = http.TestServer.new()?
         let card = srv.call(http.TestReq.get("/mcp/server-card").header("Accept", CARD_TYPE))

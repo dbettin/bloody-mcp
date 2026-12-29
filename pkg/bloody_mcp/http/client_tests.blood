@@ -65,11 +65,11 @@ test "a JSON body over MAX_JSON_BODY is refused" {
 test "the caller reports notifications and the matching result" {
     let caller: bloody_mcp.Caller = bloody_mcp.Caller.new(bloody_mcp.Implementation { name: "t", version: "1" })
     let out: bloody_mcp.Outgoing = caller.start("tools/call", r#"{"name":"slow"}"#, true)?
-    let note: bloody_mcp.Received<bloody_mcp.CallToolResult> = caller.receive<bloody_mcp.CallToolResult>(out, r#"{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":1,"progress":2,"total":4,"message":"half"}}"#)?
+    let note: bloody_mcp.Received<bloody_mcp.Tool.Result> = caller.receive<bloody_mcp.Tool.Result>(out, r#"{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":1,"progress":2,"total":4,"message":"half"}}"#)?
     let .Notification(n) = note else { fail jsonrpc.Error { kind: .InvalidResponse, message: "expected a notification" } }
-    assert bloody_mcp.Progress.of(n) == .Some(bloody_mcp.Progress { progress_token: "1", progress: 2.0, total: .Some(4.0), message: .Some("half") })
-    assert caller.receive<bloody_mcp.CallToolResult>(out, r#"{"jsonrpc":"2.0","id":9,"result":{}}"#)? is .Other
-    let done: bloody_mcp.Received<bloody_mcp.CallToolResult> = caller.receive<bloody_mcp.CallToolResult>(out, r#"{"jsonrpc":"2.0","id":1,"result":{"resultType":"complete","content":[{"type":"text","text":"ok"}]}}"#)?
+    assert bloody_mcp.Progress.from_notification(n) == .Some(bloody_mcp.Progress { progress_token: "1", progress: 2.0, total: .Some(4.0), message: .Some("half") })
+    assert caller.receive<bloody_mcp.Tool.Result>(out, r#"{"jsonrpc":"2.0","id":9,"result":{}}"#)? is .Other
+    let done: bloody_mcp.Received<bloody_mcp.Tool.Result> = caller.receive<bloody_mcp.Tool.Result>(out, r#"{"jsonrpc":"2.0","id":1,"result":{"resultType":"complete","content":[{"type":"text","text":"ok"}]}}"#)?
     let .Result(r) = done else { fail jsonrpc.Error { kind: .InvalidResponse, message: "expected the result" } }
     assert r.content == [bloody_mcp.Content.text("ok")]
 }

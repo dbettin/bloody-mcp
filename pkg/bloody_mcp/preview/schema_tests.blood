@@ -72,11 +72,11 @@ test "references resolve inside the document, to registered ids and to the MCP b
     assert !passes("{}", r##"{"$ref":"#/$defs/missing"}"##)
 
     let report: str = r#"{"$id":"urn:example:report","$defs":{"Rows":{"type":"array","items":{"type":"integer"}}},"type":"object"}"#
-    let registry: Registry = Registry.of([report.clone()])?
+    let registry: Registry = Registry.from_schemas([report.clone()])?
     assert (try validate("[1,2]", r##"{"$ref":"urn:example:report#/$defs/Rows"}"##, registry)).is_ok()
     assert (try validate("[\"x\"]", r##"{"$ref":"urn:example:report#/$defs/Rows"}"##, registry)).is_err()
-    assert (try Registry.of([r#"{"$id":"urn:mcp:image"}"#])).is_err()
-    assert (try Registry.of([report, r#"{"$id":"urn:example:report","type":"string"}"#])).is_err()
+    assert (try Registry.from_schemas([r#"{"$id":"urn:mcp:image"}"#])).is_err()
+    assert (try Registry.from_schemas([report, r#"{"$id":"urn:example:report","type":"string"}"#])).is_err()
 }
 
 test "keywords the validator can't check fail instead of passing" {

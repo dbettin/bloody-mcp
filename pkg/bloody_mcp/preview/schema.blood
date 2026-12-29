@@ -42,7 +42,7 @@ pub struct Registry {
 /// A registry of the `$id`s that `schemas` (JSON Schema documents as text) declare at their root
 /// or in their `$defs`. Fails when one is not valid JSON, or two bind one `$id` to different
 /// schemas or shadow a built-in identifier.
-pub fn Registry.of(schemas: Vec<str>) -> Registry fails { SchemaError } {
+pub fn Registry.from_schemas(schemas: Vec<str>) -> Registry fails { SchemaError } {
     let r: Registry = Registry {}
     for text in schemas {
         let doc: std.json.Value = parse_schema(text)?
@@ -165,11 +165,10 @@ priv fn Run.check_composition(mut r: Run, v: std.json.Value, schema: std.json.Va
         }
     }
     if member(schema, "anyOf") is .Some(any) {
-        let passed: bool = false
-        for i in 0..any.len() {
+        let passed: bool = for i in 0..any.len() {
             let .Some(s) = (try any.at(i)).ok() else { continue }
-            if r.check(v, s, root, path, depth + 1).is_none() { passed = true; break }
-        }
+            if r.check(v, s, root, path, depth + 1).is_none() { break true }
+        } else { false }
         if !passed { return .Some("$path matches none of anyOf") }
     }
     if member(schema, "oneOf") is .Some(one) {

@@ -1,6 +1,6 @@
 namespace bloody_mcp.stdio
 
-@derive(std.Json, Copy)
+@derive(std.Json, bloody_mcp.Args, Copy)
 priv struct AddArgs {
     a: i64
     b: i64
@@ -9,11 +9,11 @@ priv struct AddArgs {
 /// A server with one tool that adds.
 priv layer Adder: bloody_mcp.Handler {
     fn info() -> bloody_mcp.ServerInfo {
-        bloody_mcp.ServerInfo { implementation: bloody_mcp.Implementation { name: "test", version: "1.0.0" }, capabilities: bloody_mcp.ServerCapabilities {}.with_tools() }
+        bloody_mcp.ServerInfo.new("test", "1.0.0").with_tools()
     }
-    fn call_tool(params: bloody_mcp.CallToolParams, mut _ctx: bloody_mcp.Context) -> bloody_mcp.CallToolResult fails { jsonrpc.RpcError } {
-        let args: AddArgs = params.args<AddArgs>()?
-        bloody_mcp.CallToolResult.text("${args.a + args.b}")
+    fn call_tool(params: bloody_mcp.Tool.Call, mut _ctx: bloody_mcp.Context) -> bloody_mcp.Tool.Result fails { jsonrpc.RpcError } {
+        let args: AddArgs = params.input<AddArgs>()?
+        bloody_mcp.Tool.Result.text("${args.a + args.b}")
     }
 }
 
@@ -33,29 +33,29 @@ priv fn ok(id: str, body: str) -> str {
 /// A tool that waits until its request is cancelled, for up to five seconds.
 priv layer Patient: bloody_mcp.Handler needs { std.sys.Clock } {
     fn info() -> bloody_mcp.ServerInfo {
-        bloody_mcp.ServerInfo { implementation: bloody_mcp.Implementation { name: "patient", version: "1.0.0" }, capabilities: bloody_mcp.ServerCapabilities { tools: .Some(bloody_mcp.ListChanged {}) } }
+        bloody_mcp.ServerInfo.new("patient", "1.0.0").with_tools()
     }
 
-    fn call_tool(params: bloody_mcp.CallToolParams, mut ctx: bloody_mcp.Context) -> bloody_mcp.CallToolResult fails { jsonrpc.RpcError } {
-        if params.name == "quick" { return bloody_mcp.CallToolResult.text("quick") }
+    fn call_tool(params: bloody_mcp.Tool.Call, mut ctx: bloody_mcp.Context) -> bloody_mcp.Tool.Result fails { jsonrpc.RpcError } {
+        if params.name == "quick" { return bloody_mcp.Tool.Result.text("quick") }
         for i in 0..500 {
-            if ctx.cancelled() { return bloody_mcp.CallToolResult.text("stopped") }
+            if ctx.cancelled() { return bloody_mcp.Tool.Result.text("stopped") }
             ctx.progress(i.to_f64(), .None, .None)
             std.time.sleep(std.time.millis(10))
         }
-        bloody_mcp.CallToolResult.text("waited")
+        bloody_mcp.Tool.Result.text("waited")
     }
 }
 
 /// Announces that its tools changed every 20 ms until the server stops.
 priv layer Watching: bloody_mcp.Handler needs { std.sys.Clock, std.tasks.Tasks } {
     fn info() -> bloody_mcp.ServerInfo {
-        bloody_mcp.ServerInfo { implementation: bloody_mcp.Implementation { name: "watching", version: "1.0.0" }, capabilities: bloody_mcp.ServerCapabilities { tools: .Some(bloody_mcp.ListChanged { list_changed: .Some(true) }) } }
+        bloody_mcp.ServerInfo.new("watching", "1.0.0").with_tools().with_change_notifications()
     }
 
-    fn call_tool(params: bloody_mcp.CallToolParams, mut _ctx: bloody_mcp.Context) -> bloody_mcp.CallToolResult fails { jsonrpc.RpcError } {
+    fn call_tool(params: bloody_mcp.Tool.Call, mut _ctx: bloody_mcp.Context) -> bloody_mcp.Tool.Result fails { jsonrpc.RpcError } {
         std.time.sleep(std.time.millis(300))
-        bloody_mcp.CallToolResult.text(params.name.clone())
+        bloody_mcp.Tool.Result.text(params.name.clone())
     }
 
     fn watch(w: bloody_mcp.Watch) {

@@ -2,27 +2,24 @@ namespace bloody_mcp.preview
 
 priv layer Library: bloody_mcp.Handler {
     fn info() -> bloody_mcp.ServerInfo {
-        bloody_mcp.ServerInfo {
-            implementation: bloody_mcp.Implementation { name: "library", version: "1.0.0" },
-            capabilities: bloody_mcp.ServerCapabilities {}.with_tools().with_prompts().with_resources(),
-        }
+        bloody_mcp.ServerInfo.new("library", "1.0.0").with_tools().with_prompts().with_resources()
     }
 
-    fn list_prompts(_cursor: Option<str>, mut _ctx: bloody_mcp.Context) -> bloody_mcp.ListPromptsResult fails { jsonrpc.RpcError } {
-        bloody_mcp.ListPromptsResult { prompts: [bloody_mcp.Prompt { name: "summarize", description: .Some("Summarize a book") }] }
+    fn list_prompts(_cursor: Option<str>, mut _ctx: bloody_mcp.Context) -> bloody_mcp.Prompt.Page fails { jsonrpc.RpcError } {
+        bloody_mcp.Prompt.Page { prompts: [bloody_mcp.Prompt { name: "summarize", description: .Some("Summarize a book") }] }
     }
 
-    fn get_prompt(params: bloody_mcp.GetPromptParams, mut _ctx: bloody_mcp.Context) -> bloody_mcp.GetPromptResult fails { jsonrpc.RpcError } {
+    fn get_prompt(params: bloody_mcp.Prompt.Get, mut _ctx: bloody_mcp.Context) -> bloody_mcp.Prompt.Result fails { jsonrpc.RpcError } {
         if params.name != "summarize" { fail bloody_mcp.unknown_prompt(params.name) }
-        bloody_mcp.GetPromptResult { messages: [bloody_mcp.PromptMessage.user("Summarize it")] }
+        bloody_mcp.Prompt.Result { messages: [bloody_mcp.Prompt.Message.user("Summarize it")] }
     }
 
-    fn list_resource_templates(_cursor: Option<str>, mut _ctx: bloody_mcp.Context) -> bloody_mcp.ListResourceTemplatesResult fails { jsonrpc.RpcError } {
-        bloody_mcp.ListResourceTemplatesResult { resource_templates: [bloody_mcp.ResourceTemplate { uri_template: "book://{id}", name: "book" }] }
+    fn list_resource_templates(_cursor: Option<str>, mut _ctx: bloody_mcp.Context) -> bloody_mcp.Resource.Template.Page fails { jsonrpc.RpcError } {
+        bloody_mcp.Resource.Template.Page { resource_templates: [bloody_mcp.Resource.Template { uri_template: "book://{id}", name: "book" }] }
     }
 
-    fn read_resource(params: bloody_mcp.ReadResourceParams, mut _ctx: bloody_mcp.Context) -> bloody_mcp.ReadResourceResult fails { jsonrpc.RpcError } {
-        bloody_mcp.ReadResourceResult { contents: [bloody_mcp.ResourceContents.text(params.uri.clone(), "A book")] }
+    fn read_resource(params: bloody_mcp.Resource.Read, mut _ctx: bloody_mcp.Context) -> bloody_mcp.Resource.Result fails { jsonrpc.RpcError } {
+        bloody_mcp.Resource.Result { contents: [bloody_mcp.Resource.Contents.text(params.uri.clone(), "A book")] }
     }
 }
 
@@ -35,8 +32,8 @@ priv struct Book {
 }
 
 priv layer Shelf: Tools {
-    fn list_tools(_cursor: Option<str>, mut _ctx: bloody_mcp.Context) -> ListToolsResult fails { jsonrpc.RpcError } {
-        ListToolsResult {
+    fn list_tools(_cursor: Option<str>, mut _ctx: bloody_mcp.Context) -> Tool.Page fails { jsonrpc.RpcError } {
+        Tool.Page {
             tools: [
                 Tool.new("lookup", "Looks up a book", r#"{"type":"object","properties":{"id":{"type":"string"}}}"#, BOOK_SCHEMA),
                 Tool.new("blurb", "A book's blurb", r#"{"type":"object"}"#, STRING_SCHEMA).with_version_tag("blurb:v2"),
@@ -46,12 +43,12 @@ priv layer Shelf: Tools {
         }
     }
 
-    fn call_tool(params: bloody_mcp.CallToolParams, mut _ctx: bloody_mcp.Context) -> ToolResult fails { jsonrpc.RpcError } {
+    fn call_tool(params: bloody_mcp.Tool.Call, mut _ctx: bloody_mcp.Context) -> Tool.Result fails { jsonrpc.RpcError } {
         match params.name {
-            "lookup" => if params.arguments.contains("missing") { ToolResult.error("No such book") } else { ToolResult.of(Book { title: "Dune", pages: 412 }) },
-            "blurb" => ToolResult.text("Line one.\nLine two."),
-            "broken" => ToolResult.of(Book { title: "Dune", pages: 412 }).with_schema(STRING_SCHEMA),
-            "query" => ToolResult.value("[]").with_schema(r#"{"type":"array","items":{"type":"object","properties":{"id":{"type":"integer"}}}}"#),
+            "lookup" => if params.arguments.contains("missing") { Tool.Result.error("No such book") } else { Tool.Result.json(Book { title: "Dune", pages: 412 }) },
+            "blurb" => Tool.Result.text("Line one.\nLine two."),
+            "broken" => Tool.Result.json(Book { title: "Dune", pages: 412 }).with_schema(STRING_SCHEMA),
+            "query" => Tool.Result.value("[]").with_schema(r#"{"type":"array","items":{"type":"object","properties":{"id":{"type":"integer"}}}}"#),
             _ => fail bloody_mcp.unknown_tool(params.name),
         }
     }
@@ -71,7 +68,7 @@ priv fn request(version: str, method: str, params: str, meta: str) -> str {
     "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$method\",\"params\":{$p}}"
 }
 
-priv fn answer(options: Options, message: str) -> str needs { std.sys.Clock } {
+priv fn answer(options: Options, message: str) -> str {
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
     provide { Library, Shelf, Revision(options) } {
         let _ = bloody_mcp.handle(std.bytes.of_str(message), mut out)
@@ -79,16 +76,16 @@ priv fn answer(options: Options, message: str) -> str needs { std.sys.Clock } {
     out.to_str() ?? ""
 }
 
-priv fn call(options: Options, version: str, tool: str, meta: str) -> str needs { std.sys.Clock } {
+priv fn call(options: Options, version: str, tool: str, meta: str) -> str {
     answer(options, request(version, "tools/call", "\"name\":\"$tool\"", meta))
 }
 
-priv fn tag(name: str) -> str needs { std.sys.Clock } {
+priv fn tag(name: str) -> str {
     let listed: str = answer(Options {}, request(PROTOCOL_VERSION, "tools/list", "", ""))
-    let tools: ListToolsResult = try {
-        std.json.decode_bytes<ListToolsResult>(std.json.Cursor.new(listed).field("result")?.raw()?)?
+    let tools: Tool.Page = try {
+        std.json.decode_bytes<Tool.Page>(std.json.Cursor.new(listed).field("result")?.raw()?)?
     } catch {
-        std.json.Bad { .. } => ListToolsResult {},
+        std.json.Bad { .. } => Tool.Page {},
     }
     for t in tools.tools {
         if t.name == name { return t.version_tag.clone() ?? "" }
@@ -199,7 +196,7 @@ test "prompts, templates and reads carry and check tags too" {
         assert answer(Options {}, request(PROTOCOL_VERSION, "prompts/get", r#""name":"summarize""#, "\"$META_VERSION_TAG\":\"p0\"")).contains(r#""code":-32030"#)
 
         let templates: str = answer(Options {}, request(PROTOCOL_VERSION, "resources/templates/list", "", ""))
-        let book: str = template_tag(bloody_mcp.ResourceTemplate { uri_template: "book://{id}", name: "book" })
+        let book: str = template_tag(bloody_mcp.Resource.Template { uri_template: "book://{id}", name: "book" })
         assert templates.contains("\"versionTag\":${std.json.encode(book)}")
         assert answer(Options {}, request(PROTOCOL_VERSION, "resources/read", r#""uri":"book://42""#, "\"$META_VERSION_TAG\":${std.json.encode(book)}")).contains("A book")
         assert answer(Options {}, request(PROTOCOL_VERSION, "resources/read", r#""uri":"book://42""#, "\"$META_VERSION_TAG\":\"r0\"")).contains(r#""code":-32030"#)

@@ -34,16 +34,26 @@ pub struct Catalog {
     priv cache: str
 }
 
-/// Builds the catalog from `files`, or says which skill is invalid: a `SKILL.md` without
+/// Why a skill catalog or a skill's file isn't valid.
+@derive(Eq, Show)
+pub struct Error {
+    pub message: str
+}
+
+priv fn invalid(message: str) -> Error {
+    Error { message: message.clone() }
+}
+
+/// Builds the catalog from `files`, or fails saying which skill is invalid: a `SKILL.md` without
 /// frontmatter, a `name` that isn't 1-64 lowercase letters, digits and hyphens or doesn't match
 /// its folder, no `description`, or a skill over the size limits. Lists and directories return
 /// `page_size` items at a time.
-pub fn Catalog.new(files: Vec<File>, page_size: u64 = 50) -> Result<Catalog, str> {
+pub fn Catalog.new(files: Vec<File>, page_size: u64 = 50) -> Catalog fails { Error } {
     let sorted: Vec<File> = files.clone()
     sorted.sort_by { a, b => a.path.cmp(b.path) }
     let roots: Vec<str> = []
     for f in sorted {
-        if f.path == "SKILL.md" { return .Err("a SKILL.md must sit in a folder named after its skill") }
+        if f.path == "SKILL.md" { fail invalid("a SKILL.md must sit in a folder named after its skill") }
         if f.path.ends_with("/SKILL.md") { roots.push(f.path[0..f.path.len() - 9].clone()) }
     }
     let entries: Vec<(str, str)> = []
@@ -54,7 +64,7 @@ pub fn Catalog.new(files: Vec<File>, page_size: u64 = 50) -> Result<Catalog, str
         }
         match entry_json(root, owned) {
             .Ok(json) => entries.push((root.clone(), json)),
-            .Err(why) => return .Err("skill://$root: $why"),
+            .Err(why) => fail invalid("skill://$root: $why"),
         }
     }
     let dirs: Vec<str> = []
@@ -69,11 +79,11 @@ pub fn Catalog.new(files: Vec<File>, page_size: u64 = 50) -> Result<Catalog, str
             at += 1
         }
     }
-    .Ok(Catalog { files: sorted, entries, dirs, page_size: if page_size == 0 { 50 } else { page_size }, cache: ",\"ttlMs\":0,\"cacheScope\":\"private\"" })
+    Catalog { files: sorted, entries, dirs, page_size: if page_size == 0 { 50 } else { page_size }, cache: ",\"ttlMs\":0,\"cacheScope\":\"private\"" }
 }
 
 /// The extension's settings for `capabilities.extensions`.
-pub fn Catalog.capability(s: Catalog) -> str {
+pub fn Catalog.settings(s: Catalog) -> str {
     "{\"directoryRead\":true}"
 }
 
@@ -147,17 +157,17 @@ priv fn frontmatter_field(entry: str, key: str) -> Option<str> {
 }
 
 /// The contents of the skill file at `uri`, for `resources/read`; `.None` when there is none.
-pub fn Catalog.read(s: Catalog, uri: str) -> Option<bloody_mcp.ReadResourceResult> {
+pub fn Catalog.read(s: Catalog, uri: str) -> Option<bloody_mcp.Resource.Result> {
     let .Some(path) = skill_path(uri) else { return .None }
     for f in s.files {
         if f.path != path { continue }
         let mime: str = mime_for(f.path)
-        let contents: bloody_mcp.ResourceContents = try {
-            bloody_mcp.ResourceContents { uri: uri.clone(), mime_type: .Some(mime.clone()), text: .Some(std.text.from_utf8(f.bytes)?) }
+        let contents: bloody_mcp.Resource.Contents = try {
+            bloody_mcp.Resource.Contents { uri: uri.clone(), mime_type: .Some(mime.clone()), text: .Some(std.text.from_utf8(f.bytes)?) }
         } catch {
-            std.Malformed { .. } => bloody_mcp.ResourceContents { uri: uri.clone(), mime_type: .Some(mime), blob: .Some(std.enc.base64_str(f.bytes, .Standard)) },
+            std.Malformed { .. } => bloody_mcp.Resource.Contents { uri: uri.clone(), mime_type: .Some(mime), blob: .Some(std.enc.base64_str(f.bytes, .Standard)) },
         }
-        return .Some(bloody_mcp.ReadResourceResult { contents: [contents] })
+        return .Some(bloody_mcp.Resource.Result { contents: [contents] })
     }
     .None
 }

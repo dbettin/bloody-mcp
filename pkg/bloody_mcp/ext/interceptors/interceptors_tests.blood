@@ -2,7 +2,7 @@ namespace bloody_mcp.ext.interceptors
 
 priv layer Host: bloody_mcp.Handler {
     fn info() -> bloody_mcp.ServerInfo {
-        bloody_mcp.ServerInfo { implementation: bloody_mcp.Implementation { name: "guards", version: "1.0.0" }, capabilities: bloody_mcp.ServerCapabilities {} }
+        bloody_mcp.ServerInfo.new("guards", "1.0.0")
     }
 }
 
@@ -59,7 +59,7 @@ priv fn sidecar() -> bloody_mcp.Client<Sidecar> {
 
 priv const CALL: str = r#"{"method":"tools/call","params":{"name":"email","arguments":{"to":"ada@example.com"}}}"#
 
-priv fn chain_of(interceptors: Vec<Interceptor>, names: Vec<str>, overrides: Override = Override {}) -> Chain fails { ChainError } {
+priv fn chain_of(interceptors: Vec<Interceptor>, names: Vec<str>, overrides: Override = Override {}) -> Chain fails { Chain.Error } {
     let entries: Vec<Entry> = []
     for i in interceptors {
         if names.contains(i.name) { entries.push(Entry { interceptor: i.clone(), overrides: overrides.clone() }) }

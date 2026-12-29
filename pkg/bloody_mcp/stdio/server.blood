@@ -7,7 +7,7 @@ namespace bloody_mcp.stdio
 pub const MAX_LINE_BYTES: u64 = 16 << 20
 
 /// How many requests [[serve]] runs at once. Later ones wait for a free worker.
-pub const WORKERS: u64 = 16
+priv const WORKERS: u64 = 16
 
 /// Serves [[Handler]] over stdio: one JSON-RPC message per line on stdin, one message per line
 /// on stdout. Returns when stdin closes and every request has been answered. Log to stderr;

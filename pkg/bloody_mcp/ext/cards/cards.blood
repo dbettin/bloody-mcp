@@ -10,7 +10,7 @@
 namespace bloody_mcp.ext.cards
 
 /// The extension identifier.
-pub const EXTENSION_ID: str = "io.modelcontextprotocol/server-card"
+pub const EXTENSION: str = "io.modelcontextprotocol/server-card"
 /// The JSON Schema every card names in `$schema`.
 pub const CARD_SCHEMA: str = "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json"
 /// The media type of a Server Card.
@@ -138,7 +138,7 @@ pub struct Icon {
     pub sizes: Vec<str> = []
     /// `"light"` or `"dark"`.
     @std.Json(omit_empty: true)
-    pub theme: Option<str> = .None
+    pub theme: Option<bloody_mcp.Icon.Theme> = .None
 }
 
 /// A Server Card: a remote server's identity and connection details. It lists no tools,
@@ -171,7 +171,7 @@ pub struct ServerCard {
 /// The card of a server named `name` (reverse DNS, such as `com.example/weather`) with the
 /// identity in `info`, reached at the Streamable HTTP endpoint `url`. Its description is
 /// `info.description`, or `info.name` when that is unset.
-pub fn ServerCard.of(name: str, info: bloody_mcp.Implementation, url: str) -> ServerCard {
+pub fn ServerCard.from_info(name: str, info: bloody_mcp.Implementation, url: str) -> ServerCard {
     ServerCard {
         name: name.clone(),
         version: info.version.clone(),
@@ -184,16 +184,16 @@ pub fn ServerCard.of(name: str, info: bloody_mcp.Implementation, url: str) -> Se
 
 /// Why a card, catalog or fetched document isn't valid.
 @derive(Eq, Show)
-pub struct CardError {
+pub struct Error {
     pub message: str
 }
 
-priv fn bad(move message: str) -> CardError {
-    CardError { message }
+priv fn bad(move message: str) -> Error {
+    Error { message }
 }
 
 /// Checks the card against the schema's rules, failing with the first one it breaks.
-pub fn ServerCard.check(c: ServerCard) fails { CardError } {
+pub fn ServerCard.check(c: ServerCard) fails { Error } {
     if c.schema != CARD_SCHEMA { fail bad("$$schema must be $CARD_SCHEMA") }
     check_name(c.name)?
     if c.version.is_empty() || c.version.len() > 255 { fail bad("version must be 1 to 255 characters") }
@@ -208,7 +208,7 @@ pub fn ServerCard.check(c: ServerCard) fails { CardError } {
 
 /// `name` is `namespace/name`, with letters, digits, `.` and `-` before the slash and also `_`
 /// after it, 3 to 200 characters in all.
-priv fn check_name(name: str) fails { CardError } {
+priv fn check_name(name: str) fails { Error } {
     let bytes: [u8] = std.bytes.of_str(name)
     if bytes.len() < 3 || bytes.len() > 200 { fail bad("name must be 3 to 200 characters") }
     let slash: Option<u64> = find(name, "/")
@@ -232,7 +232,7 @@ priv fn is_version_range(v: str) -> bool {
     false
 }
 
-priv fn check_remote(r: Remote) fails { CardError } {
+priv fn check_remote(r: Remote) fails { Error } {
     if r.kind != "streamable-http" && r.kind != "sse" { fail bad("remote type must be `streamable-http` or `sse`") }
     let templated: bool = r.url.starts_with("{")
     if !templated && !is_http_url(r.url) { fail bad("remote url `${r.url}` must start with http://, https:// or a {variable}") }
@@ -258,7 +258,7 @@ priv fn is_http_url(u: str) -> bool {
     (u.starts_with("https://") && u.len() > 8) || (u.starts_with("http://") && u.len() > 7)
 }
 
-priv fn check_object(json: str, field: str) fails { CardError } {
+priv fn check_object(json: str, field: str) fails { Error } {
     let kind: Result<std.json.Kind, std.json.Bad> = try std.json.Cursor.new(json).kind()
     if kind != .Ok(std.json.Kind.Object) { fail bad("$field must be a JSON object") }
 }
@@ -317,7 +317,7 @@ pub fn catalog_identifier(card_name: str) -> str {
 
 /// One entry of an AI Catalog: a card by `url`, or inline as `data`.
 @derive(std.Json, Eq, Show)
-pub struct CatalogEntry {
+pub struct Catalog.Entry {
     pub identifier: str
     @std.Json(rename: "type")
     pub kind: str = CARD_TYPE
@@ -330,7 +330,7 @@ pub struct CatalogEntry {
 /// Who publishes a catalog.
 @derive(std.Json, Eq, Show)
 @std.Json(rename_all: "camelCase")
-pub struct CatalogHost {
+pub struct Catalog.Host {
     pub display_name: str
     @std.Json(omit_empty: true)
     pub identifier: Option<str> = .None
@@ -346,13 +346,13 @@ pub struct CatalogHost {
 pub struct Catalog {
     pub spec_version: str = "1.0"
     @std.Json(omit_empty: true)
-    pub host: Option<CatalogHost> = .None
-    pub entries: Vec<CatalogEntry> = []
+    pub host: Option<Catalog.Host> = .None
+    pub entries: Vec<Catalog.Entry> = []
 }
 
 /// The entries that hold Server Cards, by `url` or inline.
-pub fn Catalog.cards(c: Catalog) -> Vec<CatalogEntry> {
-    let out: Vec<CatalogEntry> = []
+pub fn Catalog.cards(c: Catalog) -> Vec<Catalog.Entry> {
+    let out: Vec<Catalog.Entry> = []
     for e in c.entries {
         if e.kind == CARD_TYPE { out.push(e.clone()) }
     }
@@ -361,7 +361,7 @@ pub fn Catalog.cards(c: Catalog) -> Vec<CatalogEntry> {
 
 /// Checks each entry: an identifier, and exactly one of `url` (an http or https URL) and `data`
 /// (a valid card) for a Server Card entry.
-pub fn Catalog.check(c: Catalog) fails { CardError } {
+pub fn Catalog.check(c: Catalog) fails { Error } {
     for e in c.entries {
         if e.identifier.is_empty() { fail bad("a catalog entry has no identifier") }
         if e.kind != CARD_TYPE { continue }
@@ -390,7 +390,7 @@ pub struct Hosted {
 }
 
 /// `card`, checked, served next to its first remote's endpoint.
-pub fn Hosted.new(card: ServerCard) -> Hosted fails { CardError } {
+pub fn Hosted.new(card: ServerCard) -> Hosted fails { Error } {
     card.check()?
     let .Some(first) = (try card.remotes.get(0)).ok() else { fail bad("a hosted card needs a remote, which it's served next to") }
     if first.url.starts_with("{") { fail bad("a hosted card's first remote needs a fixed URL, not `${first.url}`") }
@@ -399,8 +399,8 @@ pub fn Hosted.new(card: ServerCard) -> Hosted fails { CardError } {
 }
 
 /// How the catalog lists this card.
-pub fn Hosted.entry(h: Hosted) -> CatalogEntry {
-    CatalogEntry { identifier: catalog_identifier(h.card.name), url: .Some(h.url.clone()) }
+pub fn Hosted.entry(h: Hosted) -> Catalog.Entry {
+    Catalog.Entry { identifier: catalog_identifier(h.card.name), url: .Some(h.url.clone()) }
 }
 
 /// What [[Serve]] answers: the hosted cards and, when `catalog` is set, an AI Catalog listing
@@ -409,9 +409,9 @@ pub struct Site {
     pub cards: Vec<Hosted> = []
     /// Serve `/.well-known/ai-catalog.json`.
     pub catalog: bool = true
-    pub host: Option<CatalogHost> = .None
+    pub host: Option<Catalog.Host> = .None
     /// Entries for cards hosted elsewhere, or inline cards.
-    pub extra: Vec<CatalogEntry> = []
+    pub extra: Vec<Catalog.Entry> = []
     /// The first route id the documents take, two per document (`GET` and `OPTIONS`). Choose
     /// ids no other layer uses; `bloody_mcp.http.Endpoint` takes 0 and 1.
     pub first_route_id: u32 = 900
@@ -419,8 +419,8 @@ pub struct Site {
 
 /// The catalog [[Serve]] publishes for `site`, failing when two cards share a name or URL or an
 /// entry is invalid.
-pub fn Site.catalog_document(s: Site) -> Catalog fails { CardError } {
-    let entries: Vec<CatalogEntry> = []
+pub fn Site.catalog_document(s: Site) -> Catalog fails { Error } {
+    let entries: Vec<Catalog.Entry> = []
     let seen: Vec<str> = []
     for h in s.cards {
         if seen.contains(h.card.name) || seen.contains(h.url) { fail bad("each card in a catalog needs its own name and url; `${h.card.name}` repeats") }
@@ -450,7 +450,7 @@ pub struct Documents {
 }
 
 /// The site's documents, failing when its catalog is invalid or two documents share a path.
-pub fn Site.documents(s: Site) -> Documents fails { CardError } {
+pub fn Site.documents(s: Site) -> Documents fails { Error } {
     let items: Vec<Document> = []
     for h in s.cards { items.push(Document { path: h.path.clone(), body: h.body.clone(), kind: CARD_TYPE }) }
     if s.catalog { items.push(Document { path: CATALOG_PATH, body: std.json.encode(s.catalog_document()?), kind: CATALOG_TYPE }) }
@@ -541,14 +541,14 @@ priv fn method_name(m: http.Method) -> str {
 pub const MAX_DOCUMENT_BYTES: u64 = 1 << 20
 
 /// `body` as a valid AI Catalog.
-pub fn parse_catalog(body: str) -> Catalog fails { CardError } {
+pub fn parse_catalog(body: str) -> Catalog fails { Error } {
     let c: Catalog = try { std.json.decode<Catalog>(body)? } catch { std.json.Bad { .. } => fail bad("the catalog isn't a valid AI Catalog document") }
     c.check()?
     c
 }
 
 /// `body` as a valid Server Card.
-pub fn parse_card(body: str) -> ServerCard fails { CardError } {
+pub fn parse_card(body: str) -> ServerCard fails { Error } {
     let c: ServerCard = try { std.json.decode<ServerCard>(body)? } catch { std.json.Bad { .. } => fail bad("the document isn't a valid Server Card") }
     c.check()?
     c
@@ -556,20 +556,20 @@ pub fn parse_card(body: str) -> ServerCard fails { CardError } {
 
 /// The AI Catalog of the domain at `origin` (such as `https://example.com`), from
 /// [[CATALOG_PATH]].
-pub fn fetch_catalog(origin: str) -> Catalog needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } fails { CardError, http.ClientError } {
+pub fn fetch_catalog(origin: str) -> Catalog needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } fails { Error, http.ClientError } {
     let base: str = origin.clone()
     while base.ends_with("/") { base = base[0..base.len() - 1].clone() }
     parse_catalog(get("$base$CATALOG_PATH", CATALOG_TYPE)?)?
 }
 
 /// The Server Card at `url`, asked for with its media type.
-pub fn fetch_card(url: str) -> ServerCard needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } fails { CardError, http.ClientError } {
+pub fn fetch_card(url: str) -> ServerCard needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } fails { Error, http.ClientError } {
     parse_card(get(url, CARD_TYPE)?)?
 }
 
 /// Every Server Card the domain at `origin` lists: inline cards as given, and cards by `url`
 /// fetched. Fails on the first card it can't read.
-pub fn discover(origin: str) -> Vec<ServerCard> needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } fails { CardError, http.ClientError } {
+pub fn discover(origin: str) -> Vec<ServerCard> needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } fails { Error, http.ClientError } {
     let out: Vec<ServerCard> = []
     for e in fetch_catalog(origin)?.cards() {
         match (e.url, e.data) {
@@ -583,7 +583,7 @@ pub fn discover(origin: str) -> Vec<ServerCard> needs { http.Tls, std.sys.Net, s
 
 /// The body of a `GET` to `url` asking for `accept`, without following redirects. Cleartext
 /// `http://` and private addresses are allowed only for loopback hosts.
-priv fn get(url: str, accept: str) -> str needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } fails { CardError, http.ClientError } {
+priv fn get(url: str, accept: str) -> str needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } fails { Error, http.ClientError } {
     if !is_http_url(url) { fail bad("`$url` isn't an http or https URL") }
     let local: bool = is_loopback(url)
     if url.starts_with("http://") && !local { fail bad("`$url` must use https") }

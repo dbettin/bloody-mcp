@@ -155,7 +155,7 @@ pub enum StreamMessage {
 }
 
 /// How long a push stream may stay silent without any heartbeat grant or observed interval.
-pub const DEFAULT_HEARTBEAT: std.time.Duration = std.time.Duration { ns: 30_000_000_000 }
+priv const DEFAULT_HEARTBEAT: std.time.Duration = std.time.Duration { ns: 30_000_000_000 }
 
 /// Longer heartbeat grants than a day are ignored.
 priv const MAX_HEARTBEAT_MS: u64 = 86_400_000
@@ -281,17 +281,23 @@ pub struct WebhookReceiver {
     pub seen: Vec<str> = []
 }
 
+/// Why a POST was refused.
+@derive(Eq, Show)
+pub struct WebhookReceiver.Error {
+    pub message: str
+}
+
 /// Verifies a POST's `webhook-signature` over `webhook-id`, `webhook-timestamp` and `body`
 /// before anything else, then its timestamp, and reads its kind. `headers` names are matched
-/// without case. Returns why it was refused, for a `401` answer.
-pub fn WebhookReceiver.receive(mut r: WebhookReceiver, headers: Vec<(str, str)>, body: str) -> Result<WebhookDelivery, str> needs { std.sys.Clock } {
-    let id: str = header_of(headers, "webhook-id") ?? return .Err("missing webhook-id")
-    let stamp: str = header_of(headers, "webhook-timestamp") ?? return .Err("missing webhook-timestamp")
-    let signature: str = header_of(headers, "webhook-signature") ?? return .Err("missing webhook-signature")
-    let .Some(ts) = (try std.text.parse_i64(stamp)).ok() else { return .Err("bad webhook-timestamp") }
-    if !verify_webhook_signature(r.secrets, id, ts, body, signature) { return .Err("bad signature") }
+/// without case. Answer `401` when it fails.
+pub fn WebhookReceiver.receive(mut r: WebhookReceiver, headers: Vec<(str, str)>, body: str) -> WebhookDelivery needs { std.sys.Clock } fails { WebhookReceiver.Error } {
+    let id: str = header_of(headers, "webhook-id") ?? fail WebhookReceiver.Error { message: "missing webhook-id" }
+    let stamp: str = header_of(headers, "webhook-timestamp") ?? fail WebhookReceiver.Error { message: "missing webhook-timestamp" }
+    let signature: str = header_of(headers, "webhook-signature") ?? fail WebhookReceiver.Error { message: "missing webhook-signature" }
+    let .Some(ts) = (try std.text.parse_i64(stamp)).ok() else { fail WebhookReceiver.Error { message: "bad webhook-timestamp" } }
+    if !verify_webhook_signature(r.secrets, id, ts, body, signature) { fail WebhookReceiver.Error { message: "bad signature" } }
     let now: i64 = std.time.wall_ns() / 1_000_000_000
-    if ts < now - r.tolerance_s || ts > now + r.tolerance_s { return .Err("webhook-timestamp out of range") }
+    if ts < now - r.tolerance_s || ts > now + r.tolerance_s { fail WebhookReceiver.Error { message: "webhook-timestamp out of range" } }
     let duplicate: bool = r.seen.contains(id)
     if !duplicate {
         r.seen.push(id.clone())
@@ -299,7 +305,7 @@ pub fn WebhookReceiver.receive(mut r: WebhookReceiver, headers: Vec<(str, str)>,
     }
     let kind: str = string_member(body, "type") ?? "event"
     let answer: str = if kind == "verification" { "{\"challenge\":${std.json.encode(string_member(body, "challenge") ?? "")}}" } else { "" }
-    .Ok(WebhookDelivery { kind, subscription_id: header_of(headers, "x-mcp-subscription-id") ?? "", body: body.clone(), duplicate, answer })
+    WebhookDelivery { kind, subscription_id: header_of(headers, "x-mcp-subscription-id") ?? "", body: body.clone(), duplicate, answer }
 }
 
 priv fn header_of(headers: Vec<(str, str)>, name: str) -> Option<str> {

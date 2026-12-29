@@ -20,7 +20,7 @@ pub struct Auth {
 
 /// Why a token was refused.
 @derive(Eq, Show)
-pub struct TokenError {
+pub struct Tokens.Error {
     pub message: str
 }
 
@@ -28,13 +28,13 @@ pub struct TokenError {
 /// verifying a signed JWT. The default refuses every token.
 pub shareable service Tokens default Tokens.None {
     /// What `token` grants, or why it is refused.
-    fn verify(token: str) -> bloody_mcp.AuthInfo fails { TokenError }
+    fn verify(token: str) -> bloody_mcp.AuthInfo fails { Tokens.Error }
 }
 
 /// Refuses every token.
 pub layer Tokens.None: Tokens {
-    fn verify(_token: str) -> bloody_mcp.AuthInfo fails { TokenError } {
-        fail TokenError { message: "no token verifier is configured" }
+    fn verify(_token: str) -> bloody_mcp.AuthInfo fails { Tokens.Error } {
+        fail Tokens.Error { message: "no token verifier is configured" }
     }
 }
 
@@ -88,7 +88,7 @@ pub fn authorize(authorization: Option<str>, auth: Auth) -> Result<bloody_mcp.Au
     let info: bloody_mcp.AuthInfo = try {
         Tokens.verify(token)?
     } catch {
-        TokenError { message } => return .Err(challenge(401, "invalid_token", message, auth)),
+        Tokens.Error { message } => return .Err(challenge(401, "invalid_token", message, auth)),
     }
     if !(info.resource is .Some(r) && same_resource(r, auth.resource)) {
         return .Err(challenge(401, "invalid_token", "Token was not issued for this resource", auth))

@@ -15,33 +15,30 @@
 namespace bloody_mcp.ext.files
 
 /// The extension identifier.
-pub const EXTENSION_ID: str = "io.modelcontextprotocol/files"
+pub const EXTENSION: str = "io.modelcontextprotocol/files"
 
 // ---------------------------------------------------------------------------------------------
 // Capabilities
 // ---------------------------------------------------------------------------------------------
 
-/// `caps` with the extension advertised: files up to `max_inline_bytes` in total per request
-/// accepted inline (none when `0`).
-pub fn with_files(move caps: bloody_mcp.ServerCapabilities, max_inline_bytes: u64) -> bloody_mcp.ServerCapabilities {
-    let setting: str = "${std.json.encode(EXTENSION_ID)}:{\"maxInlineBytes\":$max_inline_bytes}"
-    let ext: str = std.text.trim(caps.extensions).clone()
-    let merged: str = if ext.is_empty() || ext == "{}" { "{$setting}" } else { "{$setting,${ext[1..]}" }
-    bloody_mcp.ServerCapabilities { extensions: merged, ..caps }
+/// The extension's settings for `ServerInfo.with_extension`: files up to `max_inline_bytes` in
+/// total per request accepted inline (none when `0`).
+pub fn settings(max_inline_bytes: u64) -> str {
+    "{\"maxInlineBytes\":$max_inline_bytes}"
 }
 
 /// The client capabilities of a client that sends files inline and, with `download`, accepts
 /// download targets: a JSON object for `with_capabilities`.
 pub fn client_capabilities(download: bool) -> str {
     let settings: str = if download { "{\"download\":{}}" } else { "{}" }
-    "{\"extensions\":{${std.json.encode(EXTENSION_ID)}:$settings}}"
+    "{\"extensions\":{${std.json.encode(EXTENSION)}:$settings}}"
 }
 
 /// The largest total of inline files the server behind `discovered` accepts in one request;
 /// `0` when it accepts none or didn't advertise the extension.
 pub fn max_inline_bytes(discovered: bloody_mcp.DiscoverResult) -> u64 {
     try {
-        let .Some(ext) = std.json.Cursor.new(discovered.capabilities.extensions).opt_field(EXTENSION_ID)? else { return 0 }
+        let .Some(ext) = std.json.Cursor.new(discovered.capabilities.extensions).opt_field(EXTENSION)? else { return 0 }
         ext.opt_u64("maxInlineBytes")? ?? 0
     } catch {
         std.json.Bad { .. } => 0,
@@ -52,7 +49,7 @@ pub fn max_inline_bytes(discovered: bloody_mcp.DiscoverResult) -> u64 {
 pub fn accepts_downloads(ctx: bloody_mcp.Context) -> bool {
     try {
         let .Some(ext) = std.json.Cursor.new(ctx.client_capabilities()).opt_field("extensions")? else { return false }
-        let .Some(files) = ext.opt_field(EXTENSION_ID)? else { return false }
+        let .Some(files) = ext.opt_field(EXTENSION)? else { return false }
         files.opt_field("download")?.is_some()
     } catch {
         std.json.Bad { .. } => false,
@@ -72,7 +69,7 @@ pub struct Digest {
 }
 
 /// The SHA-256 digest of `bytes`.
-pub fn Digest.of(bytes: [u8]) -> Digest {
+pub fn Digest.from_bytes(bytes: [u8]) -> Digest {
     Digest { value: std.enc.base64_str(std.crypto.sha256(bytes), .UrlNoPad) }
 }
 
@@ -102,7 +99,7 @@ pub fn FileInput.inline(id: str, name: str, mime_type: str, bytes: [u8]) -> File
         name: if name.is_empty() { .None } else { .Some(name.clone()) },
         mime_type: if mime_type.is_empty() { "application/octet-stream" } else { mime_type.clone() },
         size: bytes.len(),
-        digest: .Some(Digest.of(bytes)),
+        digest: .Some(Digest.from_bytes(bytes)),
         data: if bytes.is_empty() { .None } else { .Some(std.enc.base64_str(bytes, .Standard)) },
     }
 }
@@ -186,9 +183,9 @@ pub struct ReceivedFile {
 /// `isError` before the tool runs: a duplicate `id`, a size, type or digest that doesn't check
 /// out, inline data over the limit or undecodable, or a file sent without its bytes, which this
 /// server can't take out of band.
-pub fn receive(arguments: str, input_schema: str, max_inline_bytes: u64) -> Result<Vec<ReceivedFile>, str> {
+pub fn receive(arguments: str, input_schema: str, max_inline_bytes: u64) -> Vec<ReceivedFile> fails { Error } {
     let declared: Vec<FileArgument> = file_arguments(input_schema)
-    let args: std.json.Value = (try std.json.Value.parse(if arguments.is_empty() { "{}" } else { arguments.clone() })).ok() ?? return .Err("the arguments are not a JSON object")
+    let args: std.json.Value = (try std.json.Value.parse(if arguments.is_empty() { "{}" } else { arguments.clone() })).ok() ?? fail refuse("the arguments are not a JSON object")
     let out: Vec<ReceivedFile> = []
     let ids: Vec<str> = []
     let inline_total: u64 = 0
@@ -203,36 +200,36 @@ pub fn receive(arguments: str, input_schema: str, max_inline_bytes: u64) -> Resu
             items.push(value)
         }
         for item in items {
-            if (try item.get("data")).ok() is .Some(.Null) { return .Err("file in `${d.property}` has null data, which can't be decoded") }
-            let input: FileInput = (try std.json.decode<FileInput>(item.encode())).ok() ?? return .Err("`${d.property}` is not a file")
-            if input.id.is_empty() || input.id.len() > 128 { return .Err("file in `${d.property}` needs an id of 1 to 128 characters") }
-            if ids.contains(input.id) { return .Err("two files share the id `${input.id}`") }
+            if (try item.get("data")).ok() is .Some(.Null) { fail refuse("file in `${d.property}` has null data, which can't be decoded") }
+            let input: FileInput = (try std.json.decode<FileInput>(item.encode())).ok() ?? fail refuse("`${d.property}` is not a file")
+            if input.id.is_empty() || input.id.len() > 128 { fail refuse("file in `${d.property}` needs an id of 1 to 128 characters") }
+            if ids.contains(input.id) { fail refuse("two files share the id `${input.id}`") }
             ids.push(input.id.clone())
-            if d.max_size > 0 && input.size > d.max_size { return .Err("file `${input.id}` is ${input.size} bytes, over the limit of ${d.max_size}") }
-            if !accepted(d.accept, input) { return .Err("file `${input.id}` of type ${input.mime_type} is not accepted here") }
+            if d.max_size > 0 && input.size > d.max_size { fail refuse("file `${input.id}` is ${input.size} bytes, over the limit of ${d.max_size}") }
+            if !accepted(d.accept, input) { fail refuse("file `${input.id}` of type ${input.mime_type} is not accepted here") }
             let bytes: Vec<u8> = match input.data {
                 .None => {
-                    if input.size > 0 { return .Err("file `${input.id}` came without its bytes; this server takes files only inline, up to $max_inline_bytes bytes per request") }
+                    if input.size > 0 { fail refuse("file `${input.id}` came without its bytes; this server takes files only inline, up to $max_inline_bytes bytes per request") }
                     []
                 },
                 .Some(text) => {
-                    let decoded: Vec<u8> = (try std.enc.base64_decode_vec(std.bytes.of_str(text), .Standard)).ok() ?? return .Err("file `${input.id}` has data that isn't valid base64")
+                    let decoded: Vec<u8> = (try std.enc.base64_decode_vec(std.bytes.of_str(text), .Standard)).ok() ?? fail refuse("file `${input.id}` has data that isn't valid base64")
                     inline_total += decoded.len()
-                    if inline_total > max_inline_bytes { return .Err("the inline files total more than the $max_inline_bytes bytes this server accepts") }
-                    if decoded.len() != input.size { return .Err("file `${input.id}` declares ${input.size} bytes but holds ${decoded.len()}") }
+                    if inline_total > max_inline_bytes { fail refuse("the inline files total more than the $max_inline_bytes bytes this server accepts") }
+                    if decoded.len() != input.size { fail refuse("file `${input.id}` declares ${input.size} bytes but holds ${decoded.len()}") }
                     decoded
                 },
             }
             if d.require_digest {
-                let .Some(digest) = input.digest else { return .Err("file `${input.id}` needs a sha-256 digest") }
-                if digest.algorithm != "sha-256" || !std.crypto.ct_eq(std.bytes.of_str(digest.value), std.bytes.of_str(Digest.of(bytes).value)) {
-                    return .Err("file `${input.id}` doesn't match its digest")
+                let .Some(digest) = input.digest else { fail refuse("file `${input.id}` needs a sha-256 digest") }
+                if digest.algorithm != "sha-256" || !std.crypto.ct_eq(std.bytes.of_str(digest.value), std.bytes.of_str(Digest.from_bytes(bytes).value)) {
+                    fail refuse("file `${input.id}` doesn't match its digest")
                 }
             }
             out.push(ReceivedFile { argument: d.property.clone(), input: input.clone(), bytes })
         }
     }
-    .Ok(out)
+    out
 }
 
 /// Whether `input`'s media type or name matches one of `accept` (media types, `type/*`, or
@@ -295,23 +292,23 @@ pub fn DownloadTarget.at(url: str, name: str, mime_type: str, size: u64, digest:
 /// The tool must also describe the result in its content, without the targets.
 pub fn offer_downloads(mut ctx: bloody_mcp.Context, targets: Vec<DownloadTarget>) fails { jsonrpc.RpcError } {
     if !accepts_downloads(ctx) {
-        let key: str = std.json.encode(EXTENSION_ID)
-        fail jsonrpc.RpcError { code: bloody_mcp.ERR_MISSING_REQUIRED_CLIENT_CAPABILITY, message: "Missing required client capability: extension $EXTENSION_ID download", data: .Some("{\"requiredCapabilities\":{\"extensions\":{$key:{\"download\":{}}}}}") }
+        let key: str = std.json.encode(EXTENSION)
+        fail jsonrpc.RpcError { code: bloody_mcp.ERR_MISSING_REQUIRED_CLIENT_CAPABILITY, message: "Missing required client capability: extension $EXTENSION download", data: .Some("{\"requiredCapabilities\":{\"extensions\":{$key:{\"download\":{}}}}}") }
     }
     for t in targets {
         try { check_target(t, Where.Server)? } catch { e => fail jsonrpc.RpcError.internal_error("invalid download target: ${e.message}") }
     }
-    ctx.add_result_meta(EXTENSION_ID, "{\"downloads\":${std.json.encode(targets)}}")
+    ctx.add_result_meta(EXTENSION, "{\"downloads\":${std.json.encode(targets)}}")
 }
 
 /// Why a target is refused.
 @derive(Eq, Show)
-pub struct TargetError {
+pub struct Error {
     pub message: str
 }
 
-priv fn refuse(move message: str) -> TargetError {
-    TargetError { message }
+priv fn refuse(move message: str) -> Error {
+    Error { message }
 }
 
 /// Where a target is checked: by a server issuing it, or by a client over stdio or over
@@ -340,7 +337,7 @@ priv const ROUTING: [str; 6] = ["forwarded", "x-original-url", "x-rewrite-url", 
 /// an absolute `https` URL without userinfo (or `http` on loopback); a path of safe segments;
 /// no forbidden or routing headers; `include` only on a path or the MCP address's origin; and
 /// over stdio, only `url` targets that omit credentials.
-pub fn check_target(t: DownloadTarget, at: Where) fails { TargetError } {
+pub fn check_target(t: DownloadTarget, at: Where) fails { Error } {
     if t.credentials != "omit" && t.credentials != "include" { fail refuse("credentials must be omit or include") }
     match (t.url, t.path) {
         (.Some(u), .None) => check_url(u)?,
@@ -371,7 +368,7 @@ pub fn check_target(t: DownloadTarget, at: Where) fails { TargetError } {
     }
 }
 
-priv fn check_url(u: str) fails { TargetError } {
+priv fn check_url(u: str) fails { Error } {
     let https: bool = u.starts_with("https://")
     if !https && !(u.starts_with("http://") && is_loopback(u)) { fail refuse("url `$u` must be an absolute https URL") }
     let start: u64 = if https { 8 } else { 7 }
@@ -450,12 +447,12 @@ pub fn resolve(t: DownloadTarget, address: str) -> str {
 
 /// The download targets in `meta`, the `_meta` of a tool result as JSON text, each checked for
 /// a client at `at`. Fails on the first invalid one; an absent list is empty.
-pub fn downloads(meta: str, at: Where) -> Vec<DownloadTarget> fails { TargetError } {
+pub fn downloads(meta: str, at: Where) -> Vec<DownloadTarget> fails { Error } {
     let list: Option<std.json.Cursor> = try {
-        let .Some(files) = std.json.Cursor.new(meta).opt_field(EXTENSION_ID)? else { return [] }
+        let .Some(files) = std.json.Cursor.new(meta).opt_field(EXTENSION)? else { return [] }
         files.opt_field("downloads")?
     } catch {
-        std.json.Bad { .. } => fail refuse("the result's $EXTENSION_ID metadata is malformed"),
+        std.json.Bad { .. } => fail refuse("the result's $EXTENSION metadata is malformed"),
     }
     let .Some(raw) = list else { return [] }
     let targets: Vec<DownloadTarget> = try { raw.decode<Vec<DownloadTarget>>()? } catch { std.json.Bad { .. } => fail refuse("a download target has a member this extension doesn't define, or lacks one it needs") }
@@ -464,10 +461,10 @@ pub fn downloads(meta: str, at: Where) -> Vec<DownloadTarget> fails { TargetErro
 }
 
 /// Checks downloaded `bytes` against the target's `size` and `digest`.
-pub fn check_download(t: DownloadTarget, bytes: [u8]) fails { TargetError } {
+pub fn check_download(t: DownloadTarget, bytes: [u8]) fails { Error } {
     if bytes.len() != t.size { fail refuse("the download is ${bytes.len()} bytes, not the ${t.size} the target declares") }
     if t.digest is .Some(d) {
-        if d.algorithm != "sha-256" || !std.crypto.ct_eq(std.bytes.of_str(d.value), std.bytes.of_str(Digest.of(bytes).value)) { fail refuse("the download doesn't match its digest") }
+        if d.algorithm != "sha-256" || !std.crypto.ct_eq(std.bytes.of_str(d.value), std.bytes.of_str(Digest.from_bytes(bytes).value)) { fail refuse("the download doesn't match its digest") }
     }
 }
 
@@ -489,7 +486,7 @@ pub fn safe_name(t: DownloadTarget) -> str {
 /// target. Refuses redirects, `401` and `403` alike, and stops reading once the bytes pass the
 /// declared size; then checks the size and digest. Non-global addresses are refused unless the
 /// URL names a loopback host.
-pub fn fetch(t: DownloadTarget, at: Where, credential: Option<str> = .None) -> Vec<u8> needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } fails { TargetError, http.ClientError } {
+pub fn fetch(t: DownloadTarget, at: Where, credential: Option<str> = .None) -> Vec<u8> needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } fails { Error, http.ClientError } {
     check_target(t, at)?
     let url: str = match at {
         Where.Http { address } => resolve(t, address),

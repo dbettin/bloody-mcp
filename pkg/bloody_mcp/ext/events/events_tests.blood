@@ -16,22 +16,22 @@ priv fn new_secret() -> str {
 }
 
 test "a receiver verifies the signature and timestamp and drops repeated deliveries" {
-    provide { std.sys.Clock.Test } { receives() }
+    provide { std.sys.Clock.Test } { receives()? }
 }
 
-priv fn receives() needs { std.sys.Clock } {
+priv fn receives() needs { std.sys.Clock } fails { WebhookReceiver.Error } {
     let secret: str = new_secret()
     let body: str = r#"{"type":"verification","challenge":"abc"}"#
     let now: i64 = std.time.wall_ns() / 1_000_000_000
     let headers: Vec<(str, str)> = [("Webhook-Id", "msg_1"), ("webhook-timestamp", "$now"), ("webhook-signature", sign_webhook([secret.clone()], "msg_1", now, body)), ("X-MCP-Subscription-Id", "sub_x")]
     let r: WebhookReceiver = WebhookReceiver { secrets: [secret.clone()] }
-    let .Ok(first) = r.receive(headers, body) else { assert false; return }
+    let first: WebhookDelivery = r.receive(headers, body)?
     assert first.kind == "verification" && first.answer == r#"{"challenge":"abc"}"# && first.subscription_id == "sub_x" && !first.duplicate
-    let .Ok(again) = r.receive(headers, body) else { assert false; return }
+    let again: WebhookDelivery = r.receive(headers, body)?
     assert again.duplicate
-    assert r.receive(headers, r#"{"type":"verification","challenge":"abd"}"#).is_err()
+    assert (try r.receive(headers, r#"{"type":"verification","challenge":"abd"}"#)).is_err()
     let stale: i64 = now - 600
-    assert r.receive([("webhook-id", "msg_2"), ("webhook-timestamp", "$stale"), ("webhook-signature", sign_webhook([secret.clone()], "msg_2", stale, body))], body).is_err()
+    assert (try r.receive([("webhook-id", "msg_2"), ("webhook-timestamp", "$stale"), ("webhook-signature", sign_webhook([secret.clone()], "msg_2", stale, body))], body)).is_err()
 }
 
 test "a webhook subscription ID depends on the key, not on how its arguments are written" {

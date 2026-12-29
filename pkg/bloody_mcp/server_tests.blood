@@ -1,6 +1,6 @@
 namespace bloody_mcp
 
-@derive(std.Json, Copy)
+@derive(std.Json, Args, Copy)
 priv struct AddArgs {
     a: i64
     b: i64
@@ -9,27 +9,23 @@ priv struct AddArgs {
 /// A server with one tool, one resource and one prompt.
 priv layer TestServer: Handler {
     fn info() -> ServerInfo {
-        ServerInfo {
-            implementation: Implementation { name: "test", version: "1.0.0" },
-            capabilities: ServerCapabilities {}.with_tools().with_resources().with_prompts(),
-            instructions: .Some("Adds numbers."),
-        }
+        ServerInfo.new("test", "1.0.0").with_tools().with_resources().with_prompts().with_instructions("Adds numbers.")
     }
-    fn list_tools(_cursor: Option<str>, mut _ctx: Context) -> ListToolsResult fails { jsonrpc.RpcError } {
-        ListToolsResult { tools: [Tool.new("add", "Adds two integers", r#"{"type":"object","properties":{"a":{"type":"integer"},"b":{"type":"integer"}},"required":["a","b"]}"#)] }
+    fn list_tools(_cursor: Option<str>, mut _ctx: Context) -> Tool.Page fails { jsonrpc.RpcError } {
+        Tool.Page { tools: [Tool.new("add", "Adds two integers", r#"{"type":"object","properties":{"a":{"type":"integer"},"b":{"type":"integer"}},"required":["a","b"]}"#)] }
     }
-    fn call_tool(params: CallToolParams, mut _ctx: Context) -> CallToolResult fails { jsonrpc.RpcError } {
+    fn call_tool(params: Tool.Call, mut _ctx: Context) -> Tool.Result fails { jsonrpc.RpcError } {
         if params.name != "add" { fail unknown_tool(params.name) }
-        let args: AddArgs = params.args<AddArgs>()?
-        CallToolResult.text("${args.a + args.b}")
+        let args: AddArgs = params.input<AddArgs>()?
+        Tool.Result.text("${args.a + args.b}")
     }
-    fn read_resource(params: ReadResourceParams, mut _ctx: Context) -> ReadResourceResult fails { jsonrpc.RpcError } {
+    fn read_resource(params: Resource.Read, mut _ctx: Context) -> Resource.Result fails { jsonrpc.RpcError } {
         if params.uri != "memo://hello" { fail resource_not_found(params.uri) }
-        ReadResourceResult { contents: [ResourceContents.text("memo://hello", "hi")] }
+        Resource.Result { contents: [Resource.Contents.text("memo://hello", "hi")] }
     }
-    fn get_prompt(params: GetPromptParams, mut _ctx: Context) -> GetPromptResult fails { jsonrpc.RpcError } {
+    fn get_prompt(params: Prompt.Get, mut _ctx: Context) -> Prompt.Result fails { jsonrpc.RpcError } {
         let who: str = params.arguments.lookup("who") ?? "world"
-        GetPromptResult { messages: [PromptMessage.user("Greet $who")] }
+        Prompt.Result { messages: [Prompt.Message.user("Greet $who")] }
     }
 }
 
@@ -108,10 +104,10 @@ test "tools/call decodes typed arguments and returns text content" {
     }
 }
 
-test "tools/call with arguments of the wrong type is Invalid params" {
+test "tools/call with arguments of the wrong type is a tool error" {
     provide { TestServer } {
         let got: str = reply(req("3", "tools/call", r#""name":"add","arguments":{"a":"x"}"#))
-        assert got == err("3", r#""code":-32602,"message":"invalid arguments for tool `add`""#)
+        assert got.contains(r#""isError":true"#) && got.contains("Invalid arguments for tool `add`")
     }
 }
 
@@ -224,12 +220,12 @@ priv layer Streaming: Handler {
             },
         }
     }
-    fn call_tool(params: CallToolParams, mut ctx: Context) -> CallToolResult fails { jsonrpc.RpcError } {
+    fn call_tool(params: Tool.Call, mut ctx: Context) -> Tool.Result fails { jsonrpc.RpcError } {
         ctx.progress(1.0, .Some(2.0), .Some("half"))
         ctx.progress(2.0, .None, .None)
         ctx.tools_changed()
         ctx.resource_updated("memo://a")
-        CallToolResult.text(params.name.clone())
+        Tool.Result.text(params.name.clone())
     }
 }
 
@@ -284,8 +280,8 @@ test "a tool's progress is sent only when the request asked for it" {
 
 test "requestState opens only with the key and binding that sealed it" {
     provide { std.sys.Clock.Test } {
-        let .Some(key) = StateKey.new(b"0123456789abcdef0123456789abcdef") else { assert false; return }
-        let .Some(other) = StateKey.new(b"fedcba9876543210fedcba9876543210") else { assert false; return }
+        let key: StateKey = StateKey.from_secret(b"0123456789abcdef0123456789abcdef")?
+        let other: StateKey = StateKey.from_secret(b"fedcba9876543210fedcba9876543210")?
         let state: str = key.seal("round1", "tools/call:refund:alice")
         assert key.open(state, "tools/call:refund:alice")? == "round1"
         assert rejects(key, state, "tools/call:refund:bob")
@@ -293,7 +289,7 @@ test "requestState opens only with the key and binding that sealed it" {
         let parts: Vec<str> = state.split(".")
         assert rejects(key, "${parts[0]}.9999999999.${parts[2]}", "tools/call:refund:alice")
         assert rejects(key, "${parts[0]}.${parts[2]}", "tools/call:refund:alice")
-        assert StateKey.new(b"too short").is_none()
+        assert (try StateKey.from_secret(b"too short")).is_err()
         std.sys.Clock.Test.advance(std.time.Duration { ns: STATE_TTL.ns + 1_000_000_000 })
         assert rejects(key, state, "tools/call:refund:alice")
     }
@@ -307,39 +303,37 @@ priv fn rejects(k: StateKey, state: str, binding: str) -> bool needs { std.sys.C
 /// A server for the paths the others don't reach: input, logs, completions, an extension.
 priv layer Asking: Handler {
     fn info() -> ServerInfo {
-        ServerInfo {
-            implementation: Implementation { name: "test", version: "1.0.0" },
-            capabilities: ServerCapabilities { completions: "{}", logging: "{}", extensions: r#"{"x/y":{}}"# }.with_tools().with_prompts().with_resources(),
-        }
+        let info: ServerInfo = ServerInfo.new("test", "1.0.0").with_tools().with_prompts().with_resources().with_completions().with_extension("x/y")
+        ServerInfo { capabilities: ServerCapabilities { logging: "{}", ..info.capabilities.clone() }, ..info }
     }
-    fn list_prompts(cursor: Option<str>, mut ctx: Context) -> ListPromptsResult fails { jsonrpc.RpcError } {
+    fn list_prompts(cursor: Option<str>, mut ctx: Context) -> Prompt.Page fails { jsonrpc.RpcError } {
         let who: str = if ctx.auth_info() is .Some(a) { a.subject } else { "nobody" }
-        ListPromptsResult { prompts: [Prompt { name: "$who:${cursor ?? "first"}" }] }
+        Prompt.Page { prompts: [Prompt { name: "$who:${cursor ?? "first"}" }] }
     }
-    fn list_resource_templates(_cursor: Option<str>, mut _ctx: Context) -> ListResourceTemplatesResult fails { jsonrpc.RpcError } {
-        ListResourceTemplatesResult { resource_templates: [ResourceTemplate { uri_template: "memo://{id}", name: "memo", icons: [Icon { src: "https://x.example/i.png", sizes: ["48x48"] }] }] }
+    fn list_resource_templates(_cursor: Option<str>, mut _ctx: Context) -> Resource.Template.Page fails { jsonrpc.RpcError } {
+        Resource.Template.Page { resource_templates: [Resource.Template { uri_template: "memo://{id}", name: "memo", icons: [Icon { src: "https://x.example/i.png", sizes: ["48x48"] }] }] }
     }
-    fn complete(_params: CompleteParams, mut _ctx: Context) -> CompleteResult fails { jsonrpc.RpcError } {
+    fn complete(_params: Completion.Request, mut _ctx: Context) -> Completion.Result fails { jsonrpc.RpcError } {
         let values: Vec<str> = []
         for i in 0..150 { values.push("v$i") }
-        CompleteResult { completion: Completion { values } }
+        Completion.Result { completion: Completion { values } }
     }
-    fn call_tool(params: CallToolParams, mut ctx: Context) -> CallToolResult fails { jsonrpc.RpcError } {
+    fn call_tool(params: Tool.Call, mut ctx: Context) -> Tool.Result fails { jsonrpc.RpcError } {
         match params.name {
-            "form" => CallToolResult.text("${ctx.ask("q", InputRequest.elicit("First?", "{}"))} ${ctx.ask("q", InputRequest.elicit("Second?", "{}"))}"),
-            "url" => CallToolResult.text("${ctx.ask("u", InputRequest.elicit_url("Pay", "https://pay.example/\"1\""))}"),
+            "form" => Tool.Result.text("${ctx.ask("q", InputRequest.elicit("First?", "{}"))} ${ctx.ask("q", InputRequest.elicit("Second?", "{}"))}"),
+            "url" => Tool.Result.text("${ctx.ask("u", InputRequest.elicit_url("Pay", "https://pay.example/\"1\""))}"),
             "state" => {
                 ctx.keep_state("s")
-                if ctx.ask("r", InputRequest.list_roots()) { CallToolResult {} } else { CallToolResult.error("needs roots") }
+                if ctx.ask("r", InputRequest.list_roots()) { Tool.Result {} } else { Tool.Result.error("needs roots") }
             },
             "log" => {
                 ctx.log(.Info, .None, "\"low\"")
                 ctx.log(.Error, .Some("db"), "not json")
-                CallToolResult { meta: r#"{"trace":"t1"}"#, ..CallToolResult.text("logged") }
+                Tool.Result { meta: r#"{"trace":"t1"}"#, ..Tool.Result.text("logged") }
             },
             _ => {
                 ctx.require("sampling")?
-                CallToolResult.text(ctx.input("q") ?? "none")
+                Tool.Result.text(ctx.input("q") ?? "none")
             },
         }
     }
@@ -408,11 +402,11 @@ test "logs go out at the asked level, and only from a server that declares loggi
 /// Logs without declaring `logging`.
 priv layer Quiet: Handler {
     fn info() -> ServerInfo {
-        ServerInfo { implementation: Implementation { name: "quiet", version: "1.0.0" }, capabilities: ServerCapabilities {}.with_tools() }
+        ServerInfo.new("quiet", "1.0.0").with_tools()
     }
-    fn call_tool(_params: CallToolParams, mut ctx: Context) -> CallToolResult fails { jsonrpc.RpcError } {
+    fn call_tool(_params: Tool.Call, mut ctx: Context) -> Tool.Result fails { jsonrpc.RpcError } {
         ctx.log(.Error, .None, "1")
-        CallToolResult {}
+        Tool.Result {}
     }
 }
 
@@ -464,9 +458,14 @@ test "listen refuses more than MAX_RESOURCE_SUBSCRIPTIONS resources" {
     }
 }
 
+test "with_extension keeps the extensions already offered" {
+    let s: ServerInfo = ServerInfo.new("t", "1").with_extension("a/x").with_extension("b/y", r#"{"n":1}"#).with_tools()
+    assert std.json.encode(s.capabilities) == r#"{"tools":{},"extensions":{"b/y":{"n":1},"a/x":{}}}"#
+}
+
 test "with_change_notifications covers the declared features only" {
-    let c: ServerCapabilities = ServerCapabilities {}.with_tools().with_resources().with_change_notifications()
-    assert std.json.encode(c) == r#"{"tools":{"listChanged":true},"resources":{"subscribe":true,"listChanged":true}}"#
+    let s: ServerInfo = ServerInfo.new("t", "1").with_tools().with_resources().with_change_notifications()
+    assert std.json.encode(s.capabilities) == r#"{"tools":{"listChanged":true},"resources":{"subscribe":true,"listChanged":true}}"#
 }
 
 test "a cancelled request reports nothing more" {
@@ -488,14 +487,11 @@ test "a cancelled request reports nothing more" {
 /// tries to add notifications nobody asked for. Offers the tasks extension.
 priv layer Private: Handler {
     fn info() -> ServerInfo {
-        ServerInfo {
-            implementation: Implementation { name: "private", version: "1.0.0" },
-            capabilities: ServerCapabilities { extensions: r#"{"io.modelcontextprotocol/tasks":{}}"#, ..ServerCapabilities {}.with_tools().with_resources().with_change_notifications() },
-        }
+        ServerInfo.new("private", "1.0.0").with_tools().with_resources().with_change_notifications().with_extension("io.modelcontextprotocol/tasks")
     }
-    fn listen(asked: SubscriptionFilter, mut ctx: Context) -> SubscriptionFilter fails { jsonrpc.RpcError } {
+    fn listen(asked: Subscription.Filter, mut ctx: Context) -> Subscription.Filter fails { jsonrpc.RpcError } {
         ctx.require_scopes(["listen"])?
-        SubscriptionFilter {
+        Subscription.Filter {
             tools_list_changed: asked.tools_list_changed,
             resources_list_changed: .Some(true),
             resource_subscriptions: ["memo://ada", "memo://extra"],
@@ -509,7 +505,7 @@ test "a handler narrows or refuses a subscription, and can't widen it" {
         let ada: Context = Context.new().with_auth(AuthInfo { token: "t", scopes: ["listen"], expires_at: 77 })
         let sub: Result<Subscription, jsonrpc.RpcError> = try listen(body, mut ada)
         ada.close()
-        assert sub is .Ok(s) && s.filter == SubscriptionFilter { tools_list_changed: .Some(true), resource_subscriptions: ["memo://ada"] } && s.expires_at == .Some(77)
+        assert sub is .Ok(s) && s.filter == Subscription.Filter { tools_list_changed: .Some(true), resource_subscriptions: ["memo://ada"] } && s.expires_at == .Some(77)
         let bob: Context = Context.new().with_auth(AuthInfo { token: "t", expires_at: 77 })
         let refused: bool = (try listen(body, mut bob)).is_err()
         let missing: Vec<str> = bob.missing_scopes()

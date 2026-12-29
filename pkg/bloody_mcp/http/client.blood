@@ -91,8 +91,8 @@ pub fn Client.discover(mut c: Client) -> bloody_mcp.DiscoverResult needs { http.
 }
 
 /// `tools/list`: one page of tools, starting at `cursor`.
-pub fn Client.list_tools(mut c: Client, cursor: Option<str> = .None) -> bloody_mcp.ListToolsResult needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, bloody_mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
-    let page: bloody_mcp.ListToolsResult = c.request<bloody_mcp.ListToolsResult>("tools/list", std.json.encode(bloody_mcp.ListParams { cursor: cursor.clone() }))?
+pub fn Client.list_tools(mut c: Client, cursor: Option<str> = .None) -> bloody_mcp.Tool.Page needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, bloody_mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
+    let page: bloody_mcp.Tool.Page = c.request<bloody_mcp.Tool.Page>("tools/list", std.json.encode(bloody_mcp.ListParams { cursor: cursor.clone() }))?
     let kept: Vec<bloody_mcp.Tool> = []
     for t in page.tools {
         let .Ok(headers) = param_headers(t.input_schema) else { continue }
@@ -100,26 +100,26 @@ pub fn Client.list_tools(mut c: Client, cursor: Option<str> = .None) -> bloody_m
         c.params.push((t.name.clone(), headers))
         kept.push(t.clone())
     }
-    bloody_mcp.ListToolsResult { tools: kept, ..page }
+    bloody_mcp.Tool.Page { tools: kept, ..page }
 }
 
 /// `tools/call`: calls tool `name` with `arguments`, a JSON object as text (`""` for none).
-pub fn Client.call_tool(mut c: Client, name: str, arguments: str = "") -> bloody_mcp.CallToolResult needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, bloody_mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
+pub fn Client.call_tool(mut c: Client, name: str, arguments: str = "") -> bloody_mcp.Tool.Result needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, bloody_mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
     c.call_tool_with(name, arguments) { _ => () }?
 }
 
 /// `tools/call` asking for progress: `on_notification` sees each notification the server
 /// streams while the tool runs, such as `notifications/progress` (read it with
-/// [[bloody_mcp.Progress.of]]).
+/// [[bloody_mcp.Progress.from_notification]]).
 pub fn Client.call_tool_with(
     mut c: Client,
     name: str,
     arguments: str,
     on_notification: jsonrpc.Notification -> (),
-) -> bloody_mcp.CallToolResult needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, bloody_mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
-    let params: str = std.json.encode(bloody_mcp.CallToolParams { name: name.clone(), arguments: arguments.clone() })
-    let first: Result<bloody_mcp.CallToolResult, jsonrpc.Error> = try {
-        .Ok(c.send<bloody_mcp.CallToolResult>("tools/call", params, true, c.param_values(name, arguments), on_notification)?)
+) -> bloody_mcp.Tool.Result needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, bloody_mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
+    let params: str = std.json.encode(bloody_mcp.Tool.Call { name: name.clone(), arguments: arguments.clone() })
+    let first: Result<bloody_mcp.Tool.Result, jsonrpc.Error> = try {
+        .Ok(c.send<bloody_mcp.Tool.Result>("tools/call", params, true, c.param_values(name, arguments), on_notification)?)
     } catch {
         jsonrpc.Error { kind, code, message, data, at } => .Err(jsonrpc.Error { kind, code, message, data, at }),
         _ => ?,
@@ -131,7 +131,7 @@ pub fn Client.call_tool_with(
     // The server refused the call before running it: the client hasn't seen the tool's schema,
     // or has an old one.
     c.learn_tool(name)?
-    c.send<bloody_mcp.CallToolResult>("tools/call", params, true, c.param_values(name, arguments), on_notification)?
+    c.send<bloody_mcp.Tool.Result>("tools/call", params, true, c.param_values(name, arguments), on_notification)?
 }
 
 /// The `Mcp-Param-*` headers for a call of `name`, from the schema last seen for it.
@@ -150,35 +150,35 @@ priv fn Client.param_values(c: Client, name: str, arguments: str) -> Vec<(str, s
 priv fn Client.learn_tool(mut c: Client, name: str) needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, bloody_mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
     let cursor: Option<str> = .None
     for _ in 0..MAX_TOOL_PAGES {
-        let page: bloody_mcp.ListToolsResult = c.list_tools(cursor)?
+        let page: bloody_mcp.Tool.Page = c.list_tools(cursor)?
         if page.next_cursor.is_none() || page.tools.any({ t => t.name == name }) { return }
         cursor = page.next_cursor.clone()
     }
 }
 
 /// `resources/list`: one page of resources, starting at `cursor`.
-pub fn Client.list_resources(mut c: Client, cursor: Option<str> = .None) -> bloody_mcp.ListResourcesResult needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, bloody_mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
-    c.request<bloody_mcp.ListResourcesResult>("resources/list", std.json.encode(bloody_mcp.ListParams { cursor: cursor.clone() }))?
+pub fn Client.list_resources(mut c: Client, cursor: Option<str> = .None) -> bloody_mcp.Resource.Page needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, bloody_mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
+    c.request<bloody_mcp.Resource.Page>("resources/list", std.json.encode(bloody_mcp.ListParams { cursor: cursor.clone() }))?
 }
 
 /// `resources/templates/list`: one page of resource templates, starting at `cursor`.
-pub fn Client.list_resource_templates(mut c: Client, cursor: Option<str> = .None) -> bloody_mcp.ListResourceTemplatesResult needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, bloody_mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
-    c.request<bloody_mcp.ListResourceTemplatesResult>("resources/templates/list", std.json.encode(bloody_mcp.ListParams { cursor: cursor.clone() }))?
+pub fn Client.list_resource_templates(mut c: Client, cursor: Option<str> = .None) -> bloody_mcp.Resource.Template.Page needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, bloody_mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
+    c.request<bloody_mcp.Resource.Template.Page>("resources/templates/list", std.json.encode(bloody_mcp.ListParams { cursor: cursor.clone() }))?
 }
 
 /// `resources/read`: the contents of the resource at `uri`.
-pub fn Client.read_resource(mut c: Client, uri: str) -> bloody_mcp.ReadResourceResult needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, bloody_mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
-    c.request<bloody_mcp.ReadResourceResult>("resources/read", std.json.encode(bloody_mcp.ReadResourceParams { uri: uri.clone() }))?
+pub fn Client.read_resource(mut c: Client, uri: str) -> bloody_mcp.Resource.Result needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, bloody_mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
+    c.request<bloody_mcp.Resource.Result>("resources/read", std.json.encode(bloody_mcp.Resource.Read { uri: uri.clone() }))?
 }
 
 /// `prompts/list`: one page of prompts, starting at `cursor`.
-pub fn Client.list_prompts(mut c: Client, cursor: Option<str> = .None) -> bloody_mcp.ListPromptsResult needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, bloody_mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
-    c.request<bloody_mcp.ListPromptsResult>("prompts/list", std.json.encode(bloody_mcp.ListParams { cursor: cursor.clone() }))?
+pub fn Client.list_prompts(mut c: Client, cursor: Option<str> = .None) -> bloody_mcp.Prompt.Page needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, bloody_mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
+    c.request<bloody_mcp.Prompt.Page>("prompts/list", std.json.encode(bloody_mcp.ListParams { cursor: cursor.clone() }))?
 }
 
 /// `prompts/get`: prompt `name` filled in with `arguments`.
-pub fn Client.get_prompt(mut c: Client, name: str, arguments: Map<str, str> = Map.new()) -> bloody_mcp.GetPromptResult needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, bloody_mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
-    c.request<bloody_mcp.GetPromptResult>("prompts/get", std.json.encode(bloody_mcp.GetPromptParams { name: name.clone(), arguments: arguments.clone() }))?
+pub fn Client.get_prompt(mut c: Client, name: str, arguments: Map<str, str> = Map.new()) -> bloody_mcp.Prompt.Result needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, bloody_mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
+    c.request<bloody_mcp.Prompt.Result>("prompts/get", std.json.encode(bloody_mcp.Prompt.Get { name: name.clone(), arguments: arguments.clone() }))?
 }
 
 /// Sends `method` with `params` (a JSON object as text) and decodes its result as `R`,
@@ -268,7 +268,7 @@ priv fn Client.send<R: std.Json>(
 /// the server agreed to send.
 pub fn Client.listen(
     mut c: Client,
-    filter: bloody_mcp.SubscriptionFilter,
+    filter: bloody_mcp.Subscription.Filter,
     on_notification: jsonrpc.Notification -> bool,
 ) needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, bloody_mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
     let params: str = std.json.encode(bloody_mcp.ListenParams { notifications: filter.clone() })

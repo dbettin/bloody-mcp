@@ -6,15 +6,15 @@ namespace bloody_mcp.http
 
 /// How many requests a server runs at once, on each of its threads. Later ones wait for a
 /// worker.
-pub const HTTP_WORKERS: u64 = 16
+pub const MAX_WORKERS: u64 = 16
 
 /// Flight IDs of requests run here have this bit set; extension streams don't.
 priv const LIVE_FLIGHT: u64 = 1 << 63
 
 /// How many requests, and how many bytes of request bodies, wait for a worker on each server
 /// thread. Past either, the endpoint answers `503`.
-pub const MAX_QUEUED: u64 = 4 * HTTP_WORKERS
-pub const MAX_QUEUED_BYTES: u64 = 64 << 20
+priv const MAX_QUEUED: u64 = 4 * MAX_WORKERS
+priv const MAX_QUEUED_BYTES: u64 = 64 << 20
 
 /// How long a streamed answer stays silent before the endpoint sends an SSE comment, so proxies
 /// and clients with an idle timeout keep the connection.
@@ -135,7 +135,7 @@ priv shareable service Runner {
 
 pub layer Runner.Pool: Runner {
     // One mailbox per worker, so a request wakes only the worker it goes to.
-    let boxes: Vec<std.sync.Channel<Call>> = mailboxes(HTTP_WORKERS)
+    let boxes: Vec<std.sync.Channel<Call>> = mailboxes(MAX_WORKERS)
     defer drop_mailboxes(move boxes)
     let flights: std.sync.Mutex<Flights> = std.sync.Mutex.new(Flights { all: Vec.new_linear<Flight>(), backlog: Vec.new_linear<Call>() })
     defer drop_flights(move flights)
@@ -456,7 +456,7 @@ priv fn drop_flights(move flights: std.sync.Mutex<Flights>) {
 pub fn run_requests(options: Options) needs { bloody_mcp.Handler, Tokens, Hooks, Runner, std.sys.Clock, std.tasks.Tasks } {
     scope {
         let running: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        for i in 0..std.num.min(options.workers, HTTP_WORKERS) {
+        for i in 0..std.num.min(options.workers, MAX_WORKERS) {
             let t = fork { work_calls(i, options) }
             running.push_linear(move t)
         }

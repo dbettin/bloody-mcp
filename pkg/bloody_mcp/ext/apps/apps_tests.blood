@@ -76,10 +76,10 @@ priv fn asked(capabilities: str) -> str needs { bloody_mcp.Handler } {
 /// Answers `view` to clients that can show app views and `text` to others.
 priv layer Viewer: bloody_mcp.Handler {
     fn info() -> bloody_mcp.ServerInfo {
-        bloody_mcp.ServerInfo { implementation: bloody_mcp.Implementation { name: "viewer", version: "1.0.0" }, capabilities: bloody_mcp.ServerCapabilities {}.with_tools() }
+        bloody_mcp.ServerInfo.new("viewer", "1.0.0").with_tools()
     }
 
-    fn call_tool(_params: bloody_mcp.CallToolParams, mut ctx: bloody_mcp.Context) -> bloody_mcp.CallToolResult fails { jsonrpc.RpcError } {
-        bloody_mcp.CallToolResult.text(if supported(ctx) { "view" } else { "text" })
+    fn call_tool(_params: bloody_mcp.Tool.Call, mut ctx: bloody_mcp.Context) -> bloody_mcp.Tool.Result fails { jsonrpc.RpcError } {
+        bloody_mcp.Tool.Result.text(if supported(ctx) { "view" } else { "text" })
     }
 }

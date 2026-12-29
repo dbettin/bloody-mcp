@@ -16,7 +16,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Pol
     }
     let what: str = args.get_cloned(1) ?? ""
     let extra: str = args.get_cloned(2) ?? ""
-    let c: bloody_mcp.http.Client = bloody_mcp.http.Client.new(url, bloody_mcp.Implementation { name: "blood-http-client", version: "0.1.0" })
+    let c = bloody_mcp.http.Client.new(url, bloody_mcp.Implementation { name: "blood-http-client", version: "0.1.0" })
     if std.sys.Env.var("MCP_TOKEN") is .Some(token) { c = c.with_header("Authorization", "Bearer $token") }
     let elicit: Option<str> = std.sys.Env.var("MCP_ELICIT")
     if elicit.is_some() { c = c.with_capabilities(r#"{"elicitation":{}}"#) }
@@ -71,8 +71,8 @@ priv fn list_and_call(mut c: bloody_mcp.http.Client, tool: str, arguments: str) 
         for p in c.list_prompts()?.prompts { say("prompt: ${p.name}") }
     }
     if tool.is_empty() { return }
-    let result: bloody_mcp.CallToolResult = c.call_tool_with(tool, arguments) { n =>
-        if bloody_mcp.Progress.of(n) is .Some(p) {
+    let result: bloody_mcp.Tool.Result = c.call_tool_with(tool, arguments) { n =>
+        if bloody_mcp.Progress.from_notification(n) is .Some(p) {
             say("progress: ${std.text.show(p.progress)}/${std.text.show(p.total ?? 0.0)} ${p.message ?? ""}")
         } else {
             say("notification: ${n.method}")
@@ -86,7 +86,7 @@ priv fn list_and_call(mut c: bloody_mcp.http.Client, tool: str, arguments: str) 
 
 /// Prints the first `count` change notifications after the acknowledgement, then stops.
 priv fn listen(mut c: bloody_mcp.http.Client, count: u64) needs { std.sys.Stdio, http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, bloody_mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
-    let filter: bloody_mcp.SubscriptionFilter = bloody_mcp.SubscriptionFilter { tools_list_changed: .Some(true), resources_list_changed: .Some(true) }
+    let filter = bloody_mcp.Subscription.Filter { tools_list_changed: .Some(true), resources_list_changed: .Some(true) }
     let seen: u64 = 0
     c.listen(filter) { n =>
         say("notification: ${n.method} ${n.params ?? ""}")

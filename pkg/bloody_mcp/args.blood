@@ -1,5 +1,5 @@
 /// Tool arguments described by a Blood type: `@derive(std.Json, bloody_mcp.Args)` on a struct writes its
-/// JSON Schema, which [[Tool.of]] puts in a tool's `inputSchema` and [[CallToolParams.input]]
+/// JSON Schema, which [[Tool.from_args]] puts in a tool's `inputSchema` and [[Tool.Call.input]]
 /// decodes against.
 namespace bloody_mcp
 
@@ -71,20 +71,19 @@ priv fn either(move a: str, move b: str) -> str {
 }
 
 /// A tool named `name` described by `description`, whose arguments are `A`.
-pub fn Tool.of<A: Args>(name: str, description: str) -> Tool {
+pub fn Tool.from_args<A: Args>(name: str, description: str) -> Tool {
     Tool { name: name.clone(), description: .Some(description.clone()), input_schema: Args.schema<A>() }
 }
 
-/// `t` with `O` as the schema of its `structuredContent`; return it with [[CallToolResult.json]].
+/// `t` with `O` as the schema of its `structuredContent`; return it with [[Tool.Result.json]].
 pub fn Tool.returning<O: Args>(move t: Tool) -> Tool {
     Tool { output_schema: Args.schema<O>(), ..t }
 }
 
-/// Decodes the call's arguments as `T` and checks them with [[Args.check]]. Unlike
-/// [[CallToolParams.args]], arguments that don't fit are answered as a tool error naming the
-/// field, which the model can read and fix, rather than as Invalid params. A call without
-/// arguments decodes as `{}`.
-pub fn CallToolParams.input<T: std.Json + Args>(p: CallToolParams) -> T fails { jsonrpc.RpcError } {
+/// Decodes the call's arguments as `T` and checks them with [[Args.check]]. Arguments that don't
+/// fit are answered as a tool error naming the field, which the model can read and fix. A call
+/// without arguments decodes as `{}`.
+pub fn Tool.Call.input<T: std.Json + Args>(p: Tool.Call) -> T fails { jsonrpc.RpcError } {
     let value: T = try {
         decode_arguments<T>(p.arguments)?
     } catch {

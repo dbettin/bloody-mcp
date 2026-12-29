@@ -58,8 +58,8 @@ test "past MAX_PER_OWNER tasks, a new one replaces the owner's oldest finished t
         }
         assert Store.create("job", "{}", "alice", "{}").is_none()
         assert Store.create("job", "{}", "bob", "{}").is_some()
-        complete(ids[1], bloody_mcp.CallToolResult.text("done"))
-        complete(ids[2], bloody_mcp.CallToolResult.text("done"))
+        complete(ids[1], bloody_mcp.Tool.Result.text("done"))
+        complete(ids[2], bloody_mcp.Tool.Result.text("done"))
         assert Store.create("job", "{}", "alice", "{}").is_some()
         assert Store.get(ids[1], "alice").is_none() && Store.get(ids[2], "alice").is_some()
         assert Store.get(ids[0], "alice").is_some()

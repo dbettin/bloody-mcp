@@ -20,48 +20,48 @@ pub shareable service Handler {
     /// `tools/list`: the tools this server offers, from `cursor` on. The list may depend on who
     /// asks, through `ctx`, but not on earlier requests. Over HTTP it is also called before a
     /// `tools/call`, to check the call's `Mcp-Param-*` headers.
-    fn list_tools(_cursor: Option<str>, mut _ctx: Context) -> ListToolsResult fails { jsonrpc.RpcError } {
-        ListToolsResult {}
+    fn list_tools(_cursor: Option<str>, mut _ctx: Context) -> Tool.Page fails { jsonrpc.RpcError } {
+        Tool.Page {}
     }
 
-    /// `tools/call`: runs one tool. A tool that fails returns [[CallToolResult.error]] so the
+    /// `tools/call`: runs one tool. A tool that fails returns [[Tool.Result.error]] so the
     /// model sees why; fail with an `RpcError` only for an unknown tool. Arguments read with
-    /// [[CallToolParams.input]], or refused with [[invalid_arguments]], are answered as a tool
+    /// [[Tool.Call.input]], or refused with [[invalid_arguments]], are answered as a tool
     /// error too. Report progress, or changes to the server's tools, prompts and resources,
     /// through `ctx`.
-    fn call_tool(params: CallToolParams, mut _ctx: Context) -> CallToolResult fails { jsonrpc.RpcError } {
-        fail unknown_tool(params.name)
+    fn call_tool(call: Tool.Call, mut _ctx: Context) -> Tool.Result fails { jsonrpc.RpcError } {
+        fail unknown_tool(call.name)
     }
 
     /// `resources/list`: the resources this server offers, from `cursor` on.
-    fn list_resources(_cursor: Option<str>, mut _ctx: Context) -> ListResourcesResult fails { jsonrpc.RpcError } {
-        ListResourcesResult {}
+    fn list_resources(_cursor: Option<str>, mut _ctx: Context) -> Resource.Page fails { jsonrpc.RpcError } {
+        Resource.Page {}
     }
 
     /// `resources/templates/list`: the resource templates this server offers, from `cursor` on.
-    fn list_resource_templates(_cursor: Option<str>, mut _ctx: Context) -> ListResourceTemplatesResult fails { jsonrpc.RpcError } {
-        ListResourceTemplatesResult {}
+    fn list_resource_templates(_cursor: Option<str>, mut _ctx: Context) -> Resource.Template.Page fails { jsonrpc.RpcError } {
+        Resource.Template.Page {}
     }
 
     /// `resources/read`: the contents of one resource.
-    fn read_resource(params: ReadResourceParams, mut _ctx: Context) -> ReadResourceResult fails { jsonrpc.RpcError } {
+    fn read_resource(params: Resource.Read, mut _ctx: Context) -> Resource.Result fails { jsonrpc.RpcError } {
         fail resource_not_found(params.uri)
     }
 
     /// `prompts/list`: the prompts this server offers, from `cursor` on.
-    fn list_prompts(_cursor: Option<str>, mut _ctx: Context) -> ListPromptsResult fails { jsonrpc.RpcError } {
-        ListPromptsResult {}
+    fn list_prompts(_cursor: Option<str>, mut _ctx: Context) -> Prompt.Page fails { jsonrpc.RpcError } {
+        Prompt.Page {}
     }
 
     /// `prompts/get`: one prompt filled in with its arguments.
-    fn get_prompt(params: GetPromptParams, mut _ctx: Context) -> GetPromptResult fails { jsonrpc.RpcError } {
+    fn get_prompt(params: Prompt.Get, mut _ctx: Context) -> Prompt.Result fails { jsonrpc.RpcError } {
         fail unknown_prompt(params.name)
     }
 
     /// `completion/complete`: suggestions for a prompt or resource-template argument. Reachable
     /// when `capabilities.completions` is set.
-    fn complete(_params: CompleteParams, mut _ctx: Context) -> CompleteResult fails { jsonrpc.RpcError } {
-        CompleteResult {}
+    fn complete(_params: Completion.Request, mut _ctx: Context) -> Completion.Result fails { jsonrpc.RpcError } {
+        Completion.Result {}
     }
 
     /// `subscriptions/listen`: what the caller may hear about, out of `asked`, which holds only
@@ -69,7 +69,7 @@ pub shareable service Handler {
     /// caller may not read, or fail to refuse the subscription, such as with
     /// [[Context.require_scopes]]. By default everyone hears everything they ask for. Over stdio
     /// this runs between reading messages, so keep it quick.
-    fn listen(asked: SubscriptionFilter, mut _ctx: Context) -> SubscriptionFilter fails { jsonrpc.RpcError } {
+    fn listen(asked: Subscription.Filter, mut _ctx: Context) -> Subscription.Filter fails { jsonrpc.RpcError } {
         asked.clone()
     }
 
@@ -397,13 +397,13 @@ priv fn answer(method: str, params: str, versions: Vec<str>, mut ctx: Context) -
             instructions: info.instructions.clone(),
         }),
         "tools/list" => std.json.encode(Handler.list_tools(decode_params<ListParams>(params)?.cursor, mut ctx)?),
-        "tools/call" => std.json.encode(call_tool(decode_params<CallToolParams>(params)?, mut ctx)?),
-        "completion/complete" => std.json.encode(at_most_100(Handler.complete(decode_params<CompleteParams>(params)?, mut ctx)?)),
+        "tools/call" => std.json.encode(call_tool(decode_params<Tool.Call>(params)?, mut ctx)?),
+        "completion/complete" => std.json.encode(at_most_100(Handler.complete(decode_params<Completion.Request>(params)?, mut ctx)?)),
         "resources/list" => std.json.encode(Handler.list_resources(decode_params<ListParams>(params)?.cursor, mut ctx)?),
         "resources/templates/list" => std.json.encode(Handler.list_resource_templates(decode_params<ListParams>(params)?.cursor, mut ctx)?),
-        "resources/read" => std.json.encode(Handler.read_resource(decode_params<ReadResourceParams>(params)?, mut ctx)?),
+        "resources/read" => std.json.encode(Handler.read_resource(decode_params<Resource.Read>(params)?, mut ctx)?),
         "prompts/list" => std.json.encode(Handler.list_prompts(decode_params<ListParams>(params)?.cursor, mut ctx)?),
-        "prompts/get" => std.json.encode(Handler.get_prompt(decode_params<GetPromptParams>(params)?, mut ctx)?),
+        "prompts/get" => std.json.encode(Handler.get_prompt(decode_params<Prompt.Get>(params)?, mut ctx)?),
         _ => {
             let own: Option<str> = Handler.extension_request(method, params, mut ctx)?
             if ctx.reply.is_none() && !ctx.needs_input() { ctx.reply = .Some(own ?? fail jsonrpc.RpcError.method_not_found_name(method)) }
@@ -421,24 +421,24 @@ priv fn answer(method: str, params: str, versions: Vec<str>, mut ctx: Context) -
 priv const MAX_COMPLETIONS: u64 = 100
 
 /// `r` cut to the number of values the schema allows, saying there are more.
-priv fn at_most_100(move r: CompleteResult) -> CompleteResult {
+priv fn at_most_100(move r: Completion.Result) -> Completion.Result {
     let n: u64 = r.completion.values.len()
     if n <= MAX_COMPLETIONS { return r }
     let values: Vec<str> = r.completion.values[0..MAX_COMPLETIONS].to_vec()
-    CompleteResult { completion: Completion { values, total: .Some(r.completion.total ?? n), has_more: .Some(true) }, ..r }
+    Completion.Result { completion: Completion { values, total: .Some(r.completion.total ?? n), has_more: .Some(true) }, ..r }
 }
 
 /// Calls the tool, answering [[invalid_arguments]] as a tool error.
-priv fn call_tool(params: CallToolParams, mut ctx: Context) -> CallToolResult needs { Handler } fails { jsonrpc.RpcError } {
+priv fn call_tool(params: Tool.Call, mut ctx: Context) -> Tool.Result needs { Handler } fails { jsonrpc.RpcError } {
     try {
-        let r: CallToolResult = Handler.call_tool(params, mut ctx)?
+        let r: Tool.Result = Handler.call_tool(params, mut ctx)?
         // A tool that couldn't ask and failed answers with its error, not with a bare retry.
         if r.is_error == .Some(true) && ctx.asked.is_empty() { ctx.state_out = .None }
         r
     } catch {
         jsonrpc.RpcError { code, message, data } => {
             let e: jsonrpc.RpcError = jsonrpc.RpcError { code, message, data }
-            if (try e.decode_data<InvalidArguments>()) is .Ok(.Some(_)) { return CallToolResult.error(e.message) }
+            if (try e.decode_data<InvalidArguments>()) is .Ok(.Some(_)) { return Tool.Result.error(e.message) }
             fail e
         },
     }

@@ -40,7 +40,7 @@ pub fn request_as(method: str, params: str, mut ctx: bloody_mcp.Context, princip
 }
 
 /// The extension's settings for `capabilities.extensions`.
-pub fn capability() -> str needs { Store } {
+pub fn settings() -> str needs { Store } {
     if Store.options().list_changed { "{\"listChanged\":true}" } else { "{}" }
 }
 

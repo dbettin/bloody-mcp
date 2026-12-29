@@ -133,14 +133,14 @@ The text holds the access and refresh tokens and the client's registration, so k
 
 ```rust
 let result = c.call_tool_with("countdown", r#"{"n":5}"#) { n =>
-    if bloody_mcp.Progress.of(n) is .Some(p) { std.sys.Stdio.eprintln("${std.text.show(p.progress)} done") }
+    if bloody_mcp.Progress.from_notification(n) is .Some(p) { std.sys.Stdio.eprintln("${std.text.show(p.progress)} done") }
 }?
 ```
 
 `listen` opens a `subscriptions/listen` stream and passes each notification to a closure until it returns `false`. The first is `notifications/subscriptions/acknowledged`, naming what the server agreed to send.
 
 ```rust
-c.listen(bloody_mcp.SubscriptionFilter { tools_list_changed: .Some(true) }) { n =>
+c.listen(bloody_mcp.Subscription.Filter { tools_list_changed: .Some(true) }) { n =>
     n.method != "notifications/tools/list_changed"
 }?
 ```

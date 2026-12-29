@@ -9,14 +9,14 @@ priv const VERIFY_WAIT: std.time.Duration = std.time.Duration { ns: 15_000_000_0
 /// Webhook verifications one principal may have under way at once.
 pub const MAX_VERIFYING: u64 = 2
 /// Event deliveries queued for one webhook subscription before its events stop being read.
-pub const MAX_PENDING_DELIVERIES: u64 = 256
+priv const MAX_PENDING_DELIVERIES: u64 = 256
 /// Verified callback URLs remembered per principal.
 priv const MAX_VERIFIED_URLS: u64 = 64
 /// Webhook POSTs one principal may have under way at once, so slow callbacks can't take every
 /// sender.
-pub const MAX_SENDING: u64 = 2
+priv const MAX_SENDING: u64 = 2
 /// How many webhook POSTs [[run_workers]] sends at once.
-pub const WEBHOOK_SENDERS: u64 = 8
+priv const WEBHOOK_SENDERS: u64 = 8
 
 /// The TTL granted for a suggested `ttlMs`: the cap when the client suggests none or asks for
 /// no expiry, otherwise the suggestion clamped to at least [[WEBHOOK_TTL_FLOOR]] and at most

@@ -44,25 +44,24 @@ priv layer Demo: bloody_mcp.Handler needs { std.sys.Clock, std.tasks.Tasks } {
     let farewell: std.sync.Mutex<bool> = std.sync.Mutex.new(false)
 
     fn info() -> bloody_mcp.ServerInfo {
-        bloody_mcp.ServerInfo {
-            implementation: bloody_mcp.Implementation { name: "blood-demo", version: "0.1.0", title: .Some("Blood MCP demo") },
-            capabilities: bloody_mcp.ServerCapabilities {
-                tools: .Some(bloody_mcp.ListChanged { list_changed: .Some(true) }),
-                resources: .Some(bloody_mcp.ResourcesCapability { subscribe: .Some(true) }),
-            }.with_prompts(),
-            instructions: .Some("Use `echo` to repeat text and `add` to add two integers."),
-        }
+        let info = bloody_mcp.ServerInfo.new("blood-demo", "0.1.0")
+            .with_tools()
+            .with_resources()
+            .with_change_notifications()
+            .with_prompts()
+            .with_instructions("Use `echo` to repeat text and `add` to add two integers.")
+        bloody_mcp.ServerInfo { implementation: bloody_mcp.Implementation { title: .Some("Blood MCP demo"), ..info.implementation.clone() }, ..info }
     }
 
-    fn list_tools(_cursor: Option<str>, mut _ctx: bloody_mcp.Context) -> bloody_mcp.ListToolsResult fails { jsonrpc.RpcError } {
-        let result: bloody_mcp.ListToolsResult = bloody_mcp.ListToolsResult {
+    fn list_tools(_cursor: Option<str>, mut _ctx: bloody_mcp.Context) -> bloody_mcp.Tool.Page fails { jsonrpc.RpcError } {
+        let result = bloody_mcp.Tool.Page {
             tools: [
-                bloody_mcp.Tool.of<EchoArgs>("echo", "Echoes the text back"),
+                bloody_mcp.Tool.from_args<EchoArgs>("echo", "Echoes the text back"),
                 bloody_mcp.Tool {
-                    annotations: .Some(bloody_mcp.ToolAnnotations { read_only_hint: .Some(true) }),
-                    ..bloody_mcp.Tool.of<AddArgs>("add", "Adds two integers").returning<Sum>()
+                    annotations: .Some(bloody_mcp.Tool.Annotations { read_only_hint: .Some(true) }),
+                    ..bloody_mcp.Tool.from_args<AddArgs>("add", "Adds two integers").returning<Sum>()
                 },
-                bloody_mcp.Tool.of<CountdownArgs>("countdown", "Counts down from n, reporting progress"),
+                bloody_mcp.Tool.from_args<CountdownArgs>("countdown", "Counts down from n, reporting progress"),
                 bloody_mcp.Tool.new("flip", "Turns the farewell tool on or off", EMPTY_SCHEMA),
             ],
         }
@@ -72,28 +71,28 @@ priv layer Demo: bloody_mcp.Handler needs { std.sys.Clock, std.tasks.Tasks } {
         result
     }
 
-    fn call_tool(params: bloody_mcp.CallToolParams, mut ctx: bloody_mcp.Context) -> bloody_mcp.CallToolResult fails { jsonrpc.RpcError } {
-        match params.name {
+    fn call_tool(call: bloody_mcp.Tool.Call, mut ctx: bloody_mcp.Context) -> bloody_mcp.Tool.Result fails { jsonrpc.RpcError } {
+        match call.name {
             "echo" => {
-                let args: EchoArgs = params.input<EchoArgs>()?
+                let args = call.input<EchoArgs>()?
                 if args.text.is_empty() {
-                    return bloody_mcp.CallToolResult.error("`text` is empty; pass the text to echo")
+                    return bloody_mcp.Tool.Result.error("`text` is empty; pass the text to echo")
                 }
-                bloody_mcp.CallToolResult.text(args.text)
+                bloody_mcp.Tool.Result.text(args.text)
             },
             "add" => {
-                let args: AddArgs = params.input<AddArgs>()?
-                let sum: i64 = args.a.checked_add(args.b) ?? return bloody_mcp.CallToolResult.error("the sum overflows a 64-bit integer")
-                bloody_mcp.CallToolResult.json(Sum { sum })
+                let args = call.input<AddArgs>()?
+                let sum: i64 = args.a.checked_add(args.b) ?? return bloody_mcp.Tool.Result.error("the sum overflows a 64-bit integer")
+                bloody_mcp.Tool.Result.json(Sum { sum })
             },
             "countdown" => {
-                let args: CountdownArgs = params.input<CountdownArgs>()?
+                let args = call.input<CountdownArgs>()?
                 for i in 1..args.n + 1 {
-                    if ctx.cancelled() { return bloody_mcp.CallToolResult.error("cancelled") }
+                    if ctx.cancelled() { return bloody_mcp.Tool.Result.error("cancelled") }
                     ctx.progress(i.to_f64(), .Some(args.n.to_f64()), .Some("step $i/${args.n}"))
                     if args.delay_ms > 0 { std.time.sleep(std.time.millis(args.delay_ms.to_i64())) }
                 }
-                bloody_mcp.CallToolResult.text("counted down from ${args.n}")
+                bloody_mcp.Tool.Result.text("counted down from ${args.n}")
             },
             "flip" => {
                 ctx.require_scopes(["demo:write"])?
@@ -102,18 +101,18 @@ priv layer Demo: bloody_mcp.Handler needs { std.sys.Clock, std.tasks.Tasks } {
                     on
                 }
                 ctx.tools_changed()
-                bloody_mcp.CallToolResult.text(if on { "farewell on" } else { "farewell off" })
+                bloody_mcp.Tool.Result.text(if on { "farewell on" } else { "farewell off" })
             },
             "farewell" => {
-                if !(farewell.with { on => on }) { fail bloody_mcp.unknown_tool(params.name) }
-                bloody_mcp.CallToolResult.text("goodbye")
+                if !(farewell.with { on => on }) { fail bloody_mcp.unknown_tool(call.name) }
+                bloody_mcp.Tool.Result.text("goodbye")
             },
-            _ => fail bloody_mcp.unknown_tool(params.name),
+            _ => fail bloody_mcp.unknown_tool(call.name),
         }
     }
 
-    fn list_resources(_cursor: Option<str>, mut _ctx: bloody_mcp.Context) -> bloody_mcp.ListResourcesResult fails { jsonrpc.RpcError } {
-        bloody_mcp.ListResourcesResult {
+    fn list_resources(_cursor: Option<str>, mut _ctx: bloody_mcp.Context) -> bloody_mcp.Resource.Page fails { jsonrpc.RpcError } {
+        bloody_mcp.Resource.Page {
             resources: [
                 bloody_mcp.Resource { uri: "demo://readme", name: "readme", mime_type: .Some("text/markdown") },
                 bloody_mcp.Resource { uri: "demo://clock", name: "clock", description: .Some("The server's time, updated every second"), mime_type: .Some("text/plain") },
@@ -121,14 +120,14 @@ priv layer Demo: bloody_mcp.Handler needs { std.sys.Clock, std.tasks.Tasks } {
         }
     }
 
-    fn read_resource(params: bloody_mcp.ReadResourceParams, mut _ctx: bloody_mcp.Context) -> bloody_mcp.ReadResourceResult fails { jsonrpc.RpcError } {
+    fn read_resource(params: bloody_mcp.Resource.Read, mut _ctx: bloody_mcp.Context) -> bloody_mcp.Resource.Result fails { jsonrpc.RpcError } {
         if params.uri == "demo://clock" {
             let now: str = std.time.format_rfc3339(std.time.Timestamp { ns: std.time.wall_ns() })
-            return bloody_mcp.ReadResourceResult { contents: [bloody_mcp.ResourceContents { uri: "demo://clock", mime_type: .Some("text/plain"), text: .Some(now) }] }
+            return bloody_mcp.Resource.Result { contents: [bloody_mcp.Resource.Contents { uri: "demo://clock", mime_type: .Some("text/plain"), text: .Some(now) }] }
         }
         if params.uri != "demo://readme" { fail bloody_mcp.resource_not_found(params.uri) }
-        bloody_mcp.ReadResourceResult {
-            contents: [bloody_mcp.ResourceContents { uri: "demo://readme", mime_type: .Some("text/markdown"), text: .Some("# Blood MCP demo\n\nA server written in Blood.\n") }],
+        bloody_mcp.Resource.Result {
+            contents: [bloody_mcp.Resource.Contents { uri: "demo://readme", mime_type: .Some("text/markdown"), text: .Some("# Blood MCP demo\n\nA server written in Blood.\n") }],
         }
     }
 
@@ -137,30 +136,30 @@ priv layer Demo: bloody_mcp.Handler needs { std.sys.Clock, std.tasks.Tasks } {
         while w.sleep(std.time.seconds(1)) { w.announce(.ResourceUpdated("demo://clock")) }
     }
 
-    fn list_prompts(_cursor: Option<str>, mut _ctx: bloody_mcp.Context) -> bloody_mcp.ListPromptsResult fails { jsonrpc.RpcError } {
-        bloody_mcp.ListPromptsResult {
+    fn list_prompts(_cursor: Option<str>, mut _ctx: bloody_mcp.Context) -> bloody_mcp.Prompt.Page fails { jsonrpc.RpcError } {
+        bloody_mcp.Prompt.Page {
             prompts: [bloody_mcp.Prompt {
                 name: "review",
                 description: .Some("Asks for a code review"),
-                arguments: [bloody_mcp.PromptArgument { name: "code", required: .Some(true) }],
+                arguments: [bloody_mcp.Prompt.Argument { name: "code", required: .Some(true) }],
             }],
         }
     }
 
-    fn get_prompt(params: bloody_mcp.GetPromptParams, mut _ctx: bloody_mcp.Context) -> bloody_mcp.GetPromptResult fails { jsonrpc.RpcError } {
+    fn get_prompt(params: bloody_mcp.Prompt.Get, mut _ctx: bloody_mcp.Context) -> bloody_mcp.Prompt.Result fails { jsonrpc.RpcError } {
         if params.name != "review" { fail bloody_mcp.unknown_prompt(params.name) }
         let .Some(code) = params.arguments.lookup("code") else {
             fail jsonrpc.RpcError.invalid_params("prompt `review` needs the argument `code`")
         }
-        bloody_mcp.GetPromptResult { messages: [bloody_mcp.PromptMessage.user("Review this code:\n\n$code")] }
+        bloody_mcp.Prompt.Result { messages: [bloody_mcp.Prompt.Message.user("Review this code:\n\n$code")] }
     }
 }
 
 /// Accepts only `token`, with `scopes`, as if an authorization server had issued it for
 /// `resource`. Set `DEMO_TOKEN` to require it over HTTP and `DEMO_SCOPES` to grant scopes.
 priv layer OneToken(move token: str, move scopes: Vec<str>, move resource: str): bloody_mcp.http.Tokens {
-    fn verify(given: str) -> bloody_mcp.AuthInfo fails { bloody_mcp.http.TokenError } {
-        if !std.crypto.ct_eq(std.bytes.of_str(given), std.bytes.of_str(token)) { fail bloody_mcp.http.TokenError { message: "unknown token" } }
+    fn verify(given: str) -> bloody_mcp.AuthInfo fails { bloody_mcp.http.Tokens.Error } {
+        if !std.crypto.ct_eq(std.bytes.of_str(given), std.bytes.of_str(token)) { fail bloody_mcp.http.Tokens.Error { message: "unknown token" } }
         bloody_mcp.AuthInfo { token: given.clone(), scopes: scopes.clone(), expires_at: std.i64.MAX, resource: .Some(resource.clone()) }
     }
 }
@@ -179,17 +178,17 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Pol
                 std.sys.Stdio.eprintln("demo-server: serving MCP at http://127.0.0.1:$port/mcp")
                 {
                     let threads: u64 = if std.sys.Env.var("DEMO_THREADS") is .Some(n) { std.num.parse_u64(n)? } else { std.tasks.Tasks.width() }
-                    let workers: u64 = if std.sys.Env.var("DEMO_WORKERS") is .Some(n) { std.num.parse_u64(n)? } else { bloody_mcp.http.HTTP_WORKERS }
+                    let workers: u64 = if std.sys.Env.var("DEMO_WORKERS") is .Some(n) { std.num.parse_u64(n)? } else { bloody_mcp.http.MAX_WORKERS }
                     if std.sys.Env.var("DEMO_TOKEN") is .Some(token) {
                         let resource: str = "http://127.0.0.1:$port/mcp"
-                        let auth: bloody_mcp.http.Auth = bloody_mcp.http.Auth { resource: resource.clone(), authorization_servers: ["https://auth.example.com"] }
+                        let auth = bloody_mcp.http.Auth { resource: resource.clone(), authorization_servers: ["https://auth.example.com"] }
                         let scopes: Vec<str> = []
                         for s in (std.sys.Env.var("DEMO_SCOPES") ?? "").split(" ") {
                             if !s.is_empty() { scopes.push(s.clone()) }
                         }
-                        provide { OneToken(move token, move scopes, move resource) } { bloody_mcp.http.serve_parallel_authorized(port, threads, bloody_mcp.http.Options { auth: .Some(auth), workers })? }
+                        provide { OneToken(move token, move scopes, move resource) } { bloody_mcp.http.serve_authorized(port, bloody_mcp.http.Options { auth: .Some(auth), threads, workers })? }
                     } else {
-                        bloody_mcp.http.serve_parallel(port, threads, bloody_mcp.http.Options { workers })?
+                        bloody_mcp.http.serve(port, bloody_mcp.http.Options { threads, workers })?
                     }
                 }
             } else {

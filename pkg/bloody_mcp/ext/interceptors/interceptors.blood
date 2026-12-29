@@ -11,7 +11,7 @@
 namespace bloody_mcp.ext.interceptors
 
 /// The extension identifier.
-pub const EXTENSION_ID: str = "io.modelcontextprotocol/interceptors"
+pub const EXTENSION: str = "io.modelcontextprotocol/interceptors"
 
 /// What kind of interceptor this is.
 @derive(std.Json, Copy, Eq, Show)
@@ -122,7 +122,7 @@ pub fn priority_in(hint: str, phase: Phase) -> i64 {
 
 /// The result of `interceptors/list`.
 @derive(std.Json, Eq, Show)
-pub struct ListInterceptorsResult {
+pub struct Interceptor.Page {
     pub interceptors: Vec<Interceptor> = []
 }
 
@@ -264,10 +264,7 @@ pub layer Server: bloody_mcp.Handler needs { bloody_mcp.Handler, Interceptors } 
                 }
             }
         }
-        let setting: str = "${std.json.encode(EXTENSION_ID)}:{\"supportedEvents\":${std.json.encode(events)}}"
-        let ext: str = info.capabilities.extensions.clone()
-        let merged: str = if ext.is_empty() || std.text.trim(ext) == "{}" { "{$setting}" } else { "{$setting,${std.text.trim(ext)[1..]}" }
-        bloody_mcp.ServerInfo { capabilities: bloody_mcp.ServerCapabilities { extensions: merged, ..info.capabilities.clone() }, ..info }
+        info.with_extension(EXTENSION, "{\"supportedEvents\":${std.json.encode(events)}}")
     }
 
     fn extension_request(method: str, params: str, mut ctx: bloody_mcp.Context) -> Option<str> fails { jsonrpc.RpcError } {
@@ -280,7 +277,7 @@ pub layer Server: bloody_mcp.Handler needs { bloody_mcp.Handler, Interceptors } 
                     if event is .Some(e) && !hooks_match(i.hooks, e, .Request) && !hooks_match(i.hooks, e, .Response) { continue }
                     listed.push(i.clone())
                 }
-                .Some(std.json.encode(ListInterceptorsResult { interceptors: listed }))
+                .Some(std.json.encode(Interceptor.Page { interceptors: listed }))
             },
             "interceptor/invoke" => .Some(invoke(params, mut ctx)?),
             _ => bloody_mcp.Handler.extension_request(method, params, mut ctx)?,
@@ -355,20 +352,20 @@ pub struct Chain {
 
 /// Why a chain can't be built.
 @derive(Eq, Show)
-pub struct ChainError {
+pub struct Chain.Error {
     pub message: str
 }
 
 /// A chain of `entries`, refusing sinks in audit mode (declared or overridden) and hook
 /// overrides that reach events or phases the interceptor doesn't declare.
-pub fn Chain.new(entries: Vec<Entry>) -> Chain fails { ChainError } {
+pub fn Chain.new(entries: Vec<Entry>) -> Chain fails { Chain.Error } {
     for e in entries {
         let i: Interceptor = e.interceptor
         let mode: Option<Mode> = if e.overrides.mode.is_some() { e.overrides.mode } else { i.mode }
-        if i.kind is .Sink && mode == .Some(Mode.Audit) { fail ChainError { message: "sink `${i.name}` can't run in audit mode" } }
+        if i.kind is .Sink && mode == .Some(Mode.Audit) { fail Chain.Error { message: "sink `${i.name}` can't run in audit mode" } }
         for h in e.overrides.hooks {
             for ev in h.events {
-                if !declares(i.hooks, ev, h.phase) { fail ChainError { message: "override for `${i.name}` widens its hooks to `$ev`" } }
+                if !declares(i.hooks, ev, h.phase) { fail Chain.Error { message: "override for `${i.name}` widens its hooks to `$ev`" } }
             }
         }
     }
@@ -613,7 +610,7 @@ pub fn Run.finish(mut r: Run) -> Report {
 /// The interceptors server `c` offers, optionally only those hooked on `event`.
 pub fn discover<T: ?Discard + bloody_mcp.Transport>(mut c: bloody_mcp.Client<T>, event: Option<str> = .None) -> Vec<Interceptor> needs { bloody_mcp.ClientHandler } fails { jsonrpc.Error, std.sys.IoError } {
     let params: str = if event is .Some(e) { "{\"event\":${std.json.encode(e)}}" } else { "{}" }
-    c.request<T, ListInterceptorsResult>("interceptors/list", params)?.interceptors
+    c.request<T, Interceptor.Page>("interceptors/list", params)?.interceptors
 }
 
 /// Runs `chain` for `event` in `phase`, sending every invocation to the one interceptor

@@ -10,7 +10,7 @@ pub const MIME_TYPE: str = "text/html;profile=mcp-app"
 /// A browser feature a view asks the host for. Hosts may refuse; a view should check for the
 /// feature before using it.
 @derive(Eq, Show, Copy)
-pub enum ViewPermission {
+pub enum View.Permission {
     Camera
     Microphone
     Geolocation
@@ -33,7 +33,7 @@ pub struct View {
     pub frame: Vec<str> = []
     /// Origins the page's `<base>` may point at.
     pub base_uris: Vec<str> = []
-    pub permissions: Vec<ViewPermission> = []
+    pub permissions: Vec<View.Permission> = []
     /// A dedicated sandbox origin, in the format the host documents.
     pub domain: Option<str> = .None
     /// Whether the host draws a border and background around the view; `.None` leaves it to
@@ -47,8 +47,8 @@ pub fn View.resource(v: View) -> bloody_mcp.Resource {
 }
 
 /// The view's page, for `resources/read`.
-pub fn View.contents(v: View) -> bloody_mcp.ResourceContents {
-    bloody_mcp.ResourceContents { uri: v.uri.clone(), mime_type: .Some(MIME_TYPE), text: .Some(v.html.clone()), meta: v.meta() }
+pub fn View.contents(v: View) -> bloody_mcp.Resource.Contents {
+    bloody_mcp.Resource.Contents { uri: v.uri.clone(), mime_type: .Some(MIME_TYPE), text: .Some(v.html.clone()), meta: v.meta() }
 }
 
 /// `_meta` with the view's `ui` settings, or empty when it has none.

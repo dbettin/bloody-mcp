@@ -31,9 +31,9 @@ pub struct Trust {
 
 /// The keys in a JWK Set document. Keys that aren't for signatures, or aren't P-256, P-384 or
 /// RSA keys of at least 2048 bits, are left out.
-pub fn KeySet.parse(jwks: str) -> Result<KeySet, str> {
-    let doc: std.json.Value = (try std.json.Value.parse(jwks)).ok() ?? return .Err("the JWK Set is not JSON")
-    let .Some(list) = doc.get_view("keys") else { return .Err("the JWK Set has no keys") }
+pub fn KeySet.parse(jwks: str) -> KeySet fails { jsonrpc.Error } {
+    let doc: std.json.Value = (try std.json.Value.parse(jwks)).ok() ?? fail failed("the JWK Set is not JSON")
+    let .Some(list) = doc.get_view("keys") else { fail failed("the JWK Set has no keys") }
     let keys: Vec<PublicKey> = []
     for i in 0..list.len() {
         let .Some(k) = list.at_view(i) else { continue }
@@ -59,8 +59,8 @@ pub fn KeySet.parse(jwks: str) -> Result<KeySet, str> {
             keys.push(PublicKey { kid, alg, curve: .None, point: [], n: n2, e })
         }
     }
-    if keys.is_empty() { return .Err("the JWK Set has no usable signing keys") }
-    .Ok(KeySet { keys })
+    if keys.is_empty() { fail failed("the JWK Set has no usable signing keys") }
+    KeySet { keys }
 }
 
 /// The keys published at `url`, the authorization server's `jwks_uri`. Requires HTTPS except
@@ -69,10 +69,7 @@ pub fn KeySet.fetch(url: str, timeout: std.time.Duration = std.time.Duration { n
     // `http` reads 0 as no limit.
     let ms: u64 = if timeout.ns > 1_000_000 { (timeout.ns / 1_000_000).to_u64() } else { 1 }
     let .Some(body) = get_json(url, true, ms)? else { fail failed("the JWK Set at $url could not be fetched") }
-    match KeySet.parse(body) {
-        .Ok(keys) => keys,
-        .Err(why) => fail failed("$why ($url)"),
-    }
+    KeySet.parse(body)?
 }
 
 /// How many keys the set holds.
@@ -81,7 +78,7 @@ pub fn KeySet.len(s: KeySet) -> u64 { s.keys.len() }
 /// Accepts JWT access tokens that `trust.keys` signed, issued by `trust.issuer` for
 /// `trust.audience`. The keys stay the same; [[Tokens.RotatingJwt]] follows their rotation.
 pub layer Tokens.Jwt(trust: Trust): Tokens needs { std.sys.Clock } {
-    fn verify(token: str) -> bloody_mcp.AuthInfo fails { TokenError } {
+    fn verify(token: str) -> bloody_mcp.AuthInfo fails { Tokens.Error } {
         jwt_now(token, trust)?
     }
 }
@@ -101,7 +98,7 @@ pub layer Tokens.RotatingJwt(trust: Trust): Tokens needs { KeySource, std.sys.Cl
     // Held while reading, so tokens signed with a new key wait for it instead of failing.
     let reading: std.sync.Mutex<bool> = std.sync.Mutex.new(false)
 
-    fn verify(token: str) -> bloody_mcp.AuthInfo fails { TokenError } {
+    fn verify(token: str) -> bloody_mcp.AuthInfo fails { Tokens.Error } {
         let now: u64 = std.sys.Clock.now()
         let (missing, old): (bool, bool) = keys.with { k =>
             if k.read_at == 0 { k.read_at = now }
@@ -164,7 +161,7 @@ priv fn lacks_key(keys: KeySet, token: str) -> bool {
 
 /// What `token` grants now. `expires_at` carries the leeway, since the endpoint compares it with
 /// the clock too.
-priv fn jwt_now(token: str, trust: Trust) -> bloody_mcp.AuthInfo needs { std.sys.Clock } fails { TokenError } {
+priv fn jwt_now(token: str, trust: Trust) -> bloody_mcp.AuthInfo needs { std.sys.Clock } fails { Tokens.Error } {
     let info: bloody_mcp.AuthInfo = verify_jwt(token, trust, std.time.wall_ns() / 1_000_000_000)?
     let leeway: i64 = trust.leeway.ns / 1_000_000_000
     bloody_mcp.AuthInfo { expires_at: if info.expires_at > std.i64.MAX - leeway { std.i64.MAX } else { info.expires_at + leeway }, ..info }
@@ -173,7 +170,7 @@ priv fn jwt_now(token: str, trust: Trust) -> bloody_mcp.AuthInfo needs { std.sys
 priv const MAX_TOKEN: u64 = 16_384
 
 /// What `token` grants at `now`, in seconds since 1970, or why it is refused.
-priv fn verify_jwt(token: str, trust: Trust, now: i64) -> bloody_mcp.AuthInfo fails { TokenError } {
+priv fn verify_jwt(token: str, trust: Trust, now: i64) -> bloody_mcp.AuthInfo fails { Tokens.Error } {
     if token.len() > MAX_TOKEN { fail refused("Token is too large") }
     let parts: Vec<str> = []
     for p in token.split(".") { parts.push(p.clone()) }
@@ -245,7 +242,7 @@ priv fn verify_jwt(token: str, trust: Trust, now: i64) -> bloody_mcp.AuthInfo fa
     }
 }
 
-priv fn refused(message: str) -> TokenError { TokenError { message: message.clone() } }
+priv fn refused(message: str) -> Tokens.Error { Tokens.Error { message: message.clone() } }
 
 /// Whether `k` is a key for tokens that name `kid` and `alg`.
 priv fn signs(k: PublicKey, kid: Option<str>, alg: str) -> bool {

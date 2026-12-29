@@ -8,7 +8,7 @@
 test "add sums its arguments" {
     let request: str = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"add","arguments":{"a":40,"b":2},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
     provide { Notes } {
-        let out: std.bytes.Bytes = std.bytes.Bytes.new()
+        let out = std.bytes.Bytes.new()
         let _ = bloody_mcp.handle(std.bytes.of_str(request), mut out)
         assert out.to_str()?.contains("\"text\":\"42\"")
     }
@@ -22,7 +22,7 @@ For HTTP, `bloody_mcp.http.answer(body, headers, options)` returns the status, c
 ```rust
 test "our tools pass the audit" {
     provide { Notes } {
-        let ctx: bloody_mcp.Context = bloody_mcp.Context.new()
+        let ctx = bloody_mcp.Context.new()
         defer ctx.close()
         assert bloody_mcp.http.audit_tools(bloody_mcp.Handler.list_tools(.None, mut ctx)?.tools).is_empty()
     }

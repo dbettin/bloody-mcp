@@ -46,15 +46,15 @@ test "a client and server round-trip every feature in process" {
         assert found.supported_versions == [LATEST_PROTOCOL_VERSION]
         assert found.capabilities.tools.is_some() && found.instructions == .Some("Adds numbers.")
         assert c.server_info() == .Some(Implementation { name: "test", version: "1.0.0" })
-        let tools: ListToolsResult = c.list_tools()?
+        let tools: Tool.Page = c.list_tools()?
         assert tools.tools.len() == 1 && tools.tools[0].name == "add"
-        let sum: CallToolResult = c.call_tool("add", r#"{"a":20,"b":22}"#)?
+        let sum: Tool.Result = c.call_tool("add", r#"{"a":20,"b":22}"#)?
         assert sum.content == [Content.text("42")] && sum.is_error == .None
-        let memo: ReadResourceResult = c.read_resource("memo://hello")?
+        let memo: Resource.Result = c.read_resource("memo://hello")?
         assert memo.contents[0].text == .Some("hi")
         let args: Map<str, str> = Map.new()
         args.insert("who", "Grace")
-        let prompt: GetPromptResult = c.get_prompt("greet", args)?
+        let prompt: Prompt.Result = c.get_prompt("greet", args)?
         assert prompt.messages[0].content == Content.text("Greet Grace")
     }
 }
@@ -103,7 +103,7 @@ test "the client skips notifications and responses to other requests" {
                 r#"{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"fresh"}]}}"#,
             ],
         }, client_info())
-        let r: CallToolResult = c.call_tool("echo")?
+        let r: Tool.Result = c.call_tool("echo")?
         assert r.content == [Content.text("fresh")]
     }
 }
@@ -126,7 +126,7 @@ test "the client answers input_required and retries with the server's state" {
                 r#"{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"done"}]}}"#,
             ],
         }, client_info()).with_capabilities(r#"{"elicitation":{},"roots":{}}"#)
-        let r: CallToolResult = c.call_tool("ask", r#"{"x":1}"#)?
+        let r: Tool.Result = c.call_tool("ask", r#"{"x":1}"#)?
         assert r.content == [Content.text("done")]
         let t: Script = c.into_transport()
         assert t.sent.len() == 3
@@ -206,9 +206,9 @@ test "an unsupported-version error that lists this client's version is sent agai
 }
 
 test "text_content joins the text blocks and skips the rest" {
-    let r: CallToolResult = CallToolResult { content: [Content.Text { text: "" }, Content.Image { data: "AA==", mime_type: "image/png" }, Content.Text { text: "two" }] }
+    let r: Tool.Result = Tool.Result { content: [Content.Text { text: "" }, Content.Image { data: "AA==", mime_type: "image/png" }, Content.Text { text: "two" }] }
     assert r.text_content() == "\ntwo"
-    assert CallToolResult {}.text_content() == ""
+    assert Tool.Result {}.text_content() == ""
 }
 
 test "escaped keys in inputRequests come back as the same key" {
@@ -291,8 +291,8 @@ test "a negative ttlMs reads as 0" {
                 r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[],"ttlMs":5000}}"#,
             ],
         }, client_info())
-        let page: ListToolsResult = c.list_tools()?
-        assert page.ttl_ms == 0 && page.tools.len() == 1 && page.cache_scope == "public"
+        let page: Tool.Page = c.list_tools()?
+        assert page.ttl_ms == 0 && page.tools.len() == 1 && page.cache_scope == .Public
         assert c.list_tools()?.ttl_ms == 5000
     }
 }

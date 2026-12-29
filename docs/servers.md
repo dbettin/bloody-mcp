@@ -1,15 +1,15 @@
 # Servers
 
-A server is a layer that implements the `bloody_mcp.Handler` service. Each method answers one MCP request. Lists you don't override are empty, calls and reads fail as unknown, and a feature's methods are only reachable when `info()` lists it in `capabilities`.
+A server is a layer that implements the `bloody_mcp.Handler` service. Each method answers one MCP request. Lists you don't override are empty, calls and reads fail as unknown, and a feature's methods are only reachable when `info()` offers it with one of the `with_*` functions.
 
 ```rust
 priv layer Notes: bloody_mcp.Handler {
     fn info() -> bloody_mcp.ServerInfo {
-        bloody_mcp.ServerInfo {
-            implementation: bloody_mcp.Implementation { name: "notes", version: "1.0.0" },
-            capabilities: bloody_mcp.ServerCapabilities {}.with_tools().with_resources().with_prompts(),
-            instructions: .Some("Stores short notes."),
-        }
+        bloody_mcp.ServerInfo.new("notes", "1.0.0")
+            .with_tools()
+            .with_resources()
+            .with_prompts()
+            .with_instructions("Stores short notes.")
     }
 }
 ```
@@ -24,36 +24,36 @@ echo '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.model
 
 `io.modelcontextprotocol/clientInfo` is optional. A request that wants progress adds a `progressToken` to the same `_meta`.
 
-To tell clients when your lists or resources change, end the capabilities with `.with_change_notifications()`. Without it, listening clients aren't sent the changes below.
+To tell clients when your lists or resources change, add `.with_change_notifications()` after them in `info()`. Without it, listening clients aren't sent the changes below.
 
 ## Tools
 
-List tools in `list_tools` and run them in `call_tool`. Describe a tool's arguments with a struct that derives `bloody_mcp.Args`: `bloody_mcp.Tool.of<T>` takes the input schema from it, and `params.input<T>()` decodes and checks the arguments.
+List tools in `list_tools` and run them in `call_tool`. Describe a tool's arguments with a struct that derives `bloody_mcp.Args`: `bloody_mcp.Tool.from_args<T>` takes the input schema from it, and `call.input<T>()` decodes and checks the arguments.
 
 ```rust
 @derive(std.Json, bloody_mcp.Args)
 priv struct AddArgs { a: i64, b: i64 }
 
-fn list_tools(_cursor: Option<str>, mut _ctx: bloody_mcp.Context) -> bloody_mcp.ListToolsResult fails { jsonrpc.RpcError } {
-    bloody_mcp.ListToolsResult { tools: [bloody_mcp.Tool.of<AddArgs>("add", "Adds two integers")] }
+fn list_tools(_cursor: Option<str>, mut _ctx: bloody_mcp.Context) -> bloody_mcp.Tool.Page fails { jsonrpc.RpcError } {
+    bloody_mcp.Tool.Page { tools: [bloody_mcp.Tool.from_args<AddArgs>("add", "Adds two integers")] }
 }
 
-fn call_tool(params: bloody_mcp.CallToolParams, mut ctx: bloody_mcp.Context) -> bloody_mcp.CallToolResult fails { jsonrpc.RpcError } {
-    match params.name {
+fn call_tool(call: bloody_mcp.Tool.Call, mut ctx: bloody_mcp.Context) -> bloody_mcp.Tool.Result fails { jsonrpc.RpcError } {
+    match call.name {
         "add" => {
-            let args: AddArgs = params.input<AddArgs>()?
-            bloody_mcp.CallToolResult.text("${args.a + args.b}")
+            let args = call.input<AddArgs>()?
+            bloody_mcp.Tool.Result.text("${args.a + args.b}")
         },
-        _ => fail bloody_mcp.unknown_tool(params.name),
+        _ => fail bloody_mcp.unknown_tool(call.name),
     }
 }
 ```
 
 Results:
 
-- `bloody_mcp.CallToolResult.text(s)`: one text block.
-- `bloody_mcp.CallToolResult.json(value)`: `structuredContent`, plus the same JSON as text.
-- `bloody_mcp.CallToolResult.error(s)`: a failed tool call (`isError: true`). Use this when the tool ran and failed, so the model can see why. Fail with an `RpcError` only for an unknown tool.
+- `bloody_mcp.Tool.Result.text(s)`: one text block.
+- `bloody_mcp.Tool.Result.json(value)`: `structuredContent`, plus the same JSON as text.
+- `bloody_mcp.Tool.Result.error(s)`: a failed tool call (`isError: true`). Use this when the tool ran and failed, so the model can see why. Fail with an `RpcError` only for an unknown tool.
 
 ### Tool arguments
 
@@ -90,12 +90,12 @@ priv struct SearchArgs {
 }
 ```
 
-`params.input<T>()` decodes the arguments and checks their bounds. When they don't fit, the call is answered with a tool error that names the field, such as ``Invalid arguments for tool `search`: `limit` must be at most 100``, so the model can fix the call and try again. A wrong enum value is answered with the allowed ones, and an integer may arrive as `1.0`. Reject arguments your own checks find wrong the same way with `fail bloody_mcp.invalid_arguments(params.name, "...")`. `params.args<T>()` decodes without checking and fails with Invalid params instead.
+`call.input<T>()` decodes the arguments and checks their bounds. When they don't fit, the call is answered with a tool error that names the field, such as ``Invalid arguments for tool `search`: `limit` must be at most 100``, so the model can fix the call and try again. A wrong enum value is answered with the allowed ones, and an integer may arrive as `1.0`. Reject arguments your own checks find wrong the same way with `fail bloody_mcp.invalid_arguments(call.name, "...")`.
 
-For a tool that returns `structuredContent`, declare its schema with `returning` and answer with `bloody_mcp.CallToolResult.json`:
+For a tool that returns `structuredContent`, declare its schema with `returning` and answer with `bloody_mcp.Tool.Result.json`:
 
 ```rust
-bloody_mcp.Tool.of<AddArgs>("add", "Adds two integers").returning<Sum>()
+bloody_mcp.Tool.from_args<AddArgs>("add", "Adds two integers").returning<Sum>()
 ```
 
 `bloody_mcp.Args.schema<T>()` gives the schema as JSON text. `input_schema` and `output_schema` are JSON text and are sent as written, so you can also write them by hand with `bloody_mcp.Tool.new(name, description, schema)` and use any JSON Schema 2020-12 keyword.
@@ -103,45 +103,45 @@ bloody_mcp.Tool.of<AddArgs>("add", "Adds two integers").returning<Sum>()
 ## Resources
 
 ```rust
-fn list_resources(_cursor: Option<str>, mut _ctx: bloody_mcp.Context) -> bloody_mcp.ListResourcesResult fails { jsonrpc.RpcError } {
-    bloody_mcp.ListResourcesResult { resources: [bloody_mcp.Resource { uri: "notes://today", name: "today" }] }
+fn list_resources(_cursor: Option<str>, mut _ctx: bloody_mcp.Context) -> bloody_mcp.Resource.Page fails { jsonrpc.RpcError } {
+    bloody_mcp.Resource.Page { resources: [bloody_mcp.Resource { uri: "notes://today", name: "today" }] }
 }
 
-fn read_resource(params: bloody_mcp.ReadResourceParams, mut ctx: bloody_mcp.Context) -> bloody_mcp.ReadResourceResult fails { jsonrpc.RpcError } {
+fn read_resource(params: bloody_mcp.Resource.Read, mut ctx: bloody_mcp.Context) -> bloody_mcp.Resource.Result fails { jsonrpc.RpcError } {
     if params.uri != "notes://today" { fail bloody_mcp.resource_not_found(params.uri) }
-    bloody_mcp.ReadResourceResult { contents: [bloody_mcp.ResourceContents.text(params.uri.clone(), "Buy milk")] }
+    bloody_mcp.Resource.Result { contents: [bloody_mcp.Resource.Contents.text(params.uri.clone(), "Buy milk")] }
 }
 ```
 
-Templates go in `list_resource_templates` as `bloody_mcp.ResourceTemplate { uri_template, name }`; `read_resource` receives the expanded URI.
+Templates go in `list_resource_templates` as `bloody_mcp.Resource.Template { uri_template, name }`; `read_resource` receives the expanded URI.
 
 ## Prompts
 
 ```rust
-fn list_prompts(_cursor: Option<str>, mut _ctx: bloody_mcp.Context) -> bloody_mcp.ListPromptsResult fails { jsonrpc.RpcError } {
-    bloody_mcp.ListPromptsResult {
-        prompts: [bloody_mcp.Prompt { name: "summarize", arguments: [bloody_mcp.PromptArgument { name: "topic", required: .Some(true) }] }],
+fn list_prompts(_cursor: Option<str>, mut _ctx: bloody_mcp.Context) -> bloody_mcp.Prompt.Page fails { jsonrpc.RpcError } {
+    bloody_mcp.Prompt.Page {
+        prompts: [bloody_mcp.Prompt { name: "summarize", arguments: [bloody_mcp.Prompt.Argument { name: "topic", required: .Some(true) }] }],
     }
 }
 
-fn get_prompt(params: bloody_mcp.GetPromptParams, mut ctx: bloody_mcp.Context) -> bloody_mcp.GetPromptResult fails { jsonrpc.RpcError } {
+fn get_prompt(params: bloody_mcp.Prompt.Get, mut ctx: bloody_mcp.Context) -> bloody_mcp.Prompt.Result fails { jsonrpc.RpcError } {
     if params.name != "summarize" { fail bloody_mcp.unknown_prompt(params.name) }
     let topic: str = params.arguments.get_cloned("topic") ?? "everything"
-    bloody_mcp.GetPromptResult { messages: [bloody_mcp.PromptMessage.user("Summarize my notes about $topic")] }
+    bloody_mcp.Prompt.Result { messages: [bloody_mcp.Prompt.Message.user("Summarize my notes about $topic")] }
 }
 ```
 
 ## Completions
 
-Set `capabilities.completions` to `"{}"` and override `complete` to suggest values for a prompt or resource-template argument.
+Add `.with_completions()` in `info()` and override `complete` to suggest values for a prompt or resource-template argument.
 
 ```rust
-fn complete(params: bloody_mcp.CompleteParams, mut _ctx: bloody_mcp.Context) -> bloody_mcp.CompleteResult fails { jsonrpc.RpcError } {
+fn complete(params: bloody_mcp.Completion.Request, mut _ctx: bloody_mcp.Context) -> bloody_mcp.Completion.Result fails { jsonrpc.RpcError } {
     let values: Vec<str> = []
     for t in ["groceries", "work", "travel"] {
         if t.starts_with(params.argument.value) { values.push(t.clone()) }
     }
-    bloody_mcp.CompleteResult { completion: bloody_mcp.Completion { values } }
+    bloody_mcp.Completion.Result { completion: bloody_mcp.Completion { values } }
 }
 ```
 
@@ -162,7 +162,7 @@ A long tool should check `ctx.cancelled()` between steps and return early:
 
 ```rust
 for i in 1..steps + 1 {
-    if ctx.cancelled() { return bloody_mcp.CallToolResult.error("cancelled") }
+    if ctx.cancelled() { return bloody_mcp.Tool.Result.error("cancelled") }
     ctx.progress(i.to_f64(), .Some(steps.to_f64()), .None)
     work_on(i)
 }
@@ -191,13 +191,13 @@ fn watch(w: bloody_mcp.Watch) {
 By default a client hears every change it asks for that the capabilities offer. Override `listen` when that depends on the caller. It gets the notifications the client may have and returns the ones this caller is allowed; failing refuses the subscription:
 
 ```rust
-fn listen(asked: bloody_mcp.SubscriptionFilter, mut ctx: bloody_mcp.Context) -> bloody_mcp.SubscriptionFilter fails { jsonrpc.RpcError } {
+fn listen(asked: bloody_mcp.Subscription.Filter, mut ctx: bloody_mcp.Context) -> bloody_mcp.Subscription.Filter fails { jsonrpc.RpcError } {
     ctx.require_scopes(["notes:read"])?
     let mine: Vec<str> = []
     for uri in asked.resource_subscriptions {
         if may_read(ctx, uri) { mine.push(uri.clone()) }
     }
-    bloody_mcp.SubscriptionFilter { resource_subscriptions: mine, ..asked }
+    bloody_mcp.Subscription.Filter { resource_subscriptions: mine, ..asked }
 }
 ```
 
@@ -210,13 +210,13 @@ In 2026-07-28 a server can't send requests to the client. Instead it returns an 
 ```rust
 "delete_all" => {
     if ctx.input_as<Confirm>("confirm") is .Some(c) && c.action == "accept" {
-        return bloody_mcp.CallToolResult.text("Deleted.")
+        return bloody_mcp.Tool.Result.text("Deleted.")
     }
     let schema: str = r#"{"type":"object","properties":{"sure":{"type":"boolean"}}}"#
     if !ctx.ask("confirm", bloody_mcp.InputRequest.elicit("Delete every note?", schema)) {
-        return bloody_mcp.CallToolResult.error("This client can't confirm deletions.")
+        return bloody_mcp.Tool.Result.error("This client can't confirm deletions.")
     }
-    bloody_mcp.CallToolResult {}
+    bloody_mcp.Tool.Result {}
 },
 ```
 
@@ -230,11 +230,11 @@ In 2026-07-28 a server can't send requests to the client. Instead it returns an 
 Between rounds the server keeps no memory. Use `ctx.keep_state(s)` to send state the client echoes back, and read it with `ctx.state()`. The client can change it, so sign anything you rely on with an `bloody_mcp.StateKey`. The second argument binds the state to one request, such as the tool and the user, so it can't be replayed on another; sealed state also expires after `bloody_mcp.STATE_TTL` (10 minutes).
 
 ```rust
-let key: bloody_mcp.StateKey = bloody_mcp.StateKey.random()?
-let binding: str = "${params.name}:$user"
+let key = bloody_mcp.StateKey.random()?
+let binding: str = "${call.name}:$user"
 ctx.keep_state(key.seal("step-2", binding))
 // next round: fails with Invalid params if the state was altered, expired or issued for another binding
 let step: str = key.open(ctx.state() ?? "", binding)?
 ```
 
-`bloody_mcp.StateKey.new(secret)` takes a secret of at least 32 bytes, for servers that share one key.
+`bloody_mcp.StateKey.from_secret(secret)` takes a secret of at least 32 bytes, for servers that share one key.

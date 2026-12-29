@@ -61,10 +61,10 @@ pub struct StateKey {
     priv secret: Vec<u8>
 }
 
-/// A key from `secret`, or `.None` when it is shorter than 32 bytes.
-pub fn StateKey.new(secret: [u8]) -> Option<StateKey> {
-    if secret.len() < 32 { return .None }
-    .Some(StateKey { secret: secret.to_vec() })
+/// A key from `secret`, which must be at least 32 bytes long.
+pub fn StateKey.from_secret(secret: [u8]) -> StateKey fails { jsonrpc.Error } {
+    if secret.len() < 32 { fail jsonrpc.Error { kind: .InvalidParams, message: "a state key needs at least 32 bytes, not ${secret.len()}" } }
+    StateKey { secret: secret.to_vec() }
 }
 
 /// A key of 32 random bytes.

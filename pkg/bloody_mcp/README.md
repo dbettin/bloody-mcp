@@ -5,15 +5,12 @@ The core of the SDK: the [Model Context Protocol](https://modelcontextprotocol.i
 ```rust
 priv layer Greeter: bloody_mcp.Handler {
     fn info() -> bloody_mcp.ServerInfo {
-        bloody_mcp.ServerInfo {
-            implementation: bloody_mcp.Implementation { name: "greeter", version: "1.0.0" },
-            capabilities: bloody_mcp.ServerCapabilities {}.with_tools(),
-        }
+        bloody_mcp.ServerInfo.new("greeter", "1.0.0").with_tools()
     }
 
-    fn call_tool(params: bloody_mcp.CallToolParams, mut _ctx: bloody_mcp.Context) -> bloody_mcp.CallToolResult fails { jsonrpc.RpcError } {
-        if params.name != "greet" { fail bloody_mcp.unknown_tool(params.name) }
-        bloody_mcp.CallToolResult.text("Hello!")
+    fn call_tool(call: bloody_mcp.Tool.Call, mut _ctx: bloody_mcp.Context) -> bloody_mcp.Tool.Result fails { jsonrpc.RpcError } {
+        if call.name != "greet" { fail bloody_mcp.unknown_tool(call.name) }
+        bloody_mcp.Tool.Result.text("Hello!")
     }
 }
 ```

@@ -46,20 +46,19 @@ priv layer Conformance(key: bloody_mcp.StateKey, skills: bloody_mcp.ext.skills.C
     let minted: std.sync.Mutex<Minted> = std.sync.Mutex.new(Minted {})
 
     fn info() -> bloody_mcp.ServerInfo {
-        bloody_mcp.ServerInfo {
-            implementation: bloody_mcp.Implementation { name: "blood-conformance-server", version: "0.1.0" },
-            capabilities: bloody_mcp.ServerCapabilities {
-                tools: .Some(bloody_mcp.ListChanged { list_changed: .Some(true) }),
-                prompts: .Some(bloody_mcp.ListChanged { list_changed: .Some(true) }),
-                resources: .Some(bloody_mcp.ResourcesCapability {}),
-                completions: "{}",
-                logging: "{}",
-                extensions: "{\"${bloody_mcp.ext.tasks.EXTENSION}\":{},\"${bloody_mcp.ext.skills.EXTENSION}\":${skills.capability()},\"${bloody_mcp.ext.events.EXTENSION}\":${bloody_mcp.ext.events.capability()}}",
-            },
-        }
+        let info = bloody_mcp.ServerInfo.new("blood-conformance-server", "0.1.0")
+            .with_tools()
+            .with_prompts()
+            .with_change_notifications()
+            .with_resources()
+            .with_completions()
+            .with_extension(bloody_mcp.ext.tasks.EXTENSION)
+            .with_extension(bloody_mcp.ext.skills.EXTENSION, skills.settings())
+            .with_extension(bloody_mcp.ext.events.EXTENSION, bloody_mcp.ext.events.settings())
+        bloody_mcp.ServerInfo { capabilities: bloody_mcp.ServerCapabilities { logging: "{}", ..info.capabilities.clone() }, ..info }
     }
 
-    fn list_tools(_cursor: Option<str>, mut _ctx: bloody_mcp.Context) -> bloody_mcp.ListToolsResult fails { jsonrpc.RpcError } {
+    fn list_tools(_cursor: Option<str>, mut _ctx: bloody_mcp.Context) -> bloody_mcp.Tool.Page fails { jsonrpc.RpcError } {
         let tools: Vec<bloody_mcp.Tool> = [
                 tool("test_simple_text", "Returns simple text content", NO_ARGS),
                 tool("greet", "Says hello", NAME_SCHEMA),
@@ -93,43 +92,43 @@ priv layer Conformance(key: bloody_mcp.StateKey, skills: bloody_mcp.ext.skills.C
                 tool("test_input_required_result_capabilities", "Asks only for what the client supports", NO_ARGS),
             ]
         for t in event_controls() { tools.push(t.clone()) }
-        bloody_mcp.ListToolsResult {
+        bloody_mcp.Tool.Page {
             tools,
             ttl_ms: TTL,
-            cache_scope: "public",
+            cache_scope: .Public,
         }
     }
 
-    fn call_tool(params: bloody_mcp.CallToolParams, mut ctx: bloody_mcp.Context) -> bloody_mcp.CallToolResult fails { jsonrpc.RpcError } {
-        if event_control(params.name, params.arguments, mut ctx, minted) is .Some(r) { return r }
-        match params.name {
-            "test_simple_text" => bloody_mcp.CallToolResult.text("This is a simple text response for testing."),
-            "greet" => bloody_mcp.CallToolResult.text("Hello, ${string_arg(params.arguments, "name") ?? "world"}!"),
+    fn call_tool(call: bloody_mcp.Tool.Call, mut ctx: bloody_mcp.Context) -> bloody_mcp.Tool.Result fails { jsonrpc.RpcError } {
+        if event_control(call.name, call.arguments, mut ctx, minted) is .Some(r) { return r }
+        match call.name {
+            "test_simple_text" => bloody_mcp.Tool.Result.text("This is a simple text response for testing."),
+            "greet" => bloody_mcp.Tool.Result.text("Hello, ${string_arg(call.arguments, "name") ?? "world"}!"),
             "slow_compute" => {
-                if bloody_mcp.ext.tasks.wanted(ctx) { return bloody_mcp.ext.tasks.start(mut ctx, "slow_compute", params.arguments)? }
-                let seconds: f64 = number_arg(params.arguments, "seconds")
+                if bloody_mcp.ext.tasks.wanted(ctx) { return bloody_mcp.ext.tasks.start(mut ctx, "slow_compute", call.arguments)? }
+                let seconds: f64 = number_arg(call.arguments, "seconds")
                 std.time.sleep(std.time.millis((if seconds > 5.0 { 5.0 } else { seconds } * 1000.0).to_i64()))
-                bloody_mcp.CallToolResult.text("computed ${string_arg(params.arguments, "label") ?? "result"} after ${seconds}s")
+                bloody_mcp.Tool.Result.text("computed ${string_arg(call.arguments, "label") ?? "result"} after ${seconds}s")
             },
-            "failing_job" | "protocol_error_job" | "confirm_delete" | "multi_input" => bloody_mcp.ext.tasks.start(mut ctx, params.name, params.arguments)?,
+            "failing_job" | "protocol_error_job" | "confirm_delete" | "multi_input" => bloody_mcp.ext.tasks.start(mut ctx, call.name, call.arguments)?,
             "test_tool_with_task" => {
                 let .Some(name) = accepted(ctx, "user_name", "name") else {
                     let _ = ctx.ask("user_name", bloody_mcp.InputRequest.elicit("What is your name?", NAME_SCHEMA))
-                    return bloody_mcp.CallToolResult {}
+                    return bloody_mcp.Tool.Result {}
                 }
                 bloody_mcp.ext.tasks.start(mut ctx, "greet_later", std.json.encode(name))?
             },
-            "test_image_content" => bloody_mcp.CallToolResult { content: [bloody_mcp.Content.Image { data: PNG, mime_type: "image/png" }] },
-            "test_audio_content" => bloody_mcp.CallToolResult { content: [bloody_mcp.Content.Audio { data: WAV, mime_type: "audio/wav" }] },
-            "test_embedded_resource" => bloody_mcp.CallToolResult {
-                content: [bloody_mcp.Content.Resource { resource: bloody_mcp.ResourceContents.text("test://embedded-resource", "This is an embedded resource content.") }],
+            "test_image_content" => bloody_mcp.Tool.Result { content: [bloody_mcp.Content.Image { data: PNG, mime_type: "image/png" }] },
+            "test_audio_content" => bloody_mcp.Tool.Result { content: [bloody_mcp.Content.Audio { data: WAV, mime_type: "audio/wav" }] },
+            "test_embedded_resource" => bloody_mcp.Tool.Result {
+                content: [bloody_mcp.Content.Resource { resource: bloody_mcp.Resource.Contents.text("test://embedded-resource", "This is an embedded resource content.") }],
             },
-            "test_multiple_content_types" => bloody_mcp.CallToolResult {
+            "test_multiple_content_types" => bloody_mcp.Tool.Result {
                 content: [
                     bloody_mcp.Content.text("Multiple content types test:"),
                     bloody_mcp.Content.Image { data: PNG, mime_type: "image/png" },
                     bloody_mcp.Content.Resource {
-                        resource: bloody_mcp.ResourceContents { uri: "test://mixed-content-resource", mime_type: .Some("application/json"), text: .Some(r#"{"test":"data","value":123}"#) },
+                        resource: bloody_mcp.Resource.Contents { uri: "test://mixed-content-resource", mime_type: .Some("application/json"), text: .Some(r#"{"test":"data","value":123}"#) },
                     },
                 ],
             },
@@ -137,195 +136,195 @@ priv layer Conformance(key: bloody_mcp.StateKey, skills: bloody_mcp.ext.skills.C
                 ctx.log(.Info, .Some("conformance"), "\"Tool execution started\"")
                 ctx.log(.Info, .Some("conformance"), "\"Tool processing data\"")
                 ctx.log(.Info, .Some("conformance"), "\"Tool execution completed\"")
-                bloody_mcp.CallToolResult.text("Tool with logging executed successfully")
+                bloody_mcp.Tool.Result.text("Tool with logging executed successfully")
             },
             "test_tool_with_progress" => {
                 for step in [0.0f64, 50.0, 100.0] {
                     ctx.progress(step, .Some(100.0), .Some("Completed step ${std.text.show(step)} of 100"))
                 }
-                bloody_mcp.CallToolResult.text("Progress reported")
+                bloody_mcp.Tool.Result.text("Progress reported")
             },
-            "test_error_handling" => bloody_mcp.CallToolResult.error("This tool intentionally returns an error for testing"),
-            "json_schema_2020_12_tool" => bloody_mcp.CallToolResult.text("ok"),
+            "test_error_handling" => bloody_mcp.Tool.Result.error("This tool intentionally returns an error for testing"),
+            "json_schema_2020_12_tool" => bloody_mcp.Tool.Result.text("ok"),
             "test_header_param" => {
-                let place: str = bloody_mcp.http.param_value(params.arguments, ["region"]) ?? "none"
-                bloody_mcp.CallToolResult.text("region: $place")
+                let place: str = bloody_mcp.http.param_value(call.arguments, ["region"]) ?? "none"
+                bloody_mcp.Tool.Result.text("region: $place")
             },
             "test_missing_capability" => {
                 ctx.require("sampling")?
-                bloody_mcp.CallToolResult.text("The client supports sampling.")
+                bloody_mcp.Tool.Result.text("The client supports sampling.")
             },
-            "test_streaming_elicitation" => bloody_mcp.CallToolResult.text("Streaming response delivered."),
+            "test_streaming_elicitation" => bloody_mcp.Tool.Result.text("Streaming response delivered."),
             "test_trigger_tool_change" => {
                 ctx.tools_changed()
-                bloody_mcp.CallToolResult.text("Tool list change announced.")
+                bloody_mcp.Tool.Result.text("Tool list change announced.")
             },
             "test_trigger_prompt_change" => {
                 ctx.prompts_changed()
-                bloody_mcp.CallToolResult.text("Prompt list change announced.")
+                bloody_mcp.Tool.Result.text("Prompt list change announced.")
             },
             "test_input_required_result_elicitation" => {
-                if accepted(ctx, "user_name", "name") is .Some(name) { return bloody_mcp.CallToolResult.text("Hello, $name!") }
+                if accepted(ctx, "user_name", "name") is .Some(name) { return bloody_mcp.Tool.Result.text("Hello, $name!") }
                 if !ctx.ask("user_name", bloody_mcp.InputRequest.elicit("What is your name?", NAME_SCHEMA)) { fail bloody_mcp.missing_client_capability("elicitation") }
-                bloody_mcp.CallToolResult {}
+                bloody_mcp.Tool.Result {}
             },
             "test_input_required_result_sampling" => {
-                if ctx.input("sample_request").is_some() { return bloody_mcp.CallToolResult.text("The client's model answered.") }
+                if ctx.input("sample_request").is_some() { return bloody_mcp.Tool.Result.text("The client's model answered.") }
                 if !ctx.ask("sample_request", bloody_mcp.InputRequest.sample("What is the capital of France?", 100)) { fail bloody_mcp.missing_client_capability("sampling") }
-                bloody_mcp.CallToolResult {}
+                bloody_mcp.Tool.Result {}
             },
             "test_input_required_result_list_roots" => {
-                if ctx.input("roots_request").is_some() { return bloody_mcp.CallToolResult.text("Received the client's roots.") }
+                if ctx.input("roots_request").is_some() { return bloody_mcp.Tool.Result.text("Received the client's roots.") }
                 if !ctx.ask("roots_request", bloody_mcp.InputRequest.list_roots()) { fail bloody_mcp.missing_client_capability("roots") }
-                bloody_mcp.CallToolResult {}
+                bloody_mcp.Tool.Result {}
             },
             "test_input_required_result_request_state" => {
                 if ctx.state() is .Some(state) && accepted(ctx, "confirm", "ok").is_some() {
-                    let payload: str = key.open(state, params.name)?
+                    let payload: str = key.open(state, call.name)?
                     if payload != "request_state" { fail jsonrpc.RpcError.invalid_params("requestState is for another request") }
-                    return bloody_mcp.CallToolResult.text("state-ok")
+                    return bloody_mcp.Tool.Result.text("state-ok")
                 }
                 let _ = ctx.ask("confirm", bloody_mcp.InputRequest.elicit("Please confirm", OK_SCHEMA))
-                ctx.keep_state(key.seal("request_state", params.name))
-                bloody_mcp.CallToolResult {}
+                ctx.keep_state(key.seal("request_state", call.name))
+                bloody_mcp.Tool.Result {}
             },
             "test_input_required_result_multiple_inputs" => {
                 if ctx.state() is .Some(state) {
-                    let _ = key.open(state, params.name)?
+                    let _ = key.open(state, call.name)?
                     if accepted(ctx, "user_name", "name").is_some() && ctx.input("greeting").is_some() && ctx.input("client_roots").is_some() {
-                        return bloody_mcp.CallToolResult.text("Received all three inputs.")
+                        return bloody_mcp.Tool.Result.text("Received all three inputs.")
                     }
                 }
                 let _ = ctx.ask("user_name", bloody_mcp.InputRequest.elicit("What is your name?", NAME_SCHEMA))
                 let _ = ctx.ask("greeting", bloody_mcp.InputRequest.sample("Generate a greeting", 50))
                 let _ = ctx.ask("client_roots", bloody_mcp.InputRequest.list_roots())
-                ctx.keep_state(key.seal("multiple_inputs", params.name))
-                bloody_mcp.CallToolResult {}
+                ctx.keep_state(key.seal("multiple_inputs", call.name))
+                bloody_mcp.Tool.Result {}
             },
             "test_input_required_result_multi_round" => {
-                let round: str = if ctx.state() is .Some(state) { key.open(state, params.name)? } else { "" }
+                let round: str = if ctx.state() is .Some(state) { key.open(state, call.name)? } else { "" }
                 if round.starts_with("round2:") && accepted(ctx, "step2", "color") is .Some(color) {
                     let name: view str = round[7..]
-                    return bloody_mcp.CallToolResult.text("$name likes $color.")
+                    return bloody_mcp.Tool.Result.text("$name likes $color.")
                 }
                 if round == "round1" && accepted(ctx, "step1", "name") is .Some(name) {
                     let _ = ctx.ask("step2", bloody_mcp.InputRequest.elicit("Step 2: What is your favorite color?", r#"{"type":"object","properties":{"color":{"type":"string"}},"required":["color"]}"#))
-                    ctx.keep_state(key.seal("round2:$name", params.name))
-                    return bloody_mcp.CallToolResult {}
+                    ctx.keep_state(key.seal("round2:$name", call.name))
+                    return bloody_mcp.Tool.Result {}
                 }
                 let _ = ctx.ask("step1", bloody_mcp.InputRequest.elicit("Step 1: What is your name?", NAME_SCHEMA))
-                ctx.keep_state(key.seal("round1", params.name))
-                bloody_mcp.CallToolResult {}
+                ctx.keep_state(key.seal("round1", call.name))
+                bloody_mcp.Tool.Result {}
             },
             "test_input_required_result_tampered_state" => {
                 if ctx.state() is .Some(state) {
-                    let _ = key.open(state, params.name)?
-                    return bloody_mcp.CallToolResult.text("State verified.")
+                    let _ = key.open(state, call.name)?
+                    return bloody_mcp.Tool.Result.text("State verified.")
                 }
                 let _ = ctx.ask("confirm", bloody_mcp.InputRequest.elicit("Please confirm", OK_SCHEMA))
-                ctx.keep_state(key.seal("tampered_state", params.name))
-                bloody_mcp.CallToolResult {}
+                ctx.keep_state(key.seal("tampered_state", call.name))
+                bloody_mcp.Tool.Result {}
             },
             "test_input_required_result_capabilities" => {
                 if ctx.input("sample_input").is_some() || ctx.input("user_input").is_some() {
-                    return bloody_mcp.CallToolResult.text("Received input.")
+                    return bloody_mcp.Tool.Result.text("Received input.")
                 }
                 let asked_user: bool = ctx.ask("user_input", bloody_mcp.InputRequest.elicit("What is your name?", NAME_SCHEMA))
                 let asked_model: bool = ctx.ask("sample_input", bloody_mcp.InputRequest.sample("Say hello", 20))
                 if !asked_user && !asked_model { fail bloody_mcp.missing_client_capability("sampling") }
-                bloody_mcp.CallToolResult {}
+                bloody_mcp.Tool.Result {}
             },
-            _ => fail bloody_mcp.unknown_tool(params.name),
+            _ => fail bloody_mcp.unknown_tool(call.name),
         }
     }
 
-    fn list_resources(_cursor: Option<str>, mut _ctx: bloody_mcp.Context) -> bloody_mcp.ListResourcesResult fails { jsonrpc.RpcError } {
+    fn list_resources(_cursor: Option<str>, mut _ctx: bloody_mcp.Context) -> bloody_mcp.Resource.Page fails { jsonrpc.RpcError } {
         let resources: Vec<bloody_mcp.Resource> = [
             bloody_mcp.Resource { uri: "test://static-text", name: "static-text", description: .Some("A static text resource"), mime_type: .Some("text/plain") },
             bloody_mcp.Resource { uri: "test://static-binary", name: "static-binary", description: .Some("A static binary resource"), mime_type: .Some("image/png") },
         ]
         for r in skills.resources() { resources.push(r.clone()) }
-        bloody_mcp.ListResourcesResult {
+        bloody_mcp.Resource.Page {
             resources,
             ttl_ms: TTL,
-            cache_scope: "public",
+            cache_scope: .Public,
         }
     }
 
-    fn list_resource_templates(_cursor: Option<str>, mut _ctx: bloody_mcp.Context) -> bloody_mcp.ListResourceTemplatesResult fails { jsonrpc.RpcError } {
-        bloody_mcp.ListResourceTemplatesResult {
-            resource_templates: [bloody_mcp.ResourceTemplate { uri_template: "test://template/{id}/data", name: "template", description: .Some("Data for an ID"), mime_type: .Some("application/json") }],
+    fn list_resource_templates(_cursor: Option<str>, mut _ctx: bloody_mcp.Context) -> bloody_mcp.Resource.Template.Page fails { jsonrpc.RpcError } {
+        bloody_mcp.Resource.Template.Page {
+            resource_templates: [bloody_mcp.Resource.Template { uri_template: "test://template/{id}/data", name: "template", description: .Some("Data for an ID"), mime_type: .Some("application/json") }],
             ttl_ms: TTL,
-            cache_scope: "public",
+            cache_scope: .Public,
         }
     }
 
-    fn read_resource(params: bloody_mcp.ReadResourceParams, mut _ctx: bloody_mcp.Context) -> bloody_mcp.ReadResourceResult fails { jsonrpc.RpcError } {
+    fn read_resource(params: bloody_mcp.Resource.Read, mut _ctx: bloody_mcp.Context) -> bloody_mcp.Resource.Result fails { jsonrpc.RpcError } {
         if skills.read(params.uri) is .Some(r) { return r }
-        let contents: bloody_mcp.ResourceContents = if params.uri == "test://static-text" {
-            bloody_mcp.ResourceContents.text(params.uri.clone(), "This is the content of the static text resource.")
+        let contents: bloody_mcp.Resource.Contents = if params.uri == "test://static-text" {
+            bloody_mcp.Resource.Contents.text(params.uri.clone(), "This is the content of the static text resource.")
         } else if params.uri == "test://static-binary" {
-            bloody_mcp.ResourceContents { uri: params.uri.clone(), mime_type: .Some("image/png"), blob: .Some(PNG) }
+            bloody_mcp.Resource.Contents { uri: params.uri.clone(), mime_type: .Some("image/png"), blob: .Some(PNG) }
         } else if params.uri.starts_with("test://template/") && params.uri.ends_with("/data") && params.uri.len() > 21 {
             let id: view str = params.uri[16..params.uri.len() - 5]
-            bloody_mcp.ResourceContents { uri: params.uri.clone(), mime_type: .Some("application/json"), text: .Some("{\"id\":\"$id\",\"templateTest\":true,\"data\":\"Data for ID: $id\"}") }
+            bloody_mcp.Resource.Contents { uri: params.uri.clone(), mime_type: .Some("application/json"), text: .Some("{\"id\":\"$id\",\"templateTest\":true,\"data\":\"Data for ID: $id\"}") }
         } else {
             fail bloody_mcp.resource_not_found(params.uri)
         }
-        bloody_mcp.ReadResourceResult { contents: [contents], ttl_ms: TTL }
+        bloody_mcp.Resource.Result { contents: [contents], ttl_ms: TTL }
     }
 
-    fn list_prompts(_cursor: Option<str>, mut _ctx: bloody_mcp.Context) -> bloody_mcp.ListPromptsResult fails { jsonrpc.RpcError } {
-        bloody_mcp.ListPromptsResult {
+    fn list_prompts(_cursor: Option<str>, mut _ctx: bloody_mcp.Context) -> bloody_mcp.Prompt.Page fails { jsonrpc.RpcError } {
+        bloody_mcp.Prompt.Page {
             prompts: [
                 bloody_mcp.Prompt { name: "test_simple_prompt", description: .Some("A prompt without arguments") },
                 bloody_mcp.Prompt {
                     name: "test_prompt_with_arguments",
                     description: .Some("A prompt with two arguments"),
-                    arguments: [bloody_mcp.PromptArgument { name: "arg1", required: .Some(true) }, bloody_mcp.PromptArgument { name: "arg2", required: .Some(true) }],
+                    arguments: [bloody_mcp.Prompt.Argument { name: "arg1", required: .Some(true) }, bloody_mcp.Prompt.Argument { name: "arg2", required: .Some(true) }],
                 },
                 bloody_mcp.Prompt {
                     name: "test_prompt_with_embedded_resource",
                     description: .Some("A prompt that embeds a resource"),
-                    arguments: [bloody_mcp.PromptArgument { name: "resourceUri", required: .Some(true) }],
+                    arguments: [bloody_mcp.Prompt.Argument { name: "resourceUri", required: .Some(true) }],
                 },
                 bloody_mcp.Prompt { name: "test_prompt_with_image", description: .Some("A prompt with an image") },
                 bloody_mcp.Prompt { name: "test_input_required_result_prompt", description: .Some("A prompt that asks for context first") },
             ],
             ttl_ms: TTL,
-            cache_scope: "public",
+            cache_scope: .Public,
         }
     }
 
-    fn get_prompt(params: bloody_mcp.GetPromptParams, mut ctx: bloody_mcp.Context) -> bloody_mcp.GetPromptResult fails { jsonrpc.RpcError } {
+    fn get_prompt(params: bloody_mcp.Prompt.Get, mut ctx: bloody_mcp.Context) -> bloody_mcp.Prompt.Result fails { jsonrpc.RpcError } {
         match params.name {
-            "test_simple_prompt" => bloody_mcp.GetPromptResult { messages: [bloody_mcp.PromptMessage.user("This is a simple prompt for testing.")] },
+            "test_simple_prompt" => bloody_mcp.Prompt.Result { messages: [bloody_mcp.Prompt.Message.user("This is a simple prompt for testing.")] },
             "test_prompt_with_arguments" => {
                 let arg1: str = params.arguments.lookup("arg1") ?? fail jsonrpc.RpcError.invalid_params("missing argument arg1")
                 let arg2: str = params.arguments.lookup("arg2") ?? fail jsonrpc.RpcError.invalid_params("missing argument arg2")
-                bloody_mcp.GetPromptResult { messages: [bloody_mcp.PromptMessage.user("Prompt with arguments: arg1='$arg1', arg2='$arg2'")] }
+                bloody_mcp.Prompt.Result { messages: [bloody_mcp.Prompt.Message.user("Prompt with arguments: arg1='$arg1', arg2='$arg2'")] }
             },
             "test_prompt_with_embedded_resource" => {
                 let uri: str = params.arguments.lookup("resourceUri") ?? "test://example-resource"
-                bloody_mcp.GetPromptResult {
+                bloody_mcp.Prompt.Result {
                     messages: [
-                        bloody_mcp.PromptMessage { role: .User, content: bloody_mcp.Content.Resource { resource: bloody_mcp.ResourceContents.text(uri, "Embedded resource content for testing.") } },
-                        bloody_mcp.PromptMessage.user("Please process the embedded resource above."),
+                        bloody_mcp.Prompt.Message { role: .User, content: bloody_mcp.Content.Resource { resource: bloody_mcp.Resource.Contents.text(uri, "Embedded resource content for testing.") } },
+                        bloody_mcp.Prompt.Message.user("Please process the embedded resource above."),
                     ],
                 }
             },
-            "test_prompt_with_image" => bloody_mcp.GetPromptResult {
+            "test_prompt_with_image" => bloody_mcp.Prompt.Result {
                 messages: [
-                    bloody_mcp.PromptMessage { role: .User, content: bloody_mcp.Content.Image { data: PNG, mime_type: "image/png" } },
-                    bloody_mcp.PromptMessage.user("Please analyze the image above."),
+                    bloody_mcp.Prompt.Message { role: .User, content: bloody_mcp.Content.Image { data: PNG, mime_type: "image/png" } },
+                    bloody_mcp.Prompt.Message.user("Please analyze the image above."),
                 ],
             },
             "test_input_required_result_prompt" => {
                 if accepted(ctx, "user_context", "context") is .Some(context) {
-                    return bloody_mcp.GetPromptResult { messages: [bloody_mcp.PromptMessage.user("Prompt with context: $context")] }
+                    return bloody_mcp.Prompt.Result { messages: [bloody_mcp.Prompt.Message.user("Prompt with context: $context")] }
                 }
                 let _ = ctx.ask("user_context", bloody_mcp.InputRequest.elicit("What context should the prompt use?", r#"{"type":"object","properties":{"context":{"type":"string"}},"required":["context"]}"#))
-                bloody_mcp.GetPromptResult {}
+                bloody_mcp.Prompt.Result {}
             },
             _ => fail bloody_mcp.unknown_prompt(params.name),
         }
@@ -337,14 +336,14 @@ priv layer Conformance(key: bloody_mcp.StateKey, skills: bloody_mcp.ext.skills.C
         skills.request(method, params)?
     }
 
-    fn complete(params: bloody_mcp.CompleteParams, mut _ctx: bloody_mcp.Context) -> bloody_mcp.CompleteResult fails { jsonrpc.RpcError } {
+    fn complete(params: bloody_mcp.Completion.Request, mut _ctx: bloody_mcp.Context) -> bloody_mcp.Completion.Result fails { jsonrpc.RpcError } {
         let options: Vec<str> = if params.argument.name == "arg1" { ["testValue1", "test"] } else { [] }
         let values: Vec<str> = []
         for o in options {
             if o.starts_with(params.argument.value) { values.push(o.clone()) }
         }
         let total: u64 = values.len()
-        bloody_mcp.CompleteResult { completion: bloody_mcp.Completion { values, total: .Some(total), has_more: .Some(false) } }
+        bloody_mcp.Completion.Result { completion: bloody_mcp.Completion { values, total: .Some(total), has_more: .Some(false) } }
     }
 }
 
@@ -358,11 +357,11 @@ priv layer Work: bloody_mcp.ext.tasks.Work needs { bloody_mcp.ext.tasks.Store, s
                 let seconds: f64 = number_arg(job.input, "seconds")
                 bloody_mcp.ext.tasks.status(id, "computing $label")
                 if bloody_mcp.ext.tasks.sleep(id, std.time.millis((seconds * 1000.0).to_i64())) {
-                    bloody_mcp.ext.tasks.complete(id, bloody_mcp.CallToolResult.text("computed $label after ${seconds}s"))
+                    bloody_mcp.ext.tasks.complete(id, bloody_mcp.Tool.Result.text("computed $label after ${seconds}s"))
                 }
             },
             "failing_job" => {
-                if bloody_mcp.ext.tasks.sleep(id, std.time.seconds(1)) { bloody_mcp.ext.tasks.complete(id, bloody_mcp.CallToolResult.error("the job failed")) }
+                if bloody_mcp.ext.tasks.sleep(id, std.time.seconds(1)) { bloody_mcp.ext.tasks.complete(id, bloody_mcp.Tool.Result.error("the job failed")) }
             },
             "protocol_error_job" => {
                 if bloody_mcp.ext.tasks.sleep(id, std.time.millis(200)) { bloody_mcp.ext.tasks.error(id, jsonrpc.RpcError.internal_error("internal failure while running the job")) }
@@ -371,15 +370,15 @@ priv layer Work: bloody_mcp.ext.tasks.Work needs { bloody_mcp.ext.tasks.Store, s
                 let file: str = string_arg(job.input, "filename") ?? ""
                 let .Some(answers) = bloody_mcp.ext.tasks.input(id, [("confirm", bloody_mcp.InputRequest.elicit("Delete $file?", CONFIRM_SCHEMA))]) else { return }
                 let yes: bool = confirmed(answers, "confirm")
-                bloody_mcp.ext.tasks.complete(id, bloody_mcp.CallToolResult.text(if yes { "deleted $file" } else { "kept $file" }))
+                bloody_mcp.ext.tasks.complete(id, bloody_mcp.Tool.Result.text(if yes { "deleted $file" } else { "kept $file" }))
             },
             "multi_input" => {
                 let asks: Vec<(str, bloody_mcp.InputRequest)> = [("first", bloody_mcp.InputRequest.elicit("First question?", CONFIRM_SCHEMA)), ("second", bloody_mcp.InputRequest.elicit("Second question?", CONFIRM_SCHEMA))]
-                if bloody_mcp.ext.tasks.input(id, asks).is_some() { bloody_mcp.ext.tasks.complete(id, bloody_mcp.CallToolResult.text("answered first, second")) }
+                if bloody_mcp.ext.tasks.input(id, asks).is_some() { bloody_mcp.ext.tasks.complete(id, bloody_mcp.Tool.Result.text("answered first, second")) }
             },
             "greet_later" => {
                 let name: str = (try std.json.decode<str>(job.input)).ok() ?? ""
-                if bloody_mcp.ext.tasks.sleep(id, std.time.millis(100)) { bloody_mcp.ext.tasks.complete(id, bloody_mcp.CallToolResult.text("Hello, $name!")) }
+                if bloody_mcp.ext.tasks.sleep(id, std.time.millis(100)) { bloody_mcp.ext.tasks.complete(id, bloody_mcp.Tool.Result.text("Hello, $name!")) }
             },
             _ => bloody_mcp.ext.tasks.error(id, jsonrpc.RpcError.internal_error("unknown job ${job.kind}")),
         }
@@ -403,7 +402,7 @@ priv fn number_arg(arguments: str, key: str) -> f64 {
 /// Whether the user accepted input `key` with `confirm: true`.
 priv fn confirmed(answers: str, key: str) -> bool {
     try {
-        let a: std.json.Cursor = std.json.Cursor.new(answers).field(key)?
+        let a = std.json.Cursor.new(answers).field(key)?
         a.opt_str("action")? == .Some("accept") && a.field("content")?.opt_bool("confirm")? == .Some(true)
     } catch {
         std.json.Bad { .. } => false,
@@ -429,14 +428,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Pol
     }
     let served: Result<(), str> = try {
         let port: u16 = std.num.parse_u64(args[1])?.to_u16()
-        let key: bloody_mcp.StateKey = bloody_mcp.StateKey.random()?
-        let skills: bloody_mcp.ext.skills.Catalog = match bloody_mcp.ext.skills.Catalog.new(skill_files(), 1) {
-            .Ok(s) => s,
-            .Err(why) => {
-                std.sys.Stdio.eprintln("conformance-server: $why")
-                return 1
-            },
-        }
+        let key = bloody_mcp.StateKey.random()?
+        let skills = bloody_mcp.ext.skills.Catalog.new(skill_files(), 1)?
         provide { std.tasks.PoolTasks, bloody_mcp.ext.tasks.Store.Memory(.Some(std.time.seconds(600)), std.time.millis(100)), Work, bloody_mcp.ext.events.Store.Memory(events_options()), UpstreamMemory, Source, bloody_mcp.ext.events.Hooks, Conformance(key, skills) } {
             register_events()
             std.sys.Stdio.eprintln("conformance-server: serving MCP at http://localhost:$port/mcp")
@@ -462,7 +455,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Pol
         std.Malformed { .. } => .Err("PORT must be a number"),
         std.Overflow { .. } => .Err("PORT is too large"),
         std.os.Errno { .. } => .Err("no randomness for the state key"),
-        _ => .Err("the MCP route conflicts with another route"),
+        bloody_mcp.ext.skills.Error { message } => .Err(message),
     }
     if served is .Err(message) {
         std.sys.Stdio.eprintln("conformance-server: $message")

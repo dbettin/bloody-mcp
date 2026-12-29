@@ -175,7 +175,7 @@ priv layer Source: bloody_mcp.ext.events.Source needs { Upstream, std.sys.Clock 
         let events: Vec<bloody_mcp.ext.events.Event> = []
         let n: i64 = first
         while n <= head && events.len() < sub.max_events {
-            let at: std.time.Timestamp = std.time.Timestamp { ns: started + n * COUNTER_TICK_MS * 1_000_000 }
+            let at = std.time.Timestamp { ns: started + n * COUNTER_TICK_MS * 1_000_000 }
             events.push(bloody_mcp.ext.events.Event { event_id: "tick-$n", timestamp: std.time.format_rfc3339(at), data: "{\"n\":$n}" })
             n += 1
         }
@@ -231,7 +231,7 @@ priv layer Sender: bloody_mcp.ext.events.WebhookSender needs { http.Tls, std.sys
     fn send(url: str, headers: Vec<(str, str)>, body: str, trusted: bool) -> bloody_mcp.ext.events.WebhookReply {
         if url.starts_with("$PLACEHOLDER_ORIGIN/") {
             let parsed: (Option<str>, Option<str>) = try {
-                let c: std.json.Cursor = std.json.Cursor.new(body)
+                let c = std.json.Cursor.new(body)
                 (c.opt_str("type")?, c.opt_str("challenge")?)
             } catch {
                 std.json.Bad { .. } => (.None, .None),
@@ -278,20 +278,20 @@ priv struct Minted {
 }
 
 /// Runs control `name`; `.None` when it isn't one.
-priv fn event_control(name: str, arguments: str, mut ctx: bloody_mcp.Context, minted: std.sync.Mutex<Minted>) -> Option<bloody_mcp.CallToolResult> needs { bloody_mcp.ext.events.Store, bloody_mcp.ext.events.Source, Upstream, std.sys.Clock, std.sys.Random } {
+priv fn event_control(name: str, arguments: str, mut ctx: bloody_mcp.Context, minted: std.sync.Mutex<Minted>) -> Option<bloody_mcp.Tool.Result> needs { bloody_mcp.ext.events.Store, bloody_mcp.ext.events.Source, Upstream, std.sys.Clock, std.sys.Random } {
     match name {
         "events_conformance_allow_callback_origin" => {
             let origin: str = string_arg(arguments, "origin") ?? ""
             if origin.is_empty() || origin.ends_with("/") || !(origin.starts_with("http://") || origin.starts_with("https://")) {
-                return .Some(bloody_mcp.CallToolResult.error("origin must be an exact origin such as http://127.0.0.1:9000"))
+                return .Some(bloody_mcp.Tool.Result.error("origin must be an exact origin such as http://127.0.0.1:9000"))
             }
             bloody_mcp.ext.events.Store.trust(origin)
-            .Some(bloody_mcp.CallToolResult.text("ok"))
+            .Some(bloody_mcp.Tool.Result.text("ok"))
         },
         "events_conformance_catalog" => .Some(catalog(string_arg(arguments, "op") ?? "", string_arg(arguments, "name") ?? "", mut ctx, minted)),
-        "events_conformance_generation" => .Some(bloody_mcp.CallToolResult.text("${bloody_mcp.ext.events.Store.generation()}")),
-        "events_conformance_quota" => .Some(bloody_mcp.CallToolResult.text("{\"name\":\"$COUNTER\",\"max\":$MAX_SUBSCRIPTIONS}")),
-        "events_conformance_restart" => .Some(bloody_mcp.CallToolResult.text("${bloody_mcp.ext.events.Store.restart()}")),
+        "events_conformance_generation" => .Some(bloody_mcp.Tool.Result.text("${bloody_mcp.ext.events.Store.generation()}")),
+        "events_conformance_quota" => .Some(bloody_mcp.Tool.Result.text("{\"name\":\"$COUNTER\",\"max\":$MAX_SUBSCRIPTIONS}")),
+        "events_conformance_restart" => .Some(bloody_mcp.Tool.Result.text("${bloody_mcp.ext.events.Store.restart()}")),
         "events_conformance_subscribe_as" => {
             let url: str = string_arg(arguments, "url") ?? ""
             let params: str = "{\"name\":${std.json.encode(string_arg(arguments, "name") ?? "")},\"arguments\":{},\"delivery\":{\"mode\":\"webhook\",\"url\":${std.json.encode(url)},\"secret\":${std.json.encode(bloody_mcp.ext.events.new_webhook_secret())}}}"
@@ -299,56 +299,56 @@ priv fn event_control(name: str, arguments: str, mut ctx: bloody_mcp.Context, mi
             match answered {
                 .Ok(.Some(result)) => {
                     let id: str = string_arg(result, "id") ?? ""
-                    .Some(bloody_mcp.CallToolResult.text(id))
+                    .Some(bloody_mcp.Tool.Result.text(id))
                 },
-                .Ok(.None) => .Some(bloody_mcp.CallToolResult.error("no answer")),
-                .Err(e) => .Some(bloody_mcp.CallToolResult.error("${e.code} ${e.message}")),
+                .Ok(.None) => .Some(bloody_mcp.Tool.Result.error("no answer")),
+                .Err(e) => .Some(bloody_mcp.Tool.Result.error("${e.code} ${e.message}")),
             }
         },
         "events_conformance_subscription_exists" => {
             let found: bool = bloody_mcp.ext.events.Store.hooks_of(string_arg(arguments, "principal") ?? "", string_arg(arguments, "name") ?? "", string_arg(arguments, "url") ?? "")
-            .Some(bloody_mcp.CallToolResult.text(if found { "true" } else { "false" }))
+            .Some(bloody_mcp.Tool.Result.text(if found { "true" } else { "false" }))
         },
         "events_conformance_subscription_state" => {
             let live: bool = bloody_mcp.ext.events.Store.hook(string_arg(arguments, "id") ?? "").is_some()
-            .Some(bloody_mcp.CallToolResult.text(if live { "active" } else { "absent" }))
+            .Some(bloody_mcp.Tool.Result.text(if live { "active" } else { "absent" }))
         },
         "events_conformance_terminate" => {
             let event: str = string_arg(arguments, "name") ?? ""
-            if bloody_mcp.ext.events.Store.find(event).is_none() { return .Some(bloody_mcp.CallToolResult.error("no event type $event")) }
+            if bloody_mcp.ext.events.Store.find(event).is_none() { return .Some(bloody_mcp.Tool.Result.error("no event type $event")) }
             bloody_mcp.ext.events.terminate(event, forbidden("events_conformance_terminate"))
-            .Some(bloody_mcp.CallToolResult.text("ok"))
+            .Some(bloody_mcp.Tool.Result.text("ok"))
         },
         "events_conformance_webhook_gap" => {
             let id: str = string_arg(arguments, "id") ?? ""
-            let .Some(hook) = bloody_mcp.ext.events.Store.hook(id) else { return .Some(bloody_mcp.CallToolResult.error("no $COUNTER webhook subscription $id")) }
-            if hook.sub.name != COUNTER { return .Some(bloody_mcp.CallToolResult.error("no $COUNTER webhook subscription $id")) }
+            let .Some(hook) = bloody_mcp.ext.events.Store.hook(id) else { return .Some(bloody_mcp.Tool.Result.error("no $COUNTER webhook subscription $id")) }
+            if hook.sub.name != COUNTER { return .Some(bloody_mcp.Tool.Result.error("no $COUNTER webhook subscription $id")) }
             Upstream.gap_next(id)
-            .Some(bloody_mcp.CallToolResult.text("ok"))
+            .Some(bloody_mcp.Tool.Result.text("ok"))
         },
         "events_conformance_webhook_terminate" => {
             let id: str = string_arg(arguments, "id") ?? ""
-            let .Some(hook) = bloody_mcp.ext.events.Store.hook(id) else { return .Some(bloody_mcp.CallToolResult.error("no webhook subscription $id")) }
+            let .Some(hook) = bloody_mcp.ext.events.Store.hook(id) else { return .Some(bloody_mcp.Tool.Result.error("no webhook subscription $id")) }
             bloody_mcp.ext.events.terminate(hook.sub.name, forbidden("events_conformance_webhook_terminate"), .Some(id))
-            .Some(bloody_mcp.CallToolResult.text("ok"))
+            .Some(bloody_mcp.Tool.Result.text("ok"))
         },
         "events_conformance_yield_error" => {
             let event: str = string_arg(arguments, "name") ?? ""
-            if event != COUNTER { return .Some(bloody_mcp.CallToolResult.error("only $COUNTER has an upstream that can fail")) }
+            if event != COUNTER { return .Some(bloody_mcp.Tool.Result.error("only $COUNTER has an upstream that can fail")) }
             Upstream.fail_next(event)
-            .Some(bloody_mcp.CallToolResult.text("ok"))
+            .Some(bloody_mcp.Tool.Result.text("ok"))
         },
         "events_conformance_yield_gap" => {
             let event: str = string_arg(arguments, "name") ?? ""
-            if event != COUNTER && event != PULSE { return .Some(bloody_mcp.CallToolResult.error("only $COUNTER and $PULSE read an upstream")) }
+            if event != COUNTER && event != PULSE { return .Some(bloody_mcp.Tool.Result.error("only $COUNTER and $PULSE read an upstream")) }
             Upstream.gap_next(event)
-            .Some(bloody_mcp.CallToolResult.text("ok"))
+            .Some(bloody_mcp.Tool.Result.text("ok"))
         },
         _ => .None,
     }
 }
 
-priv fn catalog(op: str, name: str, mut ctx: bloody_mcp.Context, minted: std.sync.Mutex<Minted>) -> bloody_mcp.CallToolResult needs { bloody_mcp.ext.events.Store, bloody_mcp.ext.events.Source } {
+priv fn catalog(op: str, name: str, mut ctx: bloody_mcp.Context, minted: std.sync.Mutex<Minted>) -> bloody_mcp.Tool.Result needs { bloody_mcp.ext.events.Store, bloody_mcp.ext.events.Source } {
     if op == "add" {
         let added: str = minted.with { m =>
             m.count += 1
@@ -357,7 +357,7 @@ priv fn catalog(op: str, name: str, mut ctx: bloody_mcp.Context, minted: std.syn
             n
         }
         bloody_mcp.ext.events.register(minted_type(added, 1), mut ctx)
-        return bloody_mcp.CallToolResult.text("ok: $added")
+        return bloody_mcp.Tool.Result.text("ok: $added")
     }
     let revision: u64 = minted.with { m =>
         for r in m.revisions {
@@ -365,7 +365,7 @@ priv fn catalog(op: str, name: str, mut ctx: bloody_mcp.Context, minted: std.syn
         }
         0
     }
-    if revision == 0 { return bloody_mcp.CallToolResult.error("$op needs the name of a type this control added") }
+    if revision == 0 { return bloody_mcp.Tool.Result.error("$op needs the name of a type this control added") }
     match op {
         "remove" => {
             minted.with { m => m.revisions.retain { r => r.0 != name } }
@@ -383,7 +383,7 @@ priv fn catalog(op: str, name: str, mut ctx: bloody_mcp.Context, minted: std.syn
             let t: bloody_mcp.ext.events.EventType = minted_type(name, revision)
             bloody_mcp.ext.events.update(bloody_mcp.ext.events.EventType { input_schema: r#"{"type":"object","properties":{"note":{"type":"string"}}}"#, ..t }, mut ctx)
         },
-        _ => return bloody_mcp.CallToolResult.error("unknown op $op"),
+        _ => return bloody_mcp.Tool.Result.error("unknown op $op"),
     }
-    bloody_mcp.CallToolResult.text("ok")
+    bloody_mcp.Tool.Result.text("ok")
 }

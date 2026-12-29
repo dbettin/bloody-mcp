@@ -268,7 +268,7 @@ pub fn closed_before_answer(method: str) -> jsonrpc.Error {
 }
 
 /// How long a [[Client]] waits for each message unless told otherwise.
-pub const DEFAULT_TIMEOUT: std.time.Duration = std.time.Duration { ns: 120_000_000_000 }
+priv const DEFAULT_TIMEOUT: std.time.Duration = std.time.Duration { ns: 120_000_000_000 }
 
 /// An MCP client speaking over transport `T`.
 pub struct Client<T: Transport> {
@@ -320,40 +320,40 @@ pub fn Client.discover<T: ?Discard + Transport>(mut c: Client<T>) -> DiscoverRes
 }
 
 /// `tools/list`: one page of tools, starting at `cursor`.
-pub fn Client.list_tools<T: ?Discard + Transport>(mut c: Client<T>, cursor: Option<str> = .None) -> ListToolsResult needs { ClientHandler } fails { jsonrpc.Error, std.sys.IoError } {
-    c.request<T, ListToolsResult>("tools/list", std.json.encode(ListParams { cursor: cursor.clone() }))?
+pub fn Client.list_tools<T: ?Discard + Transport>(mut c: Client<T>, cursor: Option<str> = .None) -> Tool.Page needs { ClientHandler } fails { jsonrpc.Error, std.sys.IoError } {
+    c.request<T, Tool.Page>("tools/list", std.json.encode(ListParams { cursor: cursor.clone() }))?
 }
 
 /// `tools/call`: calls tool `name` with `arguments`, a JSON object as text (`""` for none).
-pub fn Client.call_tool<T: ?Discard + Transport>(mut c: Client<T>, name: str, arguments: str = "") -> CallToolResult needs { ClientHandler } fails { jsonrpc.Error, std.sys.IoError } {
-    let params: CallToolParams = CallToolParams { name: name.clone(), arguments: arguments.clone() }
-    c.request<T, CallToolResult>("tools/call", std.json.encode(params))?
+pub fn Client.call_tool<T: ?Discard + Transport>(mut c: Client<T>, name: str, arguments: str = "") -> Tool.Result needs { ClientHandler } fails { jsonrpc.Error, std.sys.IoError } {
+    let params: Tool.Call = Tool.Call { name: name.clone(), arguments: arguments.clone() }
+    c.request<T, Tool.Result>("tools/call", std.json.encode(params))?
 }
 
 /// `resources/list`: one page of resources, starting at `cursor`.
-pub fn Client.list_resources<T: ?Discard + Transport>(mut c: Client<T>, cursor: Option<str> = .None) -> ListResourcesResult needs { ClientHandler } fails { jsonrpc.Error, std.sys.IoError } {
-    c.request<T, ListResourcesResult>("resources/list", std.json.encode(ListParams { cursor: cursor.clone() }))?
+pub fn Client.list_resources<T: ?Discard + Transport>(mut c: Client<T>, cursor: Option<str> = .None) -> Resource.Page needs { ClientHandler } fails { jsonrpc.Error, std.sys.IoError } {
+    c.request<T, Resource.Page>("resources/list", std.json.encode(ListParams { cursor: cursor.clone() }))?
 }
 
 /// `resources/templates/list`: one page of resource templates, starting at `cursor`.
-pub fn Client.list_resource_templates<T: ?Discard + Transport>(mut c: Client<T>, cursor: Option<str> = .None) -> ListResourceTemplatesResult needs { ClientHandler } fails { jsonrpc.Error, std.sys.IoError } {
-    c.request<T, ListResourceTemplatesResult>("resources/templates/list", std.json.encode(ListParams { cursor: cursor.clone() }))?
+pub fn Client.list_resource_templates<T: ?Discard + Transport>(mut c: Client<T>, cursor: Option<str> = .None) -> Resource.Template.Page needs { ClientHandler } fails { jsonrpc.Error, std.sys.IoError } {
+    c.request<T, Resource.Template.Page>("resources/templates/list", std.json.encode(ListParams { cursor: cursor.clone() }))?
 }
 
 /// `resources/read`: the contents of the resource at `uri`.
-pub fn Client.read_resource<T: ?Discard + Transport>(mut c: Client<T>, uri: str) -> ReadResourceResult needs { ClientHandler } fails { jsonrpc.Error, std.sys.IoError } {
-    c.request<T, ReadResourceResult>("resources/read", std.json.encode(ReadResourceParams { uri: uri.clone() }))?
+pub fn Client.read_resource<T: ?Discard + Transport>(mut c: Client<T>, uri: str) -> Resource.Result needs { ClientHandler } fails { jsonrpc.Error, std.sys.IoError } {
+    c.request<T, Resource.Result>("resources/read", std.json.encode(Resource.Read { uri: uri.clone() }))?
 }
 
 /// `prompts/list`: one page of prompts, starting at `cursor`.
-pub fn Client.list_prompts<T: ?Discard + Transport>(mut c: Client<T>, cursor: Option<str> = .None) -> ListPromptsResult needs { ClientHandler } fails { jsonrpc.Error, std.sys.IoError } {
-    c.request<T, ListPromptsResult>("prompts/list", std.json.encode(ListParams { cursor: cursor.clone() }))?
+pub fn Client.list_prompts<T: ?Discard + Transport>(mut c: Client<T>, cursor: Option<str> = .None) -> Prompt.Page needs { ClientHandler } fails { jsonrpc.Error, std.sys.IoError } {
+    c.request<T, Prompt.Page>("prompts/list", std.json.encode(ListParams { cursor: cursor.clone() }))?
 }
 
 /// `prompts/get`: prompt `name` filled in with `arguments`.
-pub fn Client.get_prompt<T: ?Discard + Transport>(mut c: Client<T>, name: str, arguments: Map<str, str> = Map.new()) -> GetPromptResult needs { ClientHandler } fails { jsonrpc.Error, std.sys.IoError } {
-    let params: GetPromptParams = GetPromptParams { name: name.clone(), arguments: arguments.clone() }
-    c.request<T, GetPromptResult>("prompts/get", std.json.encode(params))?
+pub fn Client.get_prompt<T: ?Discard + Transport>(mut c: Client<T>, name: str, arguments: Map<str, str> = Map.new()) -> Prompt.Result needs { ClientHandler } fails { jsonrpc.Error, std.sys.IoError } {
+    let params: Prompt.Get = Prompt.Get { name: name.clone(), arguments: arguments.clone() }
+    c.request<T, Prompt.Result>("prompts/get", std.json.encode(params))?
 }
 
 /// Sends `method` with `params` (a JSON object as text) plus the 2026-07-28 `_meta`, waits for

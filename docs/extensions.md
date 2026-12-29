@@ -27,17 +27,11 @@ Declare the extension, hand `tasks/*` requests to `bloody_mcp.ext.tasks.request`
 
 ```rust
 fn info() -> bloody_mcp.ServerInfo {
-    bloody_mcp.ServerInfo {
-        implementation: bloody_mcp.Implementation { name: "reports", version: "1.0.0" },
-        capabilities: bloody_mcp.ServerCapabilities {
-            tools: .Some(bloody_mcp.ListChanged {}),
-            extensions: "{\"${bloody_mcp.ext.tasks.EXTENSION}\":{}}",
-        },
-    }
+    bloody_mcp.ServerInfo.new("reports", "1.0.0").with_tools().with_extension(bloody_mcp.ext.tasks.EXTENSION)
 }
 
-fn call_tool(params: bloody_mcp.CallToolParams, mut ctx: bloody_mcp.Context) -> bloody_mcp.CallToolResult fails { jsonrpc.RpcError } {
-    if bloody_mcp.ext.tasks.wanted(ctx) { return bloody_mcp.ext.tasks.start(mut ctx, "report", params.arguments)? }
+fn call_tool(call: bloody_mcp.Tool.Call, mut ctx: bloody_mcp.Context) -> bloody_mcp.Tool.Result fails { jsonrpc.RpcError } {
+    if bloody_mcp.ext.tasks.wanted(ctx) { return bloody_mcp.ext.tasks.start(mut ctx, "report", call.arguments)? }
     // ... answer directly
 }
 
@@ -53,7 +47,7 @@ priv layer ReportWork: bloody_mcp.ext.tasks.Work needs { bloody_mcp.ext.tasks.St
     fn run(job: bloody_mcp.ext.tasks.Job) {
         bloody_mcp.ext.tasks.status(job.task_id, "building the report")
         if bloody_mcp.ext.tasks.sleep(job.task_id, std.time.seconds(2)) {
-            bloody_mcp.ext.tasks.complete(job.task_id, bloody_mcp.CallToolResult.text("done"))
+            bloody_mcp.ext.tasks.complete(job.task_id, bloody_mcp.Tool.Result.text("done"))
         }
     }
 }
@@ -83,7 +77,7 @@ let skills = bloody_mcp.ext.skills.Catalog.new([
 ])?
 ```
 
-Declare `skills.capability()` under `bloody_mcp.ext.skills.EXTENSION`, answer `skills/list`, `skills/get` and `resources/directory/read` with `skills.request(method, params)` from `extension_request`, and serve the files from `list_resources` and `read_resource` with `skills.resources()` and `skills.read(uri)`.
+Offer it with `.with_extension(bloody_mcp.ext.skills.EXTENSION, skills.settings())`, answer `skills/list`, `skills/get` and `resources/directory/read` with `skills.request(method, params)` from `extension_request`, and serve the files from `list_resources` and `read_resource` with `skills.resources()` and `skills.read(uri)`.
 
 On the client, `bloody_mcp.ext.skills.Entry` decodes what `skills/list` and `skills/get` return. Check each file before the model sees it:
 
@@ -91,7 +85,7 @@ On the client, `bloody_mcp.ext.skills.Entry` decodes what `skills/list` and `ski
 let page = c.request<bloody_mcp.ext.skills.ListResult>("skills/list", "{}")?
 for entry in page.skills {
     let read = c.read_resource(entry.uri)?
-    if entry.verify(entry.uri, read.contents[0]) is .Err(why) { continue }
+    entry.verify(entry.uri, read.contents[0])?
     // ... use the skill
 }
 ```
@@ -107,10 +101,7 @@ Describe each type as an `bloody_mcp.ext.events.EventType`, keep them in an `blo
 ```rust
 priv layer Server: bloody_mcp.Handler needs { bloody_mcp.ext.events.Store, bloody_mcp.ext.events.Source, std.sys.Clock, std.sys.Random } {
     fn info() -> bloody_mcp.ServerInfo {
-        bloody_mcp.ServerInfo {
-            implementation: bloody_mcp.Implementation { name: "alerts", version: "1.0.0" },
-            capabilities: bloody_mcp.ServerCapabilities { extensions: "{\"${bloody_mcp.ext.events.EXTENSION}\":${bloody_mcp.ext.events.capability()}}" },
-        }
+        bloody_mcp.ServerInfo.new("alerts", "1.0.0").with_extension(bloody_mcp.ext.events.EXTENSION, bloody_mcp.ext.events.settings())
     }
 
     fn extension_request(method: str, params: str, mut ctx: bloody_mcp.Context) -> Option<str> fails { jsonrpc.RpcError } {
@@ -174,19 +165,19 @@ priv fn dashboard() -> bloody_mcp.ext.apps.View {
     }
 }
 
-fn list_tools(_cursor: Option<str>, mut _ctx: bloody_mcp.Context) -> bloody_mcp.ListToolsResult fails { jsonrpc.RpcError } {
-    let forecast = bloody_mcp.Tool.of<ForecastArgs>("forecast", "Gets the forecast for a city")
-    let refresh = bloody_mcp.Tool.of<ForecastArgs>("refresh", "Reloads the dashboard's data")
-    bloody_mcp.ListToolsResult { tools: [bloody_mcp.ext.apps.with_view(forecast, dashboard().uri), bloody_mcp.ext.apps.for_view_only(refresh, dashboard().uri)] }
+fn list_tools(_cursor: Option<str>, mut _ctx: bloody_mcp.Context) -> bloody_mcp.Tool.Page fails { jsonrpc.RpcError } {
+    let forecast = bloody_mcp.Tool.from_args<ForecastArgs>("forecast", "Gets the forecast for a city")
+    let refresh = bloody_mcp.Tool.from_args<ForecastArgs>("refresh", "Reloads the dashboard's data")
+    bloody_mcp.Tool.Page { tools: [bloody_mcp.ext.apps.with_view(forecast, dashboard().uri), bloody_mcp.ext.apps.for_view_only(refresh, dashboard().uri)] }
 }
 
-fn list_resources(_cursor: Option<str>, mut _ctx: bloody_mcp.Context) -> bloody_mcp.ListResourcesResult fails { jsonrpc.RpcError } {
-    bloody_mcp.ListResourcesResult { resources: [dashboard().resource()] }
+fn list_resources(_cursor: Option<str>, mut _ctx: bloody_mcp.Context) -> bloody_mcp.Resource.Page fails { jsonrpc.RpcError } {
+    bloody_mcp.Resource.Page { resources: [dashboard().resource()] }
 }
 
-fn read_resource(params: bloody_mcp.ReadResourceParams, mut _ctx: bloody_mcp.Context) -> bloody_mcp.ReadResourceResult fails { jsonrpc.RpcError } {
+fn read_resource(params: bloody_mcp.Resource.Read, mut _ctx: bloody_mcp.Context) -> bloody_mcp.Resource.Result fails { jsonrpc.RpcError } {
     if params.uri != dashboard().uri { fail bloody_mcp.resource_not_found(params.uri) }
-    bloody_mcp.ReadResourceResult { contents: [dashboard().contents()] }
+    bloody_mcp.Resource.Result { contents: [dashboard().contents()] }
 }
 ```
 
@@ -231,13 +222,13 @@ When the authorization server takes ES256 proofs, the client signs a proof for t
 
 ## Server Cards
 
-`ServerCard.of(name, info, url)` builds a card for the endpoint at `url`. Add headers with `Remote.with_header` and `Header.required`, then check it with `ServerCard.check`. List the cards a domain hosts in a `Site` and serve them with the `Serve(site.documents()?)` layer above `bloody_mcp.http`. It answers `GET` and `OPTIONS` for `<MCP URL>/server-card` and `/.well-known/ai-catalog.json`, with CORS headers, an hour of caching and an ETag.
+`ServerCard.from_info(name, info, url)` builds a card for the endpoint at `url`. Add headers with `Remote.with_header` and `Header.required`, then check it with `ServerCard.check`. List the cards a domain hosts in a `Site` and serve them with the `Serve(site.documents()?)` layer above `bloody_mcp.http`. It answers `GET` and `OPTIONS` for `<MCP URL>/server-card` and `/.well-known/ai-catalog.json`, with CORS headers, an hour of caching and an ETag.
 
 Clients call `discover(origin)` to read a domain's catalog and its cards, or `fetch_card(card_url(endpoint))` for one card. Neither follows redirects, and plain `http` works only on loopback.
 
 ## Files
 
-Mark a file argument with `file_schema(accept, max_size, require_digest)` and advertise the extension with `with_files(caps, max_inline_bytes)`. In `call_tool`, `receive(params.arguments, input_schema, max_inline_bytes)` returns the files with their bytes, or the reason to return `CallToolResult.error`. It checks each declared size, `maxSize`, `accept`, the inline total, duplicate ids and digests.
+Mark a file argument with `file_schema(accept, max_size, require_digest)` and offer the extension with `.with_extension(EXTENSION, settings(max_inline_bytes))`. In `call_tool`, `receive(call.arguments, input_schema, max_inline_bytes)` returns the files with their bytes, or fails with the reason to put in `Tool.Result.error`. It checks each declared size, `maxSize`, `accept`, the inline total, duplicate ids and digests.
 
 A tool lists files the client can fetch with `offer_downloads(mut ctx, targets)`. It fails with `-32021` unless the client declared `download` (`client_capabilities(true)`). Clients read targets with `downloads(meta, at)` and fetch one with `fetch`. Both enforce the target rules: https only, no forbidden or routing headers, and credentials only to the MCP server's origin. `fetch` then checks the size and digest of what it downloads.
 
@@ -253,7 +244,7 @@ The draft doesn't yet say when a failed validation blocks (working group issue #
 
 ## The 2027-03-30 revision
 
-`bloody_mcp.preview` serves the draft `2027-03-30` revision next to `2026-07-28`. Write tools once against the `Tools` service and provide the `Revision(Options {})` layer above your `bloody_mcp.Handler`. Every `Tool` needs an output schema: `Tool.new(name, description, input_schema, output_schema)`, or `Tool.returning<R>` to derive it from a type. A call returns a `ToolResult`, such as `ToolResult.of(value)` or `ToolResult.error(message)`.
+`bloody_mcp.preview` serves the draft `2027-03-30` revision next to `2026-07-28`. Write tools once against the `Tools` service and provide the `Revision(Options {})` layer above your `bloody_mcp.Handler`. Every `Tool` needs an output schema: `Tool.new(name, description, input_schema, output_schema)`, or `Tool.returning<R>` to derive it from a type. A call returns a `Tool.Result`, such as `Tool.Result.json(value)` or `Tool.Result.error(message)`.
 
 A client at `2027-03-30` gets one typed `result` with its `resultSchema`. The server validates the result against the schema and answers `-32603` when they don't match. A client at `2026-07-28` gets the same tools as `content` and `structuredContent`, as before. On the client side, `with_protocol_version(PROTOCOL_VERSION)` on a `bloody_mcp.Client` or `bloody_mcp.http.Client` sends the new version, and the package's `list_tools`, `call_tool` and their `_http` forms check what comes back.
 

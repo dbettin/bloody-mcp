@@ -39,27 +39,26 @@ pub fn Entry.files(e: Entry) -> Vec<str> {
 
 /// Checks `contents`, read from `uri`, against the entry before the host uses it: the file must
 /// be in the manifest with the same size and SHA-256 digest, and `SKILL.md` must carry the same
-/// frontmatter as the entry. A dynamic skill skips the size and digest. Returns why it fails.
-pub fn Entry.verify(e: Entry, uri: str, contents: bloody_mcp.ResourceContents) -> Result<(), str> {
+/// frontmatter as the entry. A dynamic skill skips the size and digest. Fails saying what is wrong.
+pub fn Entry.verify(e: Entry, uri: str, contents: bloody_mcp.Resource.Contents) fails { Error } {
     let bytes: Vec<u8> = if contents.text is .Some(t) {
         std.bytes.of_str(t)
     } else if contents.blob is .Some(b) {
-        (try std.enc.base64_decode_vec(std.bytes.of_str(b), .Standard)).ok() ?? return .Err("$uri has an invalid base64 blob")
+        (try std.enc.base64_decode_vec(std.bytes.of_str(b), .Standard)).ok() ?? fail invalid("$uri has an invalid base64 blob")
     } else {
-        return .Err("$uri has no content")
+        fail invalid("$uri has no content")
     }
     if e.resources.trim() != "\"dynamic\"" {
-        let .Some(listed) = listed_file(e, uri) else { return .Err("$uri is not a file of the skill ${e.uri}") }
-        if bytes.len() != listed.1 { return .Err("$uri is ${bytes.len()} bytes; the skill entry lists ${listed.1}") }
+        let .Some(listed) = listed_file(e, uri) else { fail invalid("$uri is not a file of the skill ${e.uri}") }
+        if bytes.len() != listed.1 { fail invalid("$uri is ${bytes.len()} bytes; the skill entry lists ${listed.1}") }
         let digest: str = "sha256:${std.enc.hex_str(std.crypto.sha256(bytes.view_of()))}"
-        if digest != listed.2 { return .Err("$uri has digest $digest; the skill entry lists ${listed.2}") }
+        if digest != listed.2 { fail invalid("$uri has digest $digest; the skill entry lists ${listed.2}") }
     }
     if uri == e.uri {
-        let text: str = std.text.from_utf8(bytes) ?? return .Err("$uri is not valid UTF-8")
-        let found: str = frontmatter_json(text) ?? return .Err("the frontmatter of $uri cannot be read")
-        if !json_equal(found, e.frontmatter) { return .Err("the frontmatter of $uri differs from the skill entry") }
+        let text: str = std.text.from_utf8(bytes) ?? fail invalid("$uri is not valid UTF-8")
+        let found: str = frontmatter_json(text) ?? fail invalid("the frontmatter of $uri cannot be read")
+        if !json_equal(found, e.frontmatter) { fail invalid("the frontmatter of $uri differs from the skill entry") }
     }
-    .Ok(())
 }
 
 /// The manifest as `(uri, size, digest)`.

@@ -446,7 +446,7 @@ pub const MAX_RESOURCE_SUBSCRIPTIONS: u64 = 256
 @derive(Eq, Show)
 pub struct Subscription {
     pub id: jsonrpc.Id
-    pub filter: SubscriptionFilter
+    pub filter: Subscription.Filter
     /// When the access token that opened the stream expires, in seconds since 1970. The
     /// transport ends the stream then.
     pub expires_at: Option<i64> = .None
@@ -472,7 +472,7 @@ pub fn listen(payload: [u8], mut ctx: Context) -> Subscription needs { Handler }
     start_context(mut ctx, params)
     ctx.progress_token = ""
     ctx.log_level = .None
-    let asked: SubscriptionFilter = decode_params<ListenParams>(params)?.notifications
+    let asked: Subscription.Filter = decode_params<ListenParams>(params)?.notifications
     if asked.resource_subscriptions.len() > MAX_RESOURCE_SUBSCRIPTIONS {
         fail jsonrpc.RpcError.invalid_params("Invalid params: more than $MAX_RESOURCE_SUBSCRIPTIONS resource subscriptions")
     }
@@ -491,21 +491,21 @@ pub fn listen(payload: [u8], mut ctx: Context) -> Subscription needs { Handler }
     if raw_field(caps.extensions, TASKS).is_some() && raw_field(raw_field(params, "notifications") ?? "", "taskIds").is_some() && !ctx.declares_extension(TASKS) {
         fail missing_extension(TASKS)
     }
-    let offered: SubscriptionFilter = SubscriptionFilter {
+    let offered: Subscription.Filter = Subscription.Filter {
         tools_list_changed: both(.Some(tools), asked.tools_list_changed),
         prompts_list_changed: both(.Some(prompts), asked.prompts_list_changed),
         resources_list_changed: both(.Some(resources), asked.resources_list_changed),
         resource_subscriptions: if updates { asked.resource_subscriptions.clone() } else { [] },
         events_list_changed: both(.Some(events), asked.events_list_changed),
     }
-    let allowed: SubscriptionFilter = Handler.listen(offered, mut ctx)?
+    let allowed: Subscription.Filter = Handler.listen(offered, mut ctx)?
     let uris: Vec<str> = []
     for uri in offered.resource_subscriptions {
         if allowed.resource_subscriptions.contains(uri) { uris.push(uri.clone()) }
     }
     Subscription {
         id,
-        filter: SubscriptionFilter {
+        filter: Subscription.Filter {
             tools_list_changed: both(offered.tools_list_changed, allowed.tools_list_changed),
             prompts_list_changed: both(offered.prompts_list_changed, allowed.prompts_list_changed),
             resources_list_changed: both(offered.resources_list_changed, allowed.resources_list_changed),
@@ -542,7 +542,7 @@ pub fn Subscription.closing(s: Subscription) -> str {
 /// The notification for `change` on this stream, or `.None` when the client didn't ask for it.
 pub fn Subscription.notification(s: Subscription, change: Change) -> Option<str> {
     let meta: str = s.meta()
-    let f: SubscriptionFilter = s.filter
+    let f: Subscription.Filter = s.filter
     match change {
         .ToolsListChanged if f.tools_list_changed == .Some(true) => .Some(notification_json("notifications/tools/list_changed", "{$meta}")),
         .PromptsListChanged if f.prompts_list_changed == .Some(true) => .Some(notification_json("notifications/prompts/list_changed", "{$meta}")),

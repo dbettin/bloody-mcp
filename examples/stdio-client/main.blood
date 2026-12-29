@@ -17,7 +17,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Process } {
     let tool: str = args.get_cloned(1) ?? ""
     let arguments: str = args.get_cloned(2) ?? "{}"
     let cmd: std.sys.Command = std.sys.command(server)
-    let info: bloody_mcp.Implementation = bloody_mcp.Implementation { name: "blood-stdio-client", version: "0.1.0" }
+    let info = bloody_mcp.Implementation { name: "blood-stdio-client", version: "0.1.0" }
     let elicit: Option<str> = std.sys.Env.var("MCP_ELICIT")
     let capabilities: str = if elicit.is_some() { r#"{"elicitation":{}}"# } else { "{}" }
     let report: Result<str, str> = try {
@@ -65,7 +65,7 @@ priv fn run(mut c: bloody_mcp.Client<bloody_mcp.stdio.ChildProcess>, capabilitie
         for p in c.list_prompts()?.prompts { out.push("prompt: ${p.name}\n") }
     }
     if tool.is_empty() { return out }
-    let result: bloody_mcp.CallToolResult = c.call_tool(tool, arguments)?
+    let result: bloody_mcp.Tool.Result = c.call_tool(tool, arguments)?
     let failed: bool = result.is_error ?? false
     for block in result.content {
         if block is .Text { text, .. } {

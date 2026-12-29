@@ -84,7 +84,7 @@ pub fn check_result(tool: Tool, raw: str) -> Called fails { jsonrpc.Error } {
         return Called { value: w.result.clone(), schema: w.result_schema.clone(), is_error: true, stale }
     }
     let checked: Result<(), SchemaError> = try {
-        let registry: Registry = Registry.of([tool.output_schema.clone(), w.result_schema.clone()])?
+        let registry: Registry = Registry.from_schemas([tool.output_schema.clone(), w.result_schema.clone()])?
         validate(w.result, tool.output_schema, registry)?
         validate(w.result, w.result_schema, registry)?
     }
@@ -100,7 +100,7 @@ pub fn call_meta(tool: Tool) -> str {
 
 /// The `tools/call` params for `tool` with `arguments`, carrying [[call_meta]] in `_meta`.
 priv fn call_params(tool: Tool, arguments: str) -> str {
-    let params: str = std.json.encode(bloody_mcp.CallToolParams { name: tool.name.clone(), arguments: arguments.clone() })
+    let params: str = std.json.encode(bloody_mcp.Tool.Call { name: tool.name.clone(), arguments: arguments.clone() })
     let meta: str = call_meta(tool)
     if meta.is_empty() { return params }
     "{\"_meta\":{$meta},${params[1..]}"
@@ -109,7 +109,7 @@ priv fn call_params(tool: Tool, arguments: str) -> str {
 /// Checks a `tools/list` page from a `2027-03-30` server: every tool needs an object
 /// `outputSchema` and an object `inputSchema`, and a version tag, when it has one, of the
 /// allowed form.
-pub fn check_tools(page: ListToolsResult) fails { jsonrpc.Error } {
+pub fn check_tools(page: Tool.Page) fails { jsonrpc.Error } {
     for t in page.tools {
         if !is_schema_object(t.output_schema) { fail jsonrpc.Error { kind: .InvalidResponse, message: "tool `${t.name}` has no outputSchema object" } }
         if !is_schema_object(t.input_schema) { fail jsonrpc.Error { kind: .InvalidResponse, message: "tool `${t.name}` has no inputSchema object" } }
@@ -118,8 +118,8 @@ pub fn check_tools(page: ListToolsResult) fails { jsonrpc.Error } {
 }
 
 /// `tools/list` at `2027-03-30` over `c`: one page of tools, starting at `cursor`.
-pub fn list_tools<T: ?Discard + bloody_mcp.Transport>(mut c: bloody_mcp.Client<T>, cursor: Option<str> = .None) -> ListToolsResult needs { bloody_mcp.ClientHandler } fails { jsonrpc.Error, std.sys.IoError } {
-    let page: ListToolsResult = c.request<T, ListToolsResult>("tools/list", std.json.encode(bloody_mcp.ListParams { cursor: cursor.clone() }))?
+pub fn list_tools<T: ?Discard + bloody_mcp.Transport>(mut c: bloody_mcp.Client<T>, cursor: Option<str> = .None) -> Tool.Page needs { bloody_mcp.ClientHandler } fails { jsonrpc.Error, std.sys.IoError } {
+    let page: Tool.Page = c.request<T, Tool.Page>("tools/list", std.json.encode(bloody_mcp.ListParams { cursor: cursor.clone() }))?
     check_tools(page)?
     page
 }
@@ -133,8 +133,8 @@ pub fn call_tool<T: ?Discard + bloody_mcp.Transport>(mut c: bloody_mcp.Client<T>
 }
 
 /// `tools/list` at `2027-03-30` over Streamable HTTP.
-pub fn list_tools_http(mut c: bloody_mcp.http.Client, cursor: Option<str> = .None) -> ListToolsResult needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, bloody_mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
-    let page: ListToolsResult = c.request<ListToolsResult>("tools/list", std.json.encode(bloody_mcp.ListParams { cursor: cursor.clone() }))?
+pub fn list_tools_http(mut c: bloody_mcp.http.Client, cursor: Option<str> = .None) -> Tool.Page needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, bloody_mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
+    let page: Tool.Page = c.request<Tool.Page>("tools/list", std.json.encode(bloody_mcp.ListParams { cursor: cursor.clone() }))?
     check_tools(page)?
     page
 }

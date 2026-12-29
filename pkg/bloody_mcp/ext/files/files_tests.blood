@@ -24,41 +24,44 @@ test "a file argument's schema carries x-mcp-file and file_arguments reads it ba
 }
 
 test "an inline file is decoded and checked before the tool runs" {
-    let got: Result<Vec<ReceivedFile>, str> = receive("{\"photo\":${photo(b"meow")},\"note\":\"hi\"}", UPLOAD_SCHEMA, 100)
-    let .Ok(files) = got else { assert false; return }
+    let files: Vec<ReceivedFile> = receive("{\"photo\":${photo(b"meow")},\"note\":\"hi\"}", UPLOAD_SCHEMA, 100)?
     assert files.len() == 1
     assert files[0].argument == "photo"
     assert files[0].bytes == b"meow".to_vec()
     assert files[0].input.size == 4
     // An empty file travels without data and still arrives.
-    let empty: Result<Vec<ReceivedFile>, str> = receive("{\"photo\":${photo(b"")}}", UPLOAD_SCHEMA, 100)
-    assert empty is .Ok(_)
+    assert receive("{\"photo\":${photo(b"")}}", UPLOAD_SCHEMA, 100)?.len() == 1
     assert file_json(FileInput.inline("e", "", "", b"")) == r#"{"id":"e","mimeType":"application/octet-stream","size":0,"digest":{"algorithm":"sha-256","value":"47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU"}}"#
+}
+
+/// Why [[receive]] refuses `arguments`, or `""` when it doesn't.
+priv fn refusal(arguments: str, max_inline_bytes: u64) -> str {
+    try { receive(arguments, UPLOAD_SCHEMA, max_inline_bytes)?; "" } catch { Error { message } => message }
 }
 
 test "uploads that break a rule are refused with the reason" {
     let lying: str = r#"{"photo":{"id":"p1","name":"cat.png","mimeType":"image/png","size":3,"data":"bWVvdw=="}}"#
-    assert receive(lying, UPLOAD_SCHEMA, 100) == .Err("file `p1` declares 3 bytes but holds 4")
-    assert receive("{\"photo\":${photo(b"123456789")}}", UPLOAD_SCHEMA, 100) == .Err("file `p1` is 9 bytes, over the limit of 8")
+    assert refusal(lying, 100) == "file `p1` declares 3 bytes but holds 4"
+    assert refusal("{\"photo\":${photo(b"123456789")}}", 100) == "file `p1` is 9 bytes, over the limit of 8"
     let pdf: str = file_json(FileInput.inline("p1", "cat.pdf", "application/pdf", b"x"))
-    assert receive("{\"photo\":$pdf}", UPLOAD_SCHEMA, 100) == .Err("file `p1` of type application/pdf is not accepted here")
+    assert refusal("{\"photo\":$pdf}", 100) == "file `p1` of type application/pdf is not accepted here"
     // The accept list also matches by extension, case-insensitively.
     let heic: str = file_json(FileInput.inline("p1", "CAT.HEIC", "application/octet-stream", b"x"))
-    assert receive("{\"photo\":$heic}", UPLOAD_SCHEMA, 100) is .Ok(_)
-    assert receive("{\"photo\":${photo(b"meow")}}", UPLOAD_SCHEMA, 3) == .Err("the inline files total more than the 3 bytes this server accepts")
+    assert receive("{\"photo\":$heic}", UPLOAD_SCHEMA, 100)?.len() == 1
+    assert refusal("{\"photo\":${photo(b"meow")}}", 3) == "the inline files total more than the 3 bytes this server accepts"
     let a: str = file_json(FileInput.inline("same", "a.txt", "text/plain", b"a"))
-    assert receive("{\"docs\":[$a,$a]}", UPLOAD_SCHEMA, 100) == .Err("two files share the id `same`")
-    assert receive(r#"{"photo":{"id":"p1","mimeType":"image/png","size":0,"data":null}}"#, UPLOAD_SCHEMA, 100) == .Err("file in `photo` has null data, which can't be decoded")
-    assert receive(r#"{"photo":{"id":"p1","mimeType":"image/png","size":4}}"#, UPLOAD_SCHEMA, 100) == .Err("file `p1` came without its bytes; this server takes files only inline, up to 100 bytes per request")
-    assert receive(r#"{"photo":{"id":"p1","mimeType":"image/png","size":4,"data":"!!!"}}"#, UPLOAD_SCHEMA, 100) == .Err("file `p1` has data that isn't valid base64")
+    assert refusal("{\"docs\":[$a,$a]}", 100) == "two files share the id `same`"
+    assert refusal(r#"{"photo":{"id":"p1","mimeType":"image/png","size":0,"data":null}}"#, 100) == "file in `photo` has null data, which can't be decoded"
+    assert refusal(r#"{"photo":{"id":"p1","mimeType":"image/png","size":4}}"#, 100) == "file `p1` came without its bytes; this server takes files only inline, up to 100 bytes per request"
+    assert refusal(r#"{"photo":{"id":"p1","mimeType":"image/png","size":4,"data":"!!!"}}"#, 100) == "file `p1` has data that isn't valid base64"
 }
 
 test "a tool that requires a digest refuses a file without one or with the wrong one" {
     let bare: str = r#"{"docs":[{"id":"d1","mimeType":"text/plain","size":2,"data":"aGk="}]}"#
-    assert receive(bare, UPLOAD_SCHEMA, 100) == .Err("file `d1` needs a sha-256 digest")
-    let wrong: FileInput = FileInput { digest: .Some(Digest.of(b"ho")), ..FileInput.inline("d1", "", "text/plain", b"hi") }
-    assert receive("{\"docs\":[${file_json(wrong)}]}", UPLOAD_SCHEMA, 100) == .Err("file `d1` doesn't match its digest")
-    assert receive("{\"docs\":[${file_json(FileInput.inline("d1", "", "text/plain", b"hi"))}]}", UPLOAD_SCHEMA, 100) is .Ok(_)
+    assert refusal(bare, 100) == "file `d1` needs a sha-256 digest"
+    let wrong: FileInput = FileInput { digest: .Some(Digest.from_bytes(b"ho")), ..FileInput.inline("d1", "", "text/plain", b"hi") }
+    assert refusal("{\"docs\":[${file_json(wrong)}]}", 100) == "file `d1` doesn't match its digest"
+    assert receive("{\"docs\":[${file_json(FileInput.inline("d1", "", "text/plain", b"hi"))}]}", UPLOAD_SCHEMA, 100)?.len() == 1
 }
 
 priv fn header(name: str, value: str) -> Map<str, str> {
@@ -107,14 +110,14 @@ test "a path target resolves under the MCP address, keeping its query" {
 
 test "a client reads the targets from the result's _meta and checks what it downloads" {
     let meta: str = r#"{"io.modelcontextprotocol/files":{"downloads":[{"name":"r.csv","mimeType":"text/csv","size":3,"url":"https://cdn.example.com/r.csv","credentials":"omit"}]}}"#
-    let got: Vec<DownloadTarget> = try { downloads(meta, .Stdio)? } catch { TargetError { .. } => [] }
+    let got: Vec<DownloadTarget> = try { downloads(meta, .Stdio)? } catch { Error { .. } => [] }
     assert got.len() == 1
     assert got[0].url == .Some("https://cdn.example.com/r.csv")
-    let none: Vec<DownloadTarget> = try { downloads("{}", .Stdio)? } catch { TargetError { .. } => [DownloadTarget { size: 9 }] }
+    let none: Vec<DownloadTarget> = try { downloads("{}", .Stdio)? } catch { Error { .. } => [DownloadTarget { size: 9 }] }
     assert none.is_empty()
     let bad: str = r#"{"io.modelcontextprotocol/files":{"downloads":[{"size":3,"url":"https://a.example/x","extra":1}]}}"#
     assert (try { downloads(bad, .Stdio)?; "" } catch { e => e.message }) == "a download target has a member this extension doesn't define, or lacks one it needs"
-    let t: DownloadTarget = DownloadTarget { digest: .Some(Digest.of(b"a,b")), ..got[0].clone() }
+    let t: DownloadTarget = DownloadTarget { digest: .Some(Digest.from_bytes(b"a,b")), ..got[0].clone() }
     assert (try { check_download(t, b"a,b")?; "" } catch { e => e.message }) == ""
     assert (try { check_download(t, b"a,c")?; "" } catch { e => e.message }) == "the download doesn't match its digest"
     assert (try { check_download(t, b"a,bc")?; "" } catch { e => e.message }) == "the download is 4 bytes, not the 3 the target declares"
@@ -122,23 +125,17 @@ test "a client reads the targets from the result's _meta and checks what it down
 
 priv layer Reports: bloody_mcp.Handler {
     fn info() -> bloody_mcp.ServerInfo {
-        bloody_mcp.ServerInfo {
-            implementation: bloody_mcp.Implementation { name: "reports", version: "1.0.0" },
-            capabilities: with_files(bloody_mcp.ServerCapabilities {}.with_tools(), 64),
-        }
+        bloody_mcp.ServerInfo.new("reports", "1.0.0").with_tools().with_extension(EXTENSION, settings(64))
     }
 
-    fn list_tools(_cursor: Option<str>, mut _ctx: bloody_mcp.Context) -> bloody_mcp.ListToolsResult fails { jsonrpc.RpcError } {
-        bloody_mcp.ListToolsResult { tools: [bloody_mcp.Tool.new("summarize", "Summarizes a CSV", UPLOAD_SCHEMA)] }
+    fn list_tools(_cursor: Option<str>, mut _ctx: bloody_mcp.Context) -> bloody_mcp.Tool.Page fails { jsonrpc.RpcError } {
+        bloody_mcp.Tool.Page { tools: [bloody_mcp.Tool.new("summarize", "Summarizes a CSV", UPLOAD_SCHEMA)] }
     }
 
-    fn call_tool(params: bloody_mcp.CallToolParams, mut ctx: bloody_mcp.Context) -> bloody_mcp.CallToolResult fails { jsonrpc.RpcError } {
-        let files: Vec<ReceivedFile> = match receive(params.arguments, UPLOAD_SCHEMA, 64) {
-            .Ok(f) => f,
-            .Err(why) => return bloody_mcp.CallToolResult.error(why),
-        }
+    fn call_tool(params: bloody_mcp.Tool.Call, mut ctx: bloody_mcp.Context) -> bloody_mcp.Tool.Result fails { jsonrpc.RpcError } {
+        let files: Vec<ReceivedFile> = try { receive(params.arguments, UPLOAD_SCHEMA, 64)? } catch { Error { message } => return bloody_mcp.Tool.Result.error(message) }
         offer_downloads(mut ctx, [DownloadTarget.at("https://cdn.example.com/summary.csv", "summary.csv", "text/csv", 2)])?
-        bloody_mcp.CallToolResult.text("got ${files.len()} file(s); summary.csv is ready to download")
+        bloody_mcp.Tool.Result.text("got ${files.len()} file(s); summary.csv is ready to download")
     }
 }
 
@@ -162,7 +159,7 @@ test "a tool takes an inline upload and offers a download only to a client that 
         let too_big: str = call(client_capabilities(true), "{\"photo\":${photo(b"123456789")}}")
         assert too_big.contains(r#""isError":true"#)
         assert too_big.contains("over the limit of 8")
-        let discovered: bloody_mcp.DiscoverResult = bloody_mcp.DiscoverResult { capabilities: with_files(bloody_mcp.ServerCapabilities {}, 64) }
+        let discovered: bloody_mcp.DiscoverResult = bloody_mcp.DiscoverResult { capabilities: bloody_mcp.ServerInfo.new("t", "1").with_extension(EXTENSION, settings(64)).capabilities }
         assert max_inline_bytes(discovered) == 64
         assert max_inline_bytes(bloody_mcp.DiscoverResult {}) == 0
     }
