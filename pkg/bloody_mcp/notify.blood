@@ -36,6 +36,10 @@ pub linear struct Context {
     priv streams: bool = false
     /// The request's JSON-RPC ID as JSON text.
     priv request_id: str = "null"
+    /// The protocol version the request named in `_meta`.
+    priv version: str = ""
+    /// `_meta` members (`"key":value` JSON text) to add to the result.
+    priv result_meta: Vec<str> = []
     /// Scopes a handler required that the request's token lacks.
     priv missing_scopes: Vec<str> = []
     /// Where progress and log messages go as they happen, when the transport attached one.
@@ -374,6 +378,22 @@ pub fn Context.declares_extension(c: Context, id: str) -> bool {
     }
 }
 
+/// The protocol version the request named in its `_meta`, such as `2026-07-28`.
+pub fn Context.protocol_version(c: Context) -> str {
+    c.version.clone()
+}
+
+/// Adds member `key` with `value` (JSON text) to the `_meta` of the request's result, next to
+/// the server's identity, for result metadata an extension or revision defines.
+pub fn Context.add_result_meta(mut c: Context, key: str, value: str) {
+    c.result_meta.push("${std.json.encode(key)}:$value")
+}
+
+/// The `_meta` members [[Context.add_result_meta]] added, as `"key":value` JSON text.
+pub fn Context.result_meta(c: Context) -> Vec<str> {
+    c.result_meta.clone()
+}
+
 /// Answers the request with `result`, a JSON object with its own `resultType`, instead of what the handler returns. For extensions whose results aren't core result types.
 pub fn Context.reply_with(mut c: Context, result: str) {
     c.reply = .Some(result.clone())
@@ -448,7 +468,7 @@ pub fn listen(payload: [u8], mut ctx: Context) -> Subscription needs { Handler }
         std.json.Bad { .. } => "{}",
         std.Malformed { .. } => "{}",
     }
-    check_version(head.method, params)?
+    check_version(head.method, params, Handler.protocol_versions())?
     start_context(mut ctx, params)
     ctx.progress_token = ""
     ctx.log_level = .None

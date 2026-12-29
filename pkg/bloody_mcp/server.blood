@@ -3,7 +3,8 @@
 ///
 /// The protocol is stateless (2026-07-28), so a server answers each request on its own: there is
 /// no `initialize` handshake and no session. Each request names its protocol version in
-/// `params._meta`, and `handle` refuses any version but [[LATEST_PROTOCOL_VERSION]].
+/// `params._meta`, and `handle` refuses any version but [[LATEST_PROTOCOL_VERSION]] and those
+/// [[Handler.protocol_versions]] adds.
 namespace bloody_mcp
 
 /// What an MCP server does, one operation per protocol method. Write a layer for it and
@@ -83,6 +84,20 @@ pub shareable service Handler {
     /// [[Watch.announce]], wait with [[Watch.sleep]], and return once [[Watch.stopping]] is
     /// true; the server waits for it before it returns.
     fn watch(_w: Watch) {}
+
+    /// The protocol versions this server accepts, which `server/discover` and Unsupported
+    /// protocol version errors list. Only [[LATEST_PROTOCOL_VERSION]] unless a layer for another
+    /// revision, such as `bloody_mcp.preview.Revision`, adds its own.
+    fn protocol_versions() -> Vec<str> {
+        [LATEST_PROTOCOL_VERSION]
+    }
+
+    /// The result of `method` for a request at protocol `version`, as a JSON object, when the
+    /// answer at that version differs from the built-in one; `.None` keeps the built-in answer.
+    /// The request has already passed the checks every request gets.
+    fn answer_at(_version: str, _method: str, _params: str, mut _ctx: Context) -> Option<str> fails { jsonrpc.RpcError } {
+        .None
+    }
 }
 
 /// The error for a `tools/call` naming a tool the server doesn't have (Invalid params).
@@ -204,13 +219,14 @@ pub fn handle_with(payload: [u8], mut out: std.bytes.Bytes, mut ctx: Context) ->
             let id_text: std.bytes.Bytes = std.bytes.Bytes.new()
             jsonrpc.encode_id_into(id, mut id_text)
             ctx.request_id = id_text.to_str() ?? "null"
-            let checked: Result<(), jsonrpc.RpcError> = try check_request(method, params_text)
+            let versions: Vec<str> = Handler.protocol_versions()
+            let checked: Result<(), jsonrpc.RpcError> = try check_request(method, params_text, versions)
             if checked is .Err(e) {
                 let code: i32 = e.code
                 let _ = write_error(id, e, mut out)
                 return Handled.Rejected(code)
             }
-            let answered: Result<str, jsonrpc.RpcError> = try answer(method, params_text, mut ctx)
+            let answered: Result<str, jsonrpc.RpcError> = try answer(method, params_text, versions, mut ctx)
             match answered {
                 .Ok(body) => {
                     try {
@@ -266,6 +282,8 @@ priv fn start_context(mut c: Context, params: str) {
     c.state_out = .None
     c.reply = .None
     c.streamed = .None
+    c.version = (try { std.json.Cursor.new(m).opt_str(META_PROTOCOL_VERSION)? } catch { std.json.Bad { .. } => .None }) ?? ""
+    c.result_meta = []
 }
 
 /// The JSON text of member `key` of the object `json`, if it has one.
@@ -298,8 +316,8 @@ priv fn write_error(id: jsonrpc.Id, err: jsonrpc.RpcError, mut out: std.bytes.By
 
 /// Refuses a request the server can't take: a protocol version it doesn't speak, a method its
 /// capabilities don't offer, or malformed input responses or arguments.
-priv fn check_request(method: str, params: str) needs { Handler } fails { jsonrpc.RpcError } {
-    check_version(method, params)?
+priv fn check_request(method: str, params: str, versions: Vec<str>) needs { Handler } fails { jsonrpc.RpcError } {
+    check_version(method, params, versions)?
     let caps: ServerCapabilities = Handler.info().capabilities
     let offered: bool = match method {
         "server/discover" => true,
@@ -367,13 +385,14 @@ priv fn check_input_responses(params: str) fails { jsonrpc.RpcError } {
 
 /// The JSON text of the result of `method`, with `resultType` and the server's identity in
 /// `_meta`.
-priv fn answer(method: str, params: str, mut ctx: Context) -> str needs { Handler } fails { jsonrpc.RpcError } {
+priv fn answer(method: str, params: str, versions: Vec<str>, mut ctx: Context) -> str needs { Handler } fails { jsonrpc.RpcError } {
     let info: ServerInfo = Handler.info()
     let caps: ServerCapabilities = info.capabilities
     if caps.logging.is_empty() { ctx.log_level = .None }
-    let body: str = match method {
+    let revised: Option<str> = Handler.answer_at(ctx.protocol_version(), method, params, mut ctx)?
+    let body: str = if revised is .Some(b) { b.clone() } else { match method {
         "server/discover" => std.json.encode(DiscoverResult {
-            supported_versions: [LATEST_PROTOCOL_VERSION],
+            supported_versions: versions.clone(),
             capabilities: caps.clone(),
             instructions: info.instructions.clone(),
         }),
@@ -390,11 +409,12 @@ priv fn answer(method: str, params: str, mut ctx: Context) -> str needs { Handle
             if ctx.reply.is_none() && !ctx.needs_input() { ctx.reply = .Some(own ?? fail jsonrpc.RpcError.method_not_found_name(method)) }
             ""
         },
-    }
-    if ctx.needs_input() { return with_server_meta(ctx.input_required(), info.implementation) }
-    if ctx.reply is .Some(r) { return merge_result(r, info.implementation) ?? fail jsonrpc.RpcError.internal_error("handler wrote invalid JSON") }
-    if body.starts_with("{\"_meta\":") { return merge_result(body, info.implementation) ?? fail jsonrpc.RpcError.internal_error("handler wrote invalid JSON") }
-    with_result_fields(body, info.implementation)
+    } }
+    let extra: Vec<str> = ctx.result_meta()
+    if ctx.needs_input() { return with_server_meta(ctx.input_required(), info.implementation, extra) }
+    if ctx.reply is .Some(r) { return merge_result(r, info.implementation, extra) ?? fail jsonrpc.RpcError.internal_error("handler wrote invalid JSON") }
+    if body.starts_with("{\"_meta\":") { return merge_result(body, info.implementation, extra) ?? fail jsonrpc.RpcError.internal_error("handler wrote invalid JSON") }
+    with_result_fields(body, info.implementation, extra)
 }
 
 /// The most completion values one result may carry.
@@ -427,7 +447,7 @@ priv fn call_tool(params: CallToolParams, mut ctx: Context) -> CallToolResult ne
 /// Refuses a legacy `initialize` and any other version with Unsupported protocol version
 /// (`-32022`), and a request missing `_meta`, its version or its client capabilities with
 /// Invalid params (`-32602`).
-priv fn check_version(method: str, params: str) fails { jsonrpc.RpcError } {
+priv fn check_version(method: str, params: str, versions: Vec<str>) fails { jsonrpc.RpcError } {
     let p: std.json.Cursor = std.json.Cursor.new(params)
     let has_meta: bool = try {
         p.opt_field("_meta")?.is_some()
@@ -437,7 +457,7 @@ priv fn check_version(method: str, params: str) fails { jsonrpc.RpcError } {
     if !has_meta {
         let legacy: Option<str> = if method == "initialize" { try { p.opt_str("protocolVersion")? } catch { std.json.Bad { .. } => .None } } else { .None }
         if legacy is .Some(_) {
-            fail unsupported_version("Unsupported protocol version: this server speaks only $LATEST_PROTOCOL_VERSION, which has no initialize handshake; send requests with the version in _meta", legacy)
+            fail unsupported_version("Unsupported protocol version: this server speaks only $LATEST_PROTOCOL_VERSION, which has no initialize handshake; send requests with the version in _meta", legacy, versions)
         }
         fail jsonrpc.RpcError.invalid_params("Invalid params: the request has no _meta")
     }
@@ -452,7 +472,7 @@ priv fn check_version(method: str, params: str) fails { jsonrpc.RpcError } {
     } catch {
         std.json.Bad { .. } => false,
     }
-    if v != LATEST_PROTOCOL_VERSION { fail unsupported_version("Unsupported protocol version", version) }
+    if !versions.contains(v) { fail unsupported_version("Unsupported protocol version", version, versions) }
     if !has_caps { fail jsonrpc.RpcError.invalid_params("Invalid params: _meta has no $META_CLIENT_CAPABILITIES") }
     let meta: str = raw_field(params, "_meta") ?? "{}"
     if raw_field(meta, META_LOG_LEVEL).is_some() && log_level_of(meta).is_none() {
@@ -460,11 +480,11 @@ priv fn check_version(method: str, params: str) fails { jsonrpc.RpcError } {
     }
 }
 
-priv fn unsupported_version(move message: str, requested: Option<str>) -> jsonrpc.RpcError {
+priv fn unsupported_version(move message: str, requested: Option<str>, versions: Vec<str>) -> jsonrpc.RpcError {
     jsonrpc.RpcError.with_data(
         ERR_UNSUPPORTED_PROTOCOL_VERSION,
         message,
-        UnsupportedVersionData { supported: [LATEST_PROTOCOL_VERSION], requested: requested.clone() },
+        UnsupportedVersionData { supported: versions.clone(), requested: requested.clone() },
     )
 }
 
@@ -476,12 +496,14 @@ priv fn decode_params<P: std.Json>(params: str) -> P fails { jsonrpc.RpcError } 
     }
 }
 
-/// `body`, a JSON object starting with `resultType`, with `_meta` naming `server` after it.
-priv fn with_server_meta(body: str, server: Implementation) -> str {
+/// `body`, a JSON object starting with `resultType`, with `_meta` naming `server`, and holding
+/// `extra` members, after it.
+priv fn with_server_meta(body: str, server: Implementation, extra: Vec<str>) -> str {
     let split: u64 = body.find(",") ?? body.len() - 1
     let out: str = body[0..split].clone()
     out.push(",\"_meta\":{\"$META_SERVER_INFO\":")
     out.push(std.json.encode(server))
+    for m in extra { out.push(","); out.push(m) }
     out.push("}")
     out.push(body[split..])
     out
@@ -489,8 +511,8 @@ priv fn with_server_meta(body: str, server: Implementation) -> str {
 
 /// `body`, a result a handler wrote or one that starts with its own `_meta`, with `resultType`
 /// (`"complete"` unless it has one) and `_meta` first, naming `server` next to its own `_meta`
-/// members. `.None` when `body` isn't a JSON object.
-priv fn merge_result(body: str, server: Implementation) -> Option<str> {
+/// members and the `extra` ones. `.None` when `body` isn't a JSON object.
+priv fn merge_result(body: str, server: Implementation, extra: Vec<str>) -> Option<str> {
     try {
         let kind: str = "\"complete\""
         let meta: str = ""
@@ -514,17 +536,19 @@ priv fn merge_result(body: str, server: Implementation) -> Option<str> {
                 rest.push(",${std.json.encode(key)}:$value")
             }
         }
+        for x in extra { meta.push(","); meta.push(x) }
         .Some("{\"resultType\":$kind,\"_meta\":{\"$META_SERVER_INFO\":${std.json.encode(server)}$meta}$rest}")
     } catch {
         std.json.Bad { .. } => .None,
     }
 }
 
-/// `body`, a JSON object, with `"resultType":"complete"` and `_meta` naming `server` added in
-/// front of its own members.
-priv fn with_result_fields(body: str, server: Implementation) -> str {
+/// `body`, a JSON object, with `"resultType":"complete"` and `_meta` naming `server` and holding
+/// `extra` members added in front of its own members.
+priv fn with_result_fields(body: str, server: Implementation, extra: Vec<str>) -> str {
     let out: str = "{\"resultType\":\"complete\",\"_meta\":{\"$META_SERVER_INFO\":"
     out.push(std.json.encode(server))
+    for m in extra { out.push(","); out.push(m) }
     out.push("}")
     let rest: view str = body[1..]
     if rest != "}" { out.push(",") }

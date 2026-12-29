@@ -16,7 +16,7 @@ pub struct ParamHeader {
 /// The annotated arguments of a tool's `input_schema`, or why its annotations are invalid: an
 /// empty or non-token name, a name used twice, a type other than string, integer or boolean, or
 /// an annotation not reached through `properties` alone.
-priv fn param_headers(input_schema: str) -> Result<Vec<ParamHeader>, str> {
+pub fn param_headers(input_schema: str) -> Result<Vec<ParamHeader>, str> {
     let found: Vec<ParamHeader> = []
     let walked: Result<(), str> = try {
         walk(std.json.Cursor.new(input_schema), [], true, mut found)?
@@ -192,7 +192,7 @@ priv fn request_headers(message: str) -> Vec<(str, str)> {
 /// `value` as a header value: as-is when it is plain visible ASCII, otherwise base64 inside the
 /// `=?base64?…?=` sentinel, as the spec requires for non-ASCII text, control characters,
 /// leading or trailing whitespace, and values that look like the sentinel.
-priv fn encode_header_value(value: str) -> str {
+pub fn encode_header_value(value: str) -> str {
     let plain: bool = !value.is_empty() && value.trim() == value && !(value.starts_with("=?base64?") && value.ends_with("?="))
     let safe: bool = for i in 0..value.len() {
         let b: u8 = value.byte(i)

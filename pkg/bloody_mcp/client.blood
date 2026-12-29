@@ -23,6 +23,7 @@ pub struct Caller {
     priv next_id: i64
     priv server: Option<Implementation>
     priv capabilities: str = "{}"
+    priv version: str = LATEST_PROTOCOL_VERSION
 }
 
 /// A caller that identifies itself as `info`.
@@ -34,6 +35,18 @@ pub fn Caller.new(move info: Implementation) -> Caller {
 /// server asks only for input the client declared it can give.
 pub fn Caller.with_capabilities(move c: Caller, capabilities: str) -> Caller {
     Caller { capabilities: capabilities.clone(), ..c }
+}
+
+/// Sends `version` as the protocol version of every request instead of
+/// [[LATEST_PROTOCOL_VERSION]], for a revision another package implements, such as
+/// `bloody_mcp.preview`. This package's own results are decoded at 2026-07-28 either way.
+pub fn Caller.with_protocol_version(move c: Caller, version: str) -> Caller {
+    Caller { version: version.clone(), ..c }
+}
+
+/// The protocol version the caller sends.
+pub fn Caller.protocol_version(c: Caller) -> str {
+    c.version.clone()
 }
 
 /// The server's identity from the `_meta` of its latest result, once it has answered.
@@ -71,7 +84,7 @@ pub fn Caller.start(mut c: Caller, method: str, params: str, progress: bool = fa
     let id: i64 = c.next_id
     c.next_id += 1
     let token: Option<i64> = if progress { .Some(id) } else { .None }
-    let request: jsonrpc.Request = jsonrpc.Request.with_params_raw(jsonrpc.Id.int(id), method.clone(), with_request_meta(params, c.info, c.capabilities, token)?)?
+    let request: jsonrpc.Request = jsonrpc.Request.with_params_raw(jsonrpc.Id.int(id), method.clone(), with_request_meta(params, c.info, c.capabilities, token, c.version)?)?
     Outgoing { id, method: method.clone(), message: jsonrpc.encode_request(request)? }
 }
 
@@ -88,7 +101,7 @@ pub fn Caller.receive<R: std.Json>(mut c: Caller, out: Outgoing, message: str) -
     }
     if response.id != jsonrpc.Id.int(out.id) { return .Other }
     if response.error() is .Some(e) {
-        let resend: bool = e.code == ERR_UNSUPPORTED_PROTOCOL_VERSION && supports_latest(e.data ?? "")
+        let resend: bool = e.code == ERR_UNSUPPORTED_PROTOCOL_VERSION && supports(e.data ?? "", c.version)
         let error: jsonrpc.Error = jsonrpc.Error.from_rpc_error(e)
         if resend { return .Resend(error) }
         fail error
@@ -131,13 +144,13 @@ priv fn unaddressed_error(message: str) -> Option<jsonrpc.Error> {
     }
 }
 
-/// Whether the `data` of an unsupported-version error lists [[LATEST_PROTOCOL_VERSION]].
-priv fn supports_latest(data: str) -> bool {
+/// Whether the `data` of an unsupported-version error lists `version`.
+priv fn supports(data: str, version: str) -> bool {
     try {
         let .Some(list) = std.json.Cursor.new(data).opt_field("supported")? else { return false }
         loop {
             let .Some(v) = list.next_elem()? else { return false }
-            if v.as_str()? == LATEST_PROTOCOL_VERSION { return true }
+            if v.as_str()? == version { return true }
         }
     } catch {
         std.json.Bad { .. } => false,
@@ -283,6 +296,13 @@ pub fn Client.with_timeout<T: ?Discard + Transport>(move c: Client<T>, timeout: 
     Client<T> { transport, caller, timeout }
 }
 
+/// The client, sending `version` as the protocol version of every request. See
+/// [[Caller.with_protocol_version]].
+pub fn Client.with_protocol_version<T: ?Discard + Transport>(move c: Client<T>, version: str) -> Client<T> {
+    let Client { transport, caller, timeout } = move c
+    Client<T> { transport, caller: caller.with_protocol_version(version), timeout }
+}
+
 /// Gives back the transport, ending the client.
 pub fn Client.into_transport<T: ?Discard + Transport>(move c: Client<T>) -> T {
     let Client { transport, .. } = move c
@@ -381,10 +401,10 @@ priv fn protocol_error(move message: str) -> jsonrpc.Error {
 }
 
 /// `params`, a JSON object, with the 2026-07-28 request `_meta` added in front of its members:
-/// the protocol version, the client capabilities, `info` and the progress token if any, then
+/// the protocol `version`, the client capabilities, `info` and the progress token if any, then
 /// whatever else a `_meta` already in `params` holds.
-priv fn with_request_meta(params: str, info: Implementation, capabilities: str, progress_token: Option<i64>) -> str fails { jsonrpc.Error } {
-    let out: str = "{\"_meta\":{\"$META_PROTOCOL_VERSION\":\"$LATEST_PROTOCOL_VERSION\",\"$META_CLIENT_CAPABILITIES\":$capabilities,\"$META_CLIENT_INFO\":"
+priv fn with_request_meta(params: str, info: Implementation, capabilities: str, progress_token: Option<i64>, version: str) -> str fails { jsonrpc.Error } {
+    let out: str = "{\"_meta\":{\"$META_PROTOCOL_VERSION\":${std.json.encode(version)},\"$META_CLIENT_CAPABILITIES\":$capabilities,\"$META_CLIENT_INFO\":"
     out.push(std.json.encode(info))
     if progress_token is .Some(t) { out.push(",\"progressToken\":$t") }
     let own: Option<str> = raw_field(params, "_meta")
