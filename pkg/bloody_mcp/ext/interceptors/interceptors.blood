@@ -1,0 +1,652 @@
+/// Interceptors (SEP-2624): validators that pass or block a context operation, mutators that
+/// rewrite its payload, and sinks that react to it without blocking or changing it.
+///
+/// An interceptor server implements [[Interceptors]] and serves it with [[Server]] above its
+/// `bloody_mcp.Handler`. An invoker (a client, server or gateway) discovers interceptors with
+/// `interceptors/list`, builds a [[Chain]] with its own [[Override]]s, and runs it for each
+/// lifecycle event: [[Chain.start]] hands back each `interceptor/invoke` to send, in the order
+/// the execution model requires, and [[Run.finish]] says whether the operation may proceed and
+/// with which payload. Sinks are left out of that decision: [[Report.sinks]] lists their
+/// invocations, which the invoker sends once the operation has gone ahead, ignoring how they end.
+namespace bloody_mcp.ext.interceptors
+
+/// The extension identifier.
+pub const EXTENSION_ID: str = "io.modelcontextprotocol/interceptors"
+
+/// What kind of interceptor this is.
+@derive(std.Json, Copy, Eq, Show)
+@std.Json(rename_all: "lowercase")
+pub enum Kind {
+    /// Checks the payload and returns pass or fail, never changing it.
+    Validation
+    /// Returns a transformed payload.
+    Mutation
+    /// Reacts to the payload, never blocking or changing the operation.
+    Sink
+}
+
+/// Whether an interceptor runs as an operation starts or as it completes.
+@derive(std.Json, Copy, Eq, Show)
+@std.Json(rename_all: "lowercase")
+pub enum Phase {
+    Request
+    Response
+}
+
+/// `active` enforces; `audit` records what a validator or mutator would do without blocking
+/// or applying it.
+@derive(std.Json, Copy, Eq, Show)
+@std.Json(rename_all: "lowercase")
+pub enum Mode {
+    Active
+    Audit
+}
+
+/// The lifecycle events (such as `tools/call`, `*` or `resources/*`) and the phase an
+/// interceptor runs on.
+@derive(std.Json, Eq, Show)
+pub struct Hook {
+    pub events: Vec<str>
+    pub phase: Phase
+}
+
+/// The protocol versions an interceptor works with.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct Compat {
+    pub min_protocol: str
+    @std.Json(omit_empty: true)
+    pub max_protocol: Option<str> = .None
+}
+
+/// An interceptor, as `interceptors/list` describes it.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct Interceptor {
+    pub name: str
+    @std.Json(omit_empty: true)
+    pub version: Option<str> = .None
+    @std.Json(omit_empty: true)
+    pub description: Option<str> = .None
+    @std.Json(rename: "type")
+    pub kind: Kind
+    pub hooks: Vec<Hook> = []
+    @std.Json(omit_empty: true)
+    pub mode: Option<Mode> = .None
+    @std.Json(omit_empty: true)
+    pub fail_open: Option<bool> = .None
+    /// A number for both phases, or `{"request":n,"response":n}`, as JSON text; empty for 0.
+    @std.Json(raw: true, omit_empty: true)
+    pub priority_hint: str = ""
+    @std.Json(omit_empty: true)
+    pub compat: Option<Compat> = .None
+    /// JSON Schema of the `config` an invocation may pass; empty means none.
+    @std.Json(raw: true, omit_empty: true)
+    pub config_schema: str = ""
+}
+
+/// An interceptor named `name` of `kind` on `events` in `phase`.
+pub fn Interceptor.new(name: str, kind: Kind, events: Vec<str>, phase: Phase) -> Interceptor {
+    Interceptor { name: name.clone(), kind, hooks: [Hook { events: events.clone(), phase }] }
+}
+
+/// Whether one of `hooks` covers `event` in `phase`: an exact name, `*`, or a `namespace/*`
+/// wildcard.
+pub fn hooks_match(hooks: Vec<Hook>, event: str, phase: Phase) -> bool {
+    for h in hooks {
+        if h.phase != phase { continue }
+        for e in h.events {
+            if event_matches(e, event) { return true }
+        }
+    }
+    false
+}
+
+priv fn event_matches(pattern: str, event: str) -> bool {
+    if pattern == "*" || pattern == event { return true }
+    pattern.ends_with("/*") && event.starts_with(pattern[0..pattern.len() - 1].clone())
+}
+
+/// The priority of `hint` (a `priorityHint` as JSON text) in `phase`; 0 when unset.
+pub fn priority_in(hint: str, phase: Phase) -> i64 {
+    if hint.is_empty() { return 0 }
+    let c: std.json.Cursor = std.json.Cursor.new(hint)
+    try {
+        if c.kind()? == std.json.Kind.Number { return c.as_i64()? }
+        let key: str = if phase is .Request { "request" } else { "response" }
+        c.opt_i64(key)? ?? 0
+    } catch {
+        std.json.Bad { .. } => 0,
+    }
+}
+
+/// The result of `interceptors/list`.
+@derive(std.Json, Eq, Show)
+pub struct ListInterceptorsResult {
+    pub interceptors: Vec<Interceptor> = []
+}
+
+/// The parameters of `interceptor/invoke`.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct InvokeParams {
+    pub name: str
+    pub event: str
+    pub phase: Phase
+    /// The payload as JSON text.
+    @std.Json(raw: true)
+    pub payload: str = "null"
+    @std.Json(raw: true, omit_empty: true)
+    pub config: str = ""
+    @std.Json(omit_empty: true)
+    pub timeout_ms: Option<u64> = .None
+    /// Identity, tracing and timing for the invocation, as a JSON object; empty for none.
+    @std.Json(raw: true, omit_empty: true)
+    pub context: str = ""
+}
+
+/// One finding of a validator.
+@derive(std.Json, Eq, Show)
+pub struct Message {
+    @std.Json(omit_empty: true)
+    pub path: Option<str> = .None
+    pub message: str
+    /// `info`, `warn` or `error`.
+    pub severity: str = "error"
+}
+
+/// The result of `interceptor/invoke`: the fields every result has, then those of its kind.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct InvokeResult {
+    pub interceptor: str
+    @std.Json(rename: "type")
+    pub kind: Kind
+    pub phase: Phase
+    @std.Json(omit_empty: true)
+    pub duration_ms: Option<u64> = .None
+    @std.Json(raw: true, omit_empty: true)
+    pub info: str = ""
+    // Validation
+    @std.Json(omit_empty: true)
+    pub valid: Option<bool> = .None
+    @std.Json(omit_empty: true)
+    pub severity: Option<str> = .None
+    @std.Json(omit_empty: true)
+    pub messages: Vec<Message> = []
+    @std.Json(raw: true, omit_empty: true)
+    pub suggestions: str = ""
+    // Mutation
+    @std.Json(omit_empty: true)
+    pub modified: Option<bool> = .None
+    @std.Json(raw: true, omit_empty: true)
+    pub payload: str = ""
+    // Sink
+    @std.Json(omit_empty: true)
+    pub recorded: Option<bool> = .None
+}
+
+/// Whether a validation result blocks: `valid` is false and its top-level `severity` is
+/// `error`, or, without one, a message is an error or none says anything milder. The SEP leaves
+/// which signal decides open (interceptors WG issue #51); this rule never lets an invalid result
+/// with no severity pass.
+pub fn InvokeResult.blocks(r: InvokeResult) -> bool {
+    if r.valid != .Some(false) { return false }
+    if r.severity is .Some(s) { return s == "error" }
+    if r.messages.is_empty() { return true }
+    for m in r.messages {
+        if m.severity == "error" { return true }
+    }
+    false
+}
+
+// ---------------------------------------------------------------------------------------------
+// The interceptor server
+// ---------------------------------------------------------------------------------------------
+
+/// What one interceptor decided.
+@derive(Eq, Show)
+pub enum Verdict {
+    /// A validator's decision, with what it found.
+    Checked { valid: bool, severity: Option<str> = .None, messages: Vec<Message> = [] }
+    /// A mutator's payload (JSON text), changed or not.
+    Mutated { payload: str, modified: bool }
+    /// A sink accepted the event, or declined it.
+    Recorded { recorded: bool }
+}
+
+/// A validator's pass.
+pub fn Verdict.pass() -> Verdict {
+    Verdict.Checked { valid: true }
+}
+
+/// A validator's blocking failure, explained by `message` at `path` (a JSON path, or empty).
+pub fn Verdict.fail(message: str, path: str = "") -> Verdict {
+    Verdict.Checked { valid: false, severity: .Some("error"), messages: [Message { path: if path.is_empty() { .None } else { .Some(path.clone()) }, message: message.clone() }] }
+}
+
+/// A validator's warning, which never blocks.
+pub fn Verdict.warn(message: str) -> Verdict {
+    Verdict.Checked { valid: false, severity: .Some("warn"), messages: [Message { message: message.clone(), severity: "warn" }] }
+}
+
+/// A mutator's result: `payload` (JSON text) and whether it differs from what it was given.
+pub fn Verdict.mutated(payload: str, modified: bool = true) -> Verdict {
+    Verdict.Mutated { payload: payload.clone(), modified }
+}
+
+/// A sink's acknowledgment that it accepted the event.
+pub fn Verdict.recorded() -> Verdict {
+    Verdict.Recorded { recorded: true }
+}
+
+/// The interceptors an interceptor server offers.
+pub shareable service Interceptors {
+    /// Every interceptor this server offers.
+    fn list() -> Vec<Interceptor>
+
+    /// Runs interceptor `params.name` on `params.payload`. Return the [[Verdict]] that matches
+    /// its kind. A sink should return at once and do slower work elsewhere. Fail for a payload
+    /// it can't handle; the invoker then applies the interceptor's `failOpen`.
+    fn invoke(params: InvokeParams, interceptor: Interceptor, mut ctx: bloody_mcp.Context) -> Verdict fails { jsonrpc.RpcError }
+}
+
+/// Serves `interceptors/list` and `interceptor/invoke` for [[Interceptors]] above the
+/// `bloody_mcp.Handler` below, and advertises the extension with the events its interceptors cover.
+pub layer Server: bloody_mcp.Handler needs { bloody_mcp.Handler, Interceptors } {
+    fn info() -> bloody_mcp.ServerInfo {
+        let info: bloody_mcp.ServerInfo = bloody_mcp.Handler.info()
+        let events: Vec<str> = []
+        for i in Interceptors.list() {
+            for h in i.hooks {
+                for e in h.events {
+                    if !events.contains(e) { events.push(e.clone()) }
+                }
+            }
+        }
+        let setting: str = "${std.json.encode(EXTENSION_ID)}:{\"supportedEvents\":${std.json.encode(events)}}"
+        let ext: str = info.capabilities.extensions.clone()
+        let merged: str = if ext.is_empty() || std.text.trim(ext) == "{}" { "{$setting}" } else { "{$setting,${std.text.trim(ext)[1..]}" }
+        bloody_mcp.ServerInfo { capabilities: bloody_mcp.ServerCapabilities { extensions: merged, ..info.capabilities.clone() }, ..info }
+    }
+
+    fn extension_request(method: str, params: str, mut ctx: bloody_mcp.Context) -> Option<str> fails { jsonrpc.RpcError } {
+        match method {
+            "interceptors/list" => {
+                let event: Option<str> = try { std.json.Cursor.new(params).opt_str("event")? } catch { std.json.Bad { .. } => .None }
+                let listed: Vec<Interceptor> = []
+                for i in Interceptors.list() {
+                    check_descriptor(i)?
+                    if event is .Some(e) && !hooks_match(i.hooks, e, .Request) && !hooks_match(i.hooks, e, .Response) { continue }
+                    listed.push(i.clone())
+                }
+                .Some(std.json.encode(ListInterceptorsResult { interceptors: listed }))
+            },
+            "interceptor/invoke" => .Some(invoke(params, mut ctx)?),
+            _ => bloody_mcp.Handler.extension_request(method, params, mut ctx)?,
+        }
+    }
+    ..
+}
+
+/// Refuses a sink declared in audit mode, which the SEP forbids.
+priv fn check_descriptor(i: Interceptor) fails { jsonrpc.RpcError } {
+    if i.kind is .Sink && i.mode == .Some(Mode.Audit) {
+        fail jsonrpc.RpcError.internal_error("interceptor `${i.name}` is a sink declared with mode audit, which is not allowed")
+    }
+}
+
+priv fn invoke(params: str, mut ctx: bloody_mcp.Context) -> str needs { Interceptors } fails { jsonrpc.RpcError } {
+    let p: InvokeParams = try { std.json.decode<InvokeParams>(params)? } catch { std.json.Bad { .. } => fail jsonrpc.RpcError.invalid_params("invalid interceptor/invoke params") }
+    let found: Option<Interceptor> = .None
+    for i in Interceptors.list() {
+        if i.name == p.name { found = .Some(i.clone()) }
+    }
+    let .Some(i) = found else { fail jsonrpc.RpcError.invalid_params("Unknown interceptor: ${p.name}") }
+    check_descriptor(i)?
+    if !hooks_match(i.hooks, p.event, p.phase) {
+        fail jsonrpc.RpcError.invalid_params("interceptor `${i.name}` doesn't hook ${p.event} in that phase")
+    }
+    let started: u64 = std.perf.now_ns()
+    let verdict: Verdict = Interceptors.invoke(p, i, mut ctx)?
+    let now: u64 = std.perf.now_ns()
+    let base: InvokeResult = InvokeResult { interceptor: i.name.clone(), kind: i.kind, phase: p.phase, duration_ms: .Some(if now > started { (now - started) / 1_000_000 } else { 0 }) }
+    let result: InvokeResult = match (i.kind, verdict) {
+        (Kind.Validation, Verdict.Checked { valid, severity, messages }) => InvokeResult { valid: .Some(valid), severity: severity.clone(), messages: messages.clone(), ..base },
+        (Kind.Mutation, Verdict.Mutated { payload, modified }) => InvokeResult { modified: .Some(modified), payload: payload.clone(), ..base },
+        (Kind.Sink, Verdict.Recorded { recorded }) => InvokeResult { recorded: .Some(recorded), ..base },
+        _ => fail jsonrpc.RpcError.internal_error("Interceptor execution failed: `${i.name}` returned a result of another kind"),
+    }
+    std.json.encode(result)
+}
+
+// ---------------------------------------------------------------------------------------------
+// The invoker's chain
+// ---------------------------------------------------------------------------------------------
+
+/// How the invoker runs one interceptor in its deployment. Unset fields keep the interceptor's
+/// own defaults.
+@derive(Eq, Show)
+pub struct Override {
+    pub fail_open: Option<bool> = .None
+    /// A `priorityHint` as JSON text; empty keeps the interceptor's.
+    pub priority_hint: str = ""
+    pub mode: Option<Mode> = .None
+    pub timeout_ms: Option<u64> = .None
+    /// Narrows the hooks to these, which must be within the declared ones; empty keeps them.
+    pub hooks: Vec<Hook> = []
+}
+
+/// One interceptor the invoker applies: which server offered it, its descriptor, and the
+/// invoker's overrides.
+@derive(Eq, Show)
+pub struct Entry {
+    /// The invoker's own number for the server that listed this interceptor.
+    pub server: u64 = 0
+    pub interceptor: Interceptor
+    pub overrides: Override = Override {}
+}
+
+/// The interceptors an invoker applies, with their overrides checked.
+@derive(Eq, Show)
+pub struct Chain {
+    priv entries: Vec<Entry>
+}
+
+/// Why a chain can't be built.
+@derive(Eq, Show)
+pub struct ChainError {
+    pub message: str
+}
+
+/// A chain of `entries`, refusing sinks in audit mode (declared or overridden) and hook
+/// overrides that reach events or phases the interceptor doesn't declare.
+pub fn Chain.new(entries: Vec<Entry>) -> Chain fails { ChainError } {
+    for e in entries {
+        let i: Interceptor = e.interceptor
+        let mode: Option<Mode> = if e.overrides.mode.is_some() { e.overrides.mode } else { i.mode }
+        if i.kind is .Sink && mode == .Some(Mode.Audit) { fail ChainError { message: "sink `${i.name}` can't run in audit mode" } }
+        for h in e.overrides.hooks {
+            for ev in h.events {
+                if !declares(i.hooks, ev, h.phase) { fail ChainError { message: "override for `${i.name}` widens its hooks to `$ev`" } }
+            }
+        }
+    }
+    Chain { entries: entries.clone() }
+}
+
+/// Whether the declared `hooks` cover the override event pattern `ev` in `phase`: the same
+/// pattern, a pattern the declared wildcard covers, or anything under a declared `*`.
+priv fn declares(hooks: Vec<Hook>, ev: str, phase: Phase) -> bool {
+    for h in hooks {
+        if h.phase != phase { continue }
+        for d in h.events {
+            if d == ev || d == "*" { return true }
+            if !ev.ends_with("/*") && event_matches(d, ev) { return true }
+            if ev.ends_with("/*") && d.ends_with("/*") && ev.starts_with(d[0..d.len() - 1].clone()) { return true }
+        }
+    }
+    false
+}
+
+/// Whether the payload is leaving this side of a trust boundary or arriving at it, which
+/// decides the order: mutate, validate, sink when sending; validate, mutate, sink when
+/// receiving.
+@derive(Copy, Eq, Show)
+pub enum Direction {
+    Sending
+    Receiving
+}
+
+/// One `interceptor/invoke` the invoker sends to server `server`.
+@derive(Eq, Show)
+pub struct Call {
+    pub server: u64
+    pub interceptor: str
+    /// The `interceptor/invoke` params as JSON text.
+    pub params: str
+}
+
+/// One run of a chain for one lifecycle event. Send each [[Run.next]] call and give its result
+/// to [[Run.feed]] until there are none, then read [[Run.finish]].
+pub struct Run {
+    priv steps: Vec<Step>
+    priv at: u64 = 0
+    priv event: str
+    priv phase: Phase
+    priv payload: str
+    priv original: str
+    priv context: str
+    priv blocked: Option<jsonrpc.RpcError> = .None
+    priv results: Vec<InvokeResult> = []
+    priv audit: Vec<InvokeResult> = []
+    priv validation_errors: Vec<str> = []
+    priv waiting: bool = false
+    priv sinks: Vec<Call> = []
+}
+
+@derive(Eq, Show)
+priv struct Step {
+    entry: Entry
+    fail_open: bool
+    audit: bool
+}
+
+/// Starts running the chain for `event` in `phase` on `payload` (JSON text). `context` is the
+/// invocation context as a JSON object, or empty.
+pub fn Chain.start(c: Chain, event: str, phase: Phase, direction: Direction, payload: str, context: str = "") -> Run {
+    let mutations: Vec<Entry> = []
+    let validations: Vec<Entry> = []
+    let sinks: Vec<Entry> = []
+    for e in c.entries {
+        let hooks: Vec<Hook> = if e.overrides.hooks.is_empty() { e.interceptor.hooks.clone() } else { e.overrides.hooks.clone() }
+        if !hooks_match(hooks, event, phase) { continue }
+        match e.interceptor.kind {
+            .Mutation => mutations.push(e.clone()),
+            .Validation => validations.push(e.clone()),
+            .Sink => sinks.push(e.clone()),
+        }
+    }
+    mutations.sort_by_key(|e: Entry| -> (i64, str) {
+        let hint: str = if e.overrides.priority_hint.is_empty() { e.interceptor.priority_hint.clone() } else { e.overrides.priority_hint.clone() }
+        (priority_in(hint, phase), e.interceptor.name.clone())
+    })
+    let ordered: Vec<Entry> = []
+    match direction {
+        .Sending => { for e in mutations { ordered.push(e.clone()) }; for e in validations { ordered.push(e.clone()) } },
+        .Receiving => { for e in validations { ordered.push(e.clone()) }; for e in mutations { ordered.push(e.clone()) } },
+    }
+    let steps: Vec<Step> = []
+    for e in ordered {
+        let mode: Mode = e.overrides.mode ?? e.interceptor.mode ?? Mode.Active
+        steps.push(Step { entry: e.clone(), fail_open: e.overrides.fail_open ?? e.interceptor.fail_open ?? false, audit: mode is .Audit })
+    }
+    let run: Run = Run { steps, event: event.clone(), phase, payload: payload.clone(), original: payload.clone(), context: context.clone() }
+    for e in sinks { run.sinks.push(run.call_for(e)) }
+    run
+}
+
+priv fn Run.call_for(r: Run, e: Entry) -> Call {
+    let params: InvokeParams = InvokeParams {
+        name: e.interceptor.name.clone(),
+        event: r.event.clone(),
+        phase: r.phase,
+        payload: r.payload.clone(),
+        timeout_ms: e.overrides.timeout_ms,
+        context: r.context.clone(),
+    }
+    Call { server: e.server, interceptor: e.interceptor.name.clone(), params: std.json.encode(params) }
+}
+
+/// The next invocation to send, or `.None` once the chain has decided.
+pub fn Run.next(mut r: Run) -> Option<Call> {
+    if r.waiting || r.blocked.is_some() { return .None }
+    if r.at == r.steps.len() {
+        r.decide_validations()
+        return .None
+    }
+    let step: Step = r.steps[r.at].clone()
+    // Validations decide only after all have run, so reaching the first mutation after them
+    // when receiving decides them first.
+    if step.entry.interceptor.kind is .Mutation && r.decide_validations() { return .None }
+    r.waiting = true
+    .Some(r.call_for(step.entry))
+}
+
+/// Gives the run the outcome of the call [[Run.next]] last returned: the `interceptor/invoke`
+/// result as JSON text, or why it failed (an error response, a timeout, a lost connection).
+pub fn Run.feed(mut r: Run, outcome: Result<str, str>) {
+    if !r.waiting { return }
+    r.waiting = false
+    let step: Step = r.steps[r.at].clone()
+    r.at += 1
+    let i: Interceptor = step.entry.interceptor
+    let parsed: Result<InvokeResult, str> = match outcome {
+        .Ok(text) => match (try std.json.decode<InvokeResult>(text)).ok() {
+            .Some(res) => .Ok(res),
+            .None => .Err("the result is not an interceptor result"),
+        },
+        .Err(why) => .Err(why.clone()),
+    }
+    let res: InvokeResult = match parsed {
+        .Ok(res) => res,
+        .Err(why) => return r.failed(step, why),
+    }
+    match i.kind {
+        .Validation => {
+            if !(res.kind is .Validation) { return r.failed(step, "a validator returned a ${std.text.show(res.kind)} result") }
+            if step.audit { r.audit.push(res.clone()) } else {
+                if res.blocks() {
+                    for m in res.messages { r.validation_errors.push("{\"interceptor\":${std.json.encode(i.name)},\"severity\":${std.json.encode(res.severity ?? m.severity.clone())},\"message\":${std.json.encode(m.message)}}") }
+                    if res.messages.is_empty() { r.validation_errors.push("{\"interceptor\":${std.json.encode(i.name)},\"severity\":\"error\",\"message\":\"validation failed\"}") }
+                }
+                r.results.push(res.clone())
+            }
+        },
+        .Mutation => {
+            if res.kind is .Validation && res.blocks() && !step.audit {
+                r.validation_errors.push("{\"interceptor\":${std.json.encode(i.name)},\"severity\":\"error\",\"message\":\"the mutator rejected the payload\"}")
+                r.blocked = .Some(validation_failed(r.validation_errors))
+                return
+            }
+            if !(res.kind is .Mutation) || res.payload.is_empty() { return r.failed(step, "a mutator returned no mutation result") }
+            if step.audit { r.audit.push(res.clone()) } else {
+                if res.modified != .Some(false) { r.payload = res.payload.clone() }
+                r.results.push(res.clone())
+            }
+        },
+        .Sink => (),
+    }
+}
+
+/// A validator or mutator that crashed, timed out or answered with the wrong kind: the run
+/// carries on when it's in audit mode or fails open, and stops otherwise.
+priv fn Run.failed(mut r: Run, step: Step, why: str) {
+    if step.audit || step.fail_open { return }
+    let i: Interceptor = step.entry.interceptor
+    let data: str = "{\"failedInterceptor\":${std.json.encode(i.name)},\"reason\":${std.json.encode(why)}}"
+    let message: str = if i.kind is .Mutation { "Interceptor mutation failed" } else { "Interceptor execution failed" }
+    r.blocked = .Some(jsonrpc.RpcError { code: jsonrpc.ERR_INTERNAL_ERROR, message, data: .Some(data) })
+}
+
+/// Blocks the run when a validator that has run found an error. Returns whether it blocked.
+priv fn Run.decide_validations(mut r: Run) -> bool {
+    if r.blocked.is_none() && !r.validation_errors.is_empty() { r.blocked = .Some(validation_failed(r.validation_errors)) }
+    r.blocked.is_some()
+}
+
+priv fn validation_failed(errors: Vec<str>) -> jsonrpc.RpcError {
+    let list: str = "["
+    for i in 0..errors.len() {
+        if i > 0 { list.push(",") }
+        list.push(errors[i])
+    }
+    list.push("]")
+    jsonrpc.RpcError { code: jsonrpc.ERR_INVALID_PARAMS, message: "Interceptor validation failed", data: .Some("{\"validationErrors\":$list}") }
+}
+
+/// What a chain decided.
+@derive(Eq, Show)
+pub struct Report {
+    /// The payload to go on with, after every applied mutation; `.None` when blocked, so no
+    /// mutation applies when one fails.
+    pub payload: Option<str>
+    /// Why the operation must not go ahead: `-32602` for a failed validation, `-32603` for a
+    /// failed validator or mutator.
+    pub blocked: Option<jsonrpc.RpcError>
+    /// The results of the validators and mutators that applied, in the order they ran.
+    pub results: Vec<InvokeResult>
+    /// The results of interceptors in audit mode: findings and shadow mutations, not applied.
+    pub audit: Vec<InvokeResult>
+    /// The sink invocations to send once the operation has gone ahead, without waiting on
+    /// them or minding how they end. Empty when blocked.
+    pub sinks: Vec<Call>
+}
+
+/// What the run decided. Call it once [[Run.next]] returns `.None`.
+pub fn Run.finish(mut r: Run) -> Report {
+    let _ = r.decide_validations()
+    if r.waiting || r.at < r.steps.len() {
+        if r.blocked.is_none() { r.blocked = .Some(jsonrpc.RpcError.internal_error("the interceptor chain didn't finish")) }
+    }
+    let blocked: bool = r.blocked.is_some()
+    let sinks: Vec<Call> = []
+    if !blocked {
+        for s in r.sinks {
+            let p: InvokeParams = (try std.json.decode<InvokeParams>(s.params)).ok() ?? continue
+            sinks.push(Call { params: std.json.encode(InvokeParams { payload: r.payload.clone(), ..p }), ..s.clone() })
+        }
+    }
+    Report {
+        payload: if blocked { .None } else { .Some(r.payload.clone()) },
+        blocked: r.blocked.clone(),
+        results: r.results.clone(),
+        audit: r.audit.clone(),
+        sinks,
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Driving a chain over one connection
+// ---------------------------------------------------------------------------------------------
+
+/// The interceptors server `c` offers, optionally only those hooked on `event`.
+pub fn discover<T: ?Discard + bloody_mcp.Transport>(mut c: bloody_mcp.Client<T>, event: Option<str> = .None) -> Vec<Interceptor> needs { bloody_mcp.ClientHandler } fails { jsonrpc.Error, std.sys.IoError } {
+    let params: str = if event is .Some(e) { "{\"event\":${std.json.encode(e)}}" } else { "{}" }
+    c.request<T, ListInterceptorsResult>("interceptors/list", params)?.interceptors
+}
+
+/// Runs `chain` for `event` in `phase`, sending every invocation to the one interceptor
+/// server `c`. A failed invocation is fed to the run, which applies `failOpen`; sinks are left
+/// in the report for [[dispatch_sinks]].
+pub fn run<T: ?Discard + bloody_mcp.Transport>(mut c: bloody_mcp.Client<T>, chain: Chain, event: str, phase: Phase, direction: Direction, payload: str) -> Report needs { bloody_mcp.ClientHandler } fails { std.sys.IoError } {
+    let r: Run = chain.start(event, phase, direction, payload)
+    loop {
+        let .Some(call) = r.next() else { break }
+        let outcome: Result<str, str> = try {
+            .Ok(c.request<T, std.json.Value>("interceptor/invoke", call.params)?.encode())
+        } catch {
+            jsonrpc.Error { message, .. } => .Err(message.clone()),
+            _ => ?,
+        }
+        r.feed(outcome)
+    }
+    r.finish()
+}
+
+/// Sends each sink invocation to `c`, ignoring their results and failures. Call it after the
+/// operation the chain guarded has gone ahead.
+pub fn dispatch_sinks<T: ?Discard + bloody_mcp.Transport>(mut c: bloody_mcp.Client<T>, sinks: Vec<Call>) -> u64 needs { bloody_mcp.ClientHandler } {
+    let accepted: u64 = 0
+    for s in sinks {
+        let ok: bool = try {
+            let r: InvokeResult = c.request<T, InvokeResult>("interceptor/invoke", s.params)?
+            r.recorded == .Some(true)
+        } catch {
+            jsonrpc.Error { .. } => false,
+            std.sys.IoError { .. } => false,
+        }
+        if ok { accepted += 1 }
+    }
+    accepted
+}

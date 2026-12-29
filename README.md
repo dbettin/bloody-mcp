@@ -25,7 +25,7 @@
 - **Servers and clients** over stdio and Streamable HTTP, with OAuth 2.1 on both sides.
 - **Tested against the spec.** The [official conformance suite](docs/testing.md#conformance-suite) passes at 2026-07-28, and CI runs it with interop tests against the TypeScript SDK.
 - **Fast and small.** 58,724 requests per second on four cores, against 43,105 for Rust's rmcp, in under 10 MB of memory ([benchmarks](docs/benchmarks.md)).
-- **Opt-in extensions:** tasks, skills, events, apps and more.
+- **Opt-in extensions:** tasks, skills, events, apps and more, plus previews of drafts such as Server Cards, file uploads, interceptors and the 2027-03-30 revision.
 
 Only the 2026-07-28 spec is supported. Clients that open with `initialize` by default, such as the official TypeScript and Rust ones, need [their 2026-07-28 mode](docs/testing.md#against-the-official-sdks).
 
@@ -110,6 +110,10 @@ provide { bloody_mcp.ClientHandler.Refuse } {
 | [`bloody_mcp.ext.skills`](pkg/bloody_mcp/ext/skills) | Skill folders a server offers to the client's model |
 | [`bloody_mcp.ext.events`](pkg/bloody_mcp/ext/events) | Events by polling, push stream or webhook |
 | [`bloody_mcp.ext.apps`](pkg/bloody_mcp/ext/apps) | Tools with a user interface |
+| [`bloody_mcp.ext.cards`](pkg/bloody_mcp/ext/cards) | Server Cards and the AI Catalog, served and discovered |
+| [`bloody_mcp.ext.files`](pkg/bloody_mcp/ext/files) | Files sent inline with a tool call, and download targets |
+| [`bloody_mcp.ext.interceptors`](pkg/bloody_mcp/ext/interceptors) | Validators, mutators and sinks that check or change messages |
+| [`bloody_mcp.preview`](pkg/bloody_mcp/preview) | The draft 2027-03-30 revision: typed tool results and version tags |
 
 ## Documentation
 
@@ -119,7 +123,7 @@ provide { bloody_mcp.ClientHandler.Refuse } {
 | [Servers](docs/servers.md) | Tools, resources, prompts, progress, and asking the client for input |
 | [Clients](docs/clients.md) | Calling servers, subscriptions, and answering input requests |
 | [HTTP and authorization](docs/http.md) | Serving on every core, allowed hosts and origins, and OAuth |
-| [Extensions](docs/extensions.md) | Tasks, skills, events, apps and the authorization extensions |
+| [Extensions](docs/extensions.md) | Tasks, skills, events, apps, the authorization extensions and the draft previews |
 | [Testing](docs/testing.md) | Unit tests, conformance results and interop |
 | [Benchmarks](docs/benchmarks.md) | Speed and memory next to the TypeScript and Rust SDKs |
 

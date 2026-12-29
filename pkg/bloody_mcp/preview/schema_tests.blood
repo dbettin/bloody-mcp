@@ -1,0 +1,101 @@
+namespace bloody_mcp.preview
+
+priv fn passes(value: str, schema: str) -> bool {
+    (try validate(value, schema, Registry {})).is_ok()
+}
+
+test "types, required members and additional properties are checked" {
+    let person: str = r#"{"type":"object","properties":{"name":{"type":"string","minLength":1},"age":{"type":"integer","minimum":0}},"required":["name"],"additionalProperties":false}"#
+    assert passes(r#"{"name":"Ada","age":36}"#, person)
+    assert passes(r#"{"name":"Ada","age":36.0}"#, person)
+    assert !passes(r#"{"name":"Ada","age":36.5}"#, person)
+    assert !passes(r#"{"age":36}"#, person)
+    assert !passes(r#"{"name":""}"#, person)
+    assert !passes(r#"{"name":"Ada","email":"a@example.com"}"#, person)
+    assert !passes(r#"{"name":"Ada","age":-1}"#, person)
+    assert !passes(r#"["Ada"]"#, person)
+    assert passes("null", r#"{"type":"null"}"#)
+    assert !passes("0", r#"{"type":"null"}"#)
+    assert passes("\"x\"", r#"{"type":["null","string"]}"#)
+    assert passes("[1,2]", "{}")
+}
+
+test "arrays check prefix items, items, bounds and uniqueness" {
+    let pair: str = r#"{"type":"array","prefixItems":[{"type":"string"},{"type":"number"}],"items":false,"minItems":2}"#
+    assert passes(r#"["a",1]"#, pair)
+    assert !passes(r#"["a",1,2]"#, pair)
+    assert !passes(r#"[1,"a"]"#, pair)
+    assert !passes(r#"["a"]"#, pair)
+    assert passes("[]", r#"{"type":"array","maxItems":0}"#)
+    assert !passes("[1,1.0]", r#"{"uniqueItems":true}"#)
+    assert passes(r#"[{"a":1,"b":2},{"b":2,"a":2}]"#, r#"{"uniqueItems":true}"#)
+    assert !passes(r#"[{"a":1,"b":2},{"b":2,"a":1}]"#, r#"{"uniqueItems":true}"#)
+    assert passes("[1,\"x\"]", r#"{"contains":{"type":"string"}}"#)
+    assert !passes("[1,2]", r#"{"contains":{"type":"string"}}"#)
+}
+
+test "unions, enums, consts, negation and conditionals" {
+    assert passes("\"b\"", r#"{"enum":["a","b"]}"#)
+    assert !passes("\"c\"", r#"{"enum":["a","b"]}"#)
+    assert passes(r#"{"k":[1,2]}"#, r#"{"const":{"k":[1,2.0]}}"#)
+    assert passes("3", r#"{"anyOf":[{"type":"string"},{"type":"integer"}]}"#)
+    assert !passes("true", r#"{"anyOf":[{"type":"string"},{"type":"integer"}]}"#)
+    assert !passes("3", r#"{"oneOf":[{"type":"number"},{"type":"integer"}]}"#)
+    assert passes("3.5", r#"{"oneOf":[{"type":"number"},{"type":"integer"}]}"#)
+    assert !passes("\"x\"", r#"{"not":{"type":"string"}}"#)
+    let conditional: str = r#"{"if":{"properties":{"kind":{"const":"user"}}},"then":{"required":["email"]},"else":{"required":["id"]}}"#
+    assert passes(r#"{"kind":"user","email":"a@example.com"}"#, conditional)
+    assert !passes(r#"{"kind":"user","id":1}"#, conditional)
+    assert passes(r#"{"kind":"bot","id":1}"#, conditional)
+}
+
+test "patterns use the regex engine, and other string and number bounds apply" {
+    assert passes("\"abc-123\"", r#"{"pattern":"^[a-z]+-[0-9]+$"}"#)
+    assert !passes("\"ABC-123\"", r#"{"pattern":"^[a-z]+-[0-9]+$"}"#)
+    assert passes("\"héllo\"", r#"{"maxLength":5}"#)
+    assert !passes("10", r#"{"exclusiveMaximum":10}"#)
+    assert passes("0.3", r#"{"multipleOf":0.1}"#)
+    assert !passes("0.35", r#"{"multipleOf":0.1}"#)
+    assert passes(r#"{"ab":1}"#, r#"{"patternProperties":{"^a":{"type":"integer"}},"additionalProperties":false}"#)
+    assert !passes(r#"{"ab":"x"}"#, r#"{"patternProperties":{"^a":{"type":"integer"}}}"#)
+    assert !passes(r#"{"Bad":1}"#, r#"{"propertyNames":{"pattern":"^[a-z]+$"}}"#)
+}
+
+test "references resolve inside the document, to registered ids and to the MCP built-ins only" {
+    let tree: str = r##"{"$defs":{"node":{"type":"object","properties":{"kids":{"type":"array","items":{"$ref":"#/$defs/node"}}},"additionalProperties":false}},"$ref":"#/$defs/node"}"##
+    assert passes(r#"{"kids":[{"kids":[]},{}]}"#, tree)
+    assert !passes(r#"{"kids":[{"other":1}]}"#, tree)
+    assert passes(r#"[{"type":"image","data":"AA==","mimeType":"image/png"},"caption"]"#, CONTENT_LIST_SCHEMA)
+    assert passes(r#"[{"type":"text","text":"legacy"}]"#, CONTENT_LIST_SCHEMA)
+    assert !passes(r#"[{"type":"image","data":"AA=="}]"#, CONTENT_LIST_SCHEMA)
+    assert !passes("{}", r#"{"$ref":"https://example.com/schema.json"}"#)
+    assert !passes("{}", r##"{"$ref":"#/$defs/missing"}"##)
+
+    let report: str = r#"{"$id":"urn:example:report","$defs":{"Rows":{"type":"array","items":{"type":"integer"}}},"type":"object"}"#
+    let registry: Registry = Registry.of([report.clone()])?
+    assert (try validate("[1,2]", r##"{"$ref":"urn:example:report#/$defs/Rows"}"##, registry)).is_ok()
+    assert (try validate("[\"x\"]", r##"{"$ref":"urn:example:report#/$defs/Rows"}"##, registry)).is_err()
+    assert (try Registry.of([r#"{"$id":"urn:mcp:image"}"#])).is_err()
+    assert (try Registry.of([report, r#"{"$id":"urn:example:report","type":"string"}"#])).is_err()
+}
+
+test "keywords the validator can't check fail instead of passing" {
+    assert !passes("{}", r#"{"unevaluatedProperties":false}"#)
+    assert !passes("1", r##"{"$dynamicRef":"#meta"}"##)
+    assert !passes("1", "true")
+    assert !passes("not json", "{}")
+}
+
+test "deeply nested values stop at the depth limit" {
+    let deep: str = ""
+    for _ in 0..100 { deep.push("[") }
+    for _ in 0..100 { deep.push("]") }
+    assert !passes(deep, r##"{"$defs":{"a":{"type":"array","items":{"$ref":"#/$defs/a"}}},"$ref":"#/$defs/a"}"##)
+}
+
+test "canonical JSON sorts members, so reordering doesn't change it" {
+    let a: std.json.Value = std.json.Value.parse(r#"{"b":[1,{"y":2,"x":1}],"a":"q"}"#)?
+    let b: std.json.Value = std.json.Value.parse(r#"{ "a" : "q", "b" : [1, {"x":1,"y":2}] }"#)?
+    assert canonical_json(a) == r#"{"a":"q","b":[1,{"x":1,"y":2}]}"#
+    assert canonical_json(a) == canonical_json(b)
+}

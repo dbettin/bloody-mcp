@@ -12,8 +12,12 @@ MCP extensions add features outside the core 2026-07-28 spec. This SDK supports 
 | Workload identity federation (SEP-1933) | client | `bloody_mcp.http` | `auth/wif-jwt-bearer` |
 | Enterprise-managed authorization (SEP-990) | client | `bloody_mcp.http` | `auth/enterprise-managed-authorization` |
 | DPoP (SEP-1932) | client | `bloody_mcp.http` | `auth/dpop`, `auth/dpop-nonce` |
+| Server Cards (`io.modelcontextprotocol/server-card`, SEP-2127) | server and client | `bloody_mcp.ext.cards` | none in the suite |
+| Files (`io.modelcontextprotocol/files`, SEP-3635), inline uploads only | server and client | `bloody_mcp.ext.files` | none in the suite |
+| Interceptors (`io.modelcontextprotocol/interceptors`, SEP-2624) | server and client | `bloody_mcp.ext.interceptors` | none in the suite |
+| The 2027-03-30 revision: typed tool results (SEP-3676) and version tags (SEP-3681) | server and client | `bloody_mcp.preview` | none in the suite |
 
-Tasks, skills, events and apps are packages of their own; the rest are in `bloody_mcp.http`. Add the ones you use with the commands in [Installation](installation.md#extensions).
+Tasks, skills, events, apps, cards, files, interceptors and the 2027-03-30 revision are packages of their own; the rest are in `bloody_mcp.http`. A program that doesn't add one builds and behaves exactly as with `bloody_mcp` alone. Add the ones you use with the commands in [Installation](installation.md#extensions).
 
 ## Tasks
 
@@ -225,3 +229,34 @@ let o = bloody_mcp.http.OAuth.new(redirect_uri, "My client").with_dpop(bloody_mc
 
 When the authorization server takes ES256 proofs, the client signs a proof for the token request and a fresh one for every MCP request, and sends the token with the `DPoP` scheme. It retries once when a server asks for a nonce. With any other server it falls back to bearer tokens.
 
+## Server Cards
+
+`ServerCard.of(name, info, url)` builds a card for the endpoint at `url`. Add headers with `Remote.with_header` and `Header.required`, then check it with `ServerCard.check`. List the cards a domain hosts in a `Site` and serve them with the `Serve(site.documents()?)` layer above `bloody_mcp.http`. It answers `GET` and `OPTIONS` for `<MCP URL>/server-card` and `/.well-known/ai-catalog.json`, with CORS headers, an hour of caching and an ETag.
+
+Clients call `discover(origin)` to read a domain's catalog and its cards, or `fetch_card(card_url(endpoint))` for one card. Neither follows redirects, and plain `http` works only on loopback.
+
+## Files
+
+Mark a file argument with `file_schema(accept, max_size, require_digest)` and advertise the extension with `with_files(caps, max_inline_bytes)`. In `call_tool`, `receive(params.arguments, input_schema, max_inline_bytes)` returns the files with their bytes, or the reason to return `CallToolResult.error`. It checks each declared size, `maxSize`, `accept`, the inline total, duplicate ids and digests.
+
+A tool lists files the client can fetch with `offer_downloads(mut ctx, targets)`. It fails with `-32021` unless the client declared `download` (`client_capabilities(true)`). Clients read targets with `downloads(meta, at)` and fetch one with `fetch`. Both enforce the target rules: https only, no forbidden or routing headers, and credentials only to the MCP server's origin. `fetch` then checks the size and digest of what it downloads.
+
+Out-of-band uploads are not implemented. They need sealed request state, upload targets and storage confirmation, and the draft still leaves parts of that open. A server built on this package advertises no `upload` setting, so clients send every file inline.
+
+## Interceptors
+
+An interceptor server implements the `Interceptors` service and provides the `Server` layer above its `bloody_mcp.Handler`. That layer answers `interceptors/list` and `interceptor/invoke`, and advertises the events its interceptors cover. Each interceptor is a `Validation`, a `Mutation` or a `Sink`. A sink reacts to a message without blocking or changing it, and returns `Verdict.recorded()` at once.
+
+An invoker builds a `Chain` from the interceptors it found with `discover`, then calls `run` for each message. When sending, a run applies mutations in priority order before validations; when receiving, it validates first. The `Report` says whether the message was blocked, gives the final payload, and lists the sink calls. Send those with `dispatch_sinks` after the message goes ahead; their failures are ignored.
+
+The draft doesn't yet say when a failed validation blocks (working group issue #51). Here, `valid: false` blocks when its severity is `error`, or when it has no severity and either an error message or no messages at all.
+
+## The 2027-03-30 revision
+
+`bloody_mcp.preview` serves the draft `2027-03-30` revision next to `2026-07-28`. Write tools once against the `Tools` service and provide the `Revision(Options {})` layer above your `bloody_mcp.Handler`. Every `Tool` needs an output schema: `Tool.new(name, description, input_schema, output_schema)`, or `Tool.returning<R>` to derive it from a type. A call returns a `ToolResult`, such as `ToolResult.of(value)` or `ToolResult.error(message)`.
+
+A client at `2027-03-30` gets one typed `result` with its `resultSchema`. The server validates the result against the schema and answers `-32603` when they don't match. A client at `2026-07-28` gets the same tools as `content` and `structuredContent`, as before. On the client side, `with_protocol_version(PROTOCOL_VERSION)` on a `bloody_mcp.Client` or `bloody_mcp.http.Client` sends the new version, and the package's `list_tools`, `call_tool` and their `_http` forms check what comes back.
+
+Each tool, prompt, resource and template gets a `versionTag`: its own, or `definition_tag` of its definition when `auto_tags` is on. Clients send the tag back through `call_tool` or `call_tool_http`, which also sets the `Mcp-Version-Tag` header. `Options.tags` decides what happens to a call prepared with an outdated tag. `Ignore` runs it unchecked, and `Stale` runs it and marks the result stale. `Enforce`, the default, refuses it with `-32030` unless `Tools.compatible` accepts it. Over HTTP, the `VersionTags(path)` layer refuses a header that disagrees with the body (`400`, `-32020`) and answers `409` on `-32030`.
+
+A layer for another revision builds on two `bloody_mcp.Handler` operations, which change nothing by default: `protocol_versions` adds versions the server accepts, and `answer_at` answers a method differently at one of them. `Context.add_result_meta` adds members to a result's `_meta`.

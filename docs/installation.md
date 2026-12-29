@@ -47,7 +47,7 @@ blood pkg add github:dbettin/bloody-mcp --branch=main --path=pkg/bloody_mcp/http
 
 ## Extensions
 
-Each extension is its own package, so add only the ones you use. Events works over HTTP and needs `bloody_mcp.http`; the others need only `bloody_mcp`:
+Each extension is its own package, so add only the ones you use. Events, cards and files work over HTTP and need `bloody_mcp.http`; the others need only `bloody_mcp`:
 
 ```sh
 blood pkg add github:dbettin/bloody-mcp --branch=main --path=pkg/bloody_mcp/ext/tasks --name=bloody_mcp.ext.tasks \
@@ -57,6 +57,19 @@ blood pkg add github:dbettin/bloody-mcp --branch=main --path=pkg/bloody_mcp/ext/
 blood pkg add github:dbettin/bloody-mcp --branch=main --path=pkg/bloody_mcp/ext/apps --name=bloody_mcp.ext.apps \
   --caps=.Clock --caps=.Random --caps=.Scheduler
 blood pkg add github:dbettin/bloody-mcp --branch=main --path=pkg/bloody_mcp/ext/events --name=bloody_mcp.ext.events \
+  --caps=.Clock --caps=.Fs --caps=.Net --caps=.Process --caps=.Random --caps=.Scheduler
+blood pkg add github:dbettin/bloody-mcp --branch=main --path=pkg/bloody_mcp/ext/cards --name=bloody_mcp.ext.cards \
+  --caps=.Clock --caps=.Fs --caps=.Net --caps=.Process --caps=.Random --caps=.Scheduler
+blood pkg add github:dbettin/bloody-mcp --branch=main --path=pkg/bloody_mcp/ext/files --name=bloody_mcp.ext.files \
+  --caps=.Clock --caps=.Fs --caps=.Net --caps=.Process --caps=.Random --caps=.Scheduler
+blood pkg add github:dbettin/bloody-mcp --branch=main --path=pkg/bloody_mcp/ext/interceptors --name=bloody_mcp.ext.interceptors \
+  --caps=.Clock --caps=.Random --caps=.Scheduler
+```
+
+The draft 2027-03-30 revision is `bloody_mcp.preview`, which also needs `bloody_mcp.http`:
+
+```sh
+blood pkg add github:dbettin/bloody-mcp --branch=main --path=pkg/bloody_mcp/preview --name=bloody_mcp.preview \
   --caps=.Clock --caps=.Fs --caps=.Net --caps=.Process --caps=.Random --caps=.Scheduler
 ```
 

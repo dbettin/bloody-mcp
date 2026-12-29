@@ -1,0 +1,104 @@
+namespace bloody_mcp.ext.cards
+
+/// Stands in for the MCP endpoint below the cards.
+priv layer Endpoint: http.Exchange {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(http.Method.Post, "/mcp", 0)?
+    }
+
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if http.unmatched_response(req) is .Some(res) { return http.Outcome.Reply(res) }
+        http.Outcome.Reply(http.Response.text(200, "mcp"))
+    }
+}
+
+priv fn weather() -> ServerCard {
+    let info: bloody_mcp.Implementation = bloody_mcp.Implementation { name: "weather", version: "1.2.0", title: .Some("Weather"), description: .Some("Forecasts for any city") }
+    let card: ServerCard = ServerCard.of("com.example/weather", info, "https://api.example.com/mcp")
+    let remote: Remote = Remote.streamable_http("https://api.example.com/mcp").with_header(Header.required("X-Api-Key", "Your API key", true))
+    ServerCard { remotes: [remote], ..card }
+}
+
+test "a card has the schema, identity, remote headers and protocol versions" {
+    let got: str = std.json.encode(weather())
+    assert got == r#"{"$schema":"https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json","name":"com.example/weather","version":"1.2.0","description":"Forecasts for any city","title":"Weather","remotes":[{"type":"streamable-http","url":"https://api.example.com/mcp","headers":[{"name":"X-Api-Key","description":"Your API key","isRequired":true,"isSecret":true}],"supportedProtocolVersions":["2026-07-28"]}]}"#
+    assert parse_card(got)? == weather()
+}
+
+test "cards that break the schema are refused" {
+    let ok: ServerCard = weather()
+    assert (try ok.check()).is_ok()
+    assert (try ServerCard { name: "weather", ..weather() }.check()).is_err()
+    assert (try ServerCard { name: "com.example/", ..weather() }.check()).is_err()
+    assert (try ServerCard { name: "com_example/weather", ..weather() }.check()).is_err()
+    assert (try ServerCard { name: "com.example/my_weather", ..weather() }.check()).is_ok()
+    assert (try ServerCard { version: "^1.2.0", ..weather() }.check()).is_err()
+    assert (try ServerCard { version: "1.x", ..weather() }.check()).is_err()
+    assert (try ServerCard { version: "2.1.0-alpha", ..weather() }.check()).is_ok()
+    assert (try ServerCard { description: "", ..weather() }.check()).is_err()
+    assert (try ServerCard { remotes: [Remote { url: "ftp://example.com/mcp" }], ..weather() }.check()).is_err()
+    assert (try ServerCard { remotes: [Remote { url: "{tenant_url}/mcp" }], ..weather() }.check()).is_ok()
+    assert (try ServerCard { remotes: [Remote { url: "https://example.com/mcp", extensions_info: r#"{"events":{}}"# }], ..weather() }.check()).is_err()
+    assert (try ServerCard { remotes: [Remote { url: "https://example.com/mcp", extensions_info: r#"{"io.modelcontextprotocol/events":{}}"# }], ..weather() }.check()).is_ok()
+    assert (try parse_card(r#"{"name":"com.example/weather"}"#)).is_err()
+}
+
+test "a card is served at the endpoint's URL plus /server-card, and listed under a reversed-domain identifier" {
+    assert card_url("https://api.example.com/mcp") == "https://api.example.com/mcp/server-card"
+    assert card_url("https://api.example.com/mcp/?tenant=a#x") == "https://api.example.com/mcp/server-card"
+    assert url_path("https://api.example.com/tenants/a/mcp/server-card") == "/tenants/a/mcp/server-card"
+    assert url_path("https://api.example.com") == "/"
+    assert catalog_identifier("com.example/weather") == "urn:air:example.com:mcp:weather"
+    assert catalog_identifier("io.github.acme/docs-search") == "urn:air:acme.github.io:mcp:docs-search"
+    let h: Hosted = Hosted.new(weather())?
+    assert h.path == "/mcp/server-card"
+    assert std.json.encode(h.entry()) == r#"{"identifier":"urn:air:example.com:mcp:weather","type":"application/mcp-server-card+json","url":"https://api.example.com/mcp/server-card"}"#
+}
+
+test "a catalog refuses two cards with one name, and entries with both or neither of url and data" {
+    let h: Hosted = Hosted.new(weather())?
+    assert (try Site { cards: [h.clone(), h.clone()] }.documents()).is_err()
+    let both: CatalogEntry = CatalogEntry { identifier: "urn:air:a", url: .Some("https://a.example/mcp/server-card"), data: .Some(weather()) }
+    assert (try Site { extra: [both] }.documents()).is_err()
+    assert (try Site { extra: [CatalogEntry { identifier: "urn:air:a" }] }.documents()).is_err()
+    let other: CatalogEntry = CatalogEntry { identifier: "urn:air:agents", kind: "application/a2a-agent-card+json" }
+    let inline: CatalogEntry = CatalogEntry { identifier: "urn:air:example.com:mcp:inline", data: .Some(weather()) }
+    let c: Catalog = Site { cards: [h], extra: [other, inline] }.catalog_document()?
+    assert c.cards().len() == 2
+    assert parse_catalog(std.json.encode(c))? == c
+}
+
+test "the card and catalog are served with CORS, caching and an ETag, and the endpoint still answers below them" {
+    let docs: Documents = Site { cards: [Hosted.new(weather())?], host: .Some(CatalogHost { display_name: "Example" }) }.documents()?
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, http.SseHub.Memory(http.SseHubConfig {}), Endpoint, Serve(docs) } {
+        let srv: http.TestServer = http.TestServer.new()?
+        let card = srv.call(http.TestReq.get("/mcp/server-card").header("Accept", CARD_TYPE))
+        assert card.status == 200
+        assert card.content_type() == .Some(CARD_TYPE)
+        assert card.header("Access-Control-Allow-Origin") == .Some("*")
+        assert card.header("Access-Control-Expose-Headers") == .Some("ETag")
+        assert card.header("Cache-Control") == .Some("public, max-age=3600")
+        assert parse_card(card.body_text()?)? == weather()
+        let tag: str = (card.header("ETag") ?? "").to_owned()
+        assert tag == etag(std.json.encode(weather()))
+
+        let again = srv.call(http.TestReq.get("/mcp/server-card").header("If-None-Match", tag))
+        assert again.status == 304
+        assert again.body_text()? == ""
+        assert srv.call(http.TestReq.get("/mcp/server-card").header("If-None-Match", "\"stale\"")).status == 200
+
+        let preflight = srv.call(http.TestReq.options("/mcp/server-card"))
+        assert preflight.status == 204
+        assert preflight.header("Access-Control-Allow-Methods") == .Some("GET")
+
+        let catalog = srv.call(http.TestReq.get(CATALOG_PATH))
+        assert catalog.status == 200
+        assert catalog.content_type() == .Some(CATALOG_TYPE)
+        assert catalog.body_text()? == r#"{"specVersion":"1.0","host":{"displayName":"Example"},"entries":[{"identifier":"urn:air:example.com:mcp:weather","type":"application/mcp-server-card+json","url":"https://api.example.com/mcp/server-card"}]}"#
+
+        assert srv.call(http.TestReq.post("/mcp").body_json("{}")).body_text()? == "mcp"
+        let post = srv.call(http.TestReq.post("/mcp/server-card").body_json("{}"))
+        assert post.status == 405
+        assert srv.get("/other").status == 404
+    }
+}

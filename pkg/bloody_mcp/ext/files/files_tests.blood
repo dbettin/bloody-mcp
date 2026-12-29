@@ -1,0 +1,169 @@
+namespace bloody_mcp.ext.files
+
+priv const UPLOAD_SCHEMA: str = r#"{"type":"object","properties":{"photo":{"type":"object","x-mcp-file":{"accept":["image/*",".heic"],"maxSize":8}},"docs":{"type":"array","items":{"type":"object","x-mcp-file":{},"required":["id","mimeType","size","digest"]}},"note":{"type":"string"}}}"#
+
+priv fn file_json(f: FileInput) -> str {
+    std.json.encode(f)
+}
+
+priv fn photo(bytes: [u8]) -> str {
+    file_json(FileInput.inline("p1", "cat.png", "image/png", bytes))
+}
+
+test "a file argument's schema carries x-mcp-file and file_arguments reads it back" {
+    let schema: str = file_schema(["image/png", ".pdf"], 1024, true)
+    assert schema.starts_with(r#"{"type":"object","x-mcp-file":{"accept":["image/png",".pdf"],"maxSize":1024},"properties":{"id":"#)
+    assert schema.ends_with(r#""required":["id","mimeType","size","digest"]}"#)
+    assert file_schema([], 0, false).starts_with(r#"{"type":"object","x-mcp-file":{},"#)
+    let args: Vec<FileArgument> = file_arguments("{\"type\":\"object\",\"properties\":{\"a\":$schema,\"b\":{\"type\":\"array\",\"items\":${file_schema([], 0, false)}},\"c\":{\"type\":\"string\"}}}")
+    assert args == [
+        FileArgument { property: "a", many: false, accept: ["image/png", ".pdf"], max_size: 1024, require_digest: true },
+        FileArgument { property: "b", many: true },
+    ]
+    assert file_arguments("not json").is_empty()
+}
+
+test "an inline file is decoded and checked before the tool runs" {
+    let got: Result<Vec<ReceivedFile>, str> = receive("{\"photo\":${photo(b"meow")},\"note\":\"hi\"}", UPLOAD_SCHEMA, 100)
+    let .Ok(files) = got else { assert false; return }
+    assert files.len() == 1
+    assert files[0].argument == "photo"
+    assert files[0].bytes == b"meow".to_vec()
+    assert files[0].input.size == 4
+    // An empty file travels without data and still arrives.
+    let empty: Result<Vec<ReceivedFile>, str> = receive("{\"photo\":${photo(b"")}}", UPLOAD_SCHEMA, 100)
+    assert empty is .Ok(_)
+    assert file_json(FileInput.inline("e", "", "", b"")) == r#"{"id":"e","mimeType":"application/octet-stream","size":0,"digest":{"algorithm":"sha-256","value":"47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU"}}"#
+}
+
+test "uploads that break a rule are refused with the reason" {
+    let lying: str = r#"{"photo":{"id":"p1","name":"cat.png","mimeType":"image/png","size":3,"data":"bWVvdw=="}}"#
+    assert receive(lying, UPLOAD_SCHEMA, 100) == .Err("file `p1` declares 3 bytes but holds 4")
+    assert receive("{\"photo\":${photo(b"123456789")}}", UPLOAD_SCHEMA, 100) == .Err("file `p1` is 9 bytes, over the limit of 8")
+    let pdf: str = file_json(FileInput.inline("p1", "cat.pdf", "application/pdf", b"x"))
+    assert receive("{\"photo\":$pdf}", UPLOAD_SCHEMA, 100) == .Err("file `p1` of type application/pdf is not accepted here")
+    // The accept list also matches by extension, case-insensitively.
+    let heic: str = file_json(FileInput.inline("p1", "CAT.HEIC", "application/octet-stream", b"x"))
+    assert receive("{\"photo\":$heic}", UPLOAD_SCHEMA, 100) is .Ok(_)
+    assert receive("{\"photo\":${photo(b"meow")}}", UPLOAD_SCHEMA, 3) == .Err("the inline files total more than the 3 bytes this server accepts")
+    let a: str = file_json(FileInput.inline("same", "a.txt", "text/plain", b"a"))
+    assert receive("{\"docs\":[$a,$a]}", UPLOAD_SCHEMA, 100) == .Err("two files share the id `same`")
+    assert receive(r#"{"photo":{"id":"p1","mimeType":"image/png","size":0,"data":null}}"#, UPLOAD_SCHEMA, 100) == .Err("file in `photo` has null data, which can't be decoded")
+    assert receive(r#"{"photo":{"id":"p1","mimeType":"image/png","size":4}}"#, UPLOAD_SCHEMA, 100) == .Err("file `p1` came without its bytes; this server takes files only inline, up to 100 bytes per request")
+    assert receive(r#"{"photo":{"id":"p1","mimeType":"image/png","size":4,"data":"!!!"}}"#, UPLOAD_SCHEMA, 100) == .Err("file `p1` has data that isn't valid base64")
+}
+
+test "a tool that requires a digest refuses a file without one or with the wrong one" {
+    let bare: str = r#"{"docs":[{"id":"d1","mimeType":"text/plain","size":2,"data":"aGk="}]}"#
+    assert receive(bare, UPLOAD_SCHEMA, 100) == .Err("file `d1` needs a sha-256 digest")
+    let wrong: FileInput = FileInput { digest: .Some(Digest.of(b"ho")), ..FileInput.inline("d1", "", "text/plain", b"hi") }
+    assert receive("{\"docs\":[${file_json(wrong)}]}", UPLOAD_SCHEMA, 100) == .Err("file `d1` doesn't match its digest")
+    assert receive("{\"docs\":[${file_json(FileInput.inline("d1", "", "text/plain", b"hi"))}]}", UPLOAD_SCHEMA, 100) is .Ok(_)
+}
+
+priv fn header(name: str, value: str) -> Map<str, str> {
+    let m: Map<str, str> = Map.new()
+    m.insert(name.clone(), value.clone())
+    m
+}
+
+priv fn refused(t: DownloadTarget, at: Where) -> str {
+    try { check_target(t, at)?; "" } catch { e => e.message }
+}
+
+test "download targets follow the extension's rules" {
+    let ok: DownloadTarget = DownloadTarget.at("https://cdn.example.com/r.csv?sig=1", "r.csv", "text/csv", 3)
+    assert refused(ok, .Server) == ""
+    assert refused(ok, .Stdio) == ""
+    assert refused(DownloadTarget { url: .Some("http://cdn.example.com/r.csv"), ..ok.clone() }, .Server) == "url `http://cdn.example.com/r.csv` must be an absolute https URL"
+    assert refused(DownloadTarget { url: .Some("http://127.0.0.1:8080/r.csv"), ..ok.clone() }, .Server) == ""
+    assert refused(DownloadTarget { url: .Some("https://u:p@cdn.example.com/r"), ..ok.clone() }, .Server) == "url `https://u:p@cdn.example.com/r` must not carry a user name or password"
+    assert refused(DownloadTarget { path: .Some("/files/r.csv"), ..ok.clone() }, .Server) == "a target needs exactly one of url and path"
+    let path: DownloadTarget = DownloadTarget { url: .None, path: .Some("/files/r.csv"), ..ok.clone() }
+    assert refused(path, .Http { address: "https://api.example.com/mcp" }) == ""
+    assert refused(path, .Stdio) == "over stdio a target must be a url that omits credentials"
+    assert refused(DownloadTarget { path: .Some("/files/../secret"), ..path.clone() }, .Server) == "path `/files/../secret` must be /-separated segments of letters, digits, -, _, ~ and ."
+    assert refused(path, .Http { address: "http://api.example.com/mcp" }) == "a path target needs an https MCP address"
+    let cookie: DownloadTarget = DownloadTarget { headers: header("Cookie", "a=b"), ..ok.clone() }
+    assert refused(cookie, .Server) == "header `Cookie` is not allowed on a target"
+    let routed: DownloadTarget = DownloadTarget { headers: header("X-Forwarded-Host", "evil"), ..path.clone() }
+    assert refused(routed, .Server) == "header `X-Forwarded-Host` is not allowed on this target"
+    // A url target that authorizes itself may set routing headers; one with the credential may not.
+    assert refused(DownloadTarget { headers: header("X-Forwarded-Host", "cdn"), ..ok.clone() }, .Server) == ""
+    let elsewhere: DownloadTarget = DownloadTarget { credentials: "include", ..ok.clone() }
+    assert refused(elsewhere, .Http { address: "https://api.example.com/mcp" }) == "a target that includes the credential must be on the MCP server's origin"
+    assert refused(DownloadTarget { url: .Some("https://API.example.com/dl/1"), ..elsewhere.clone() }, .Http { address: "https://api.example.com/mcp" }) == ""
+    assert refused(DownloadTarget { credentials: "same-origin", ..ok.clone() }, .Server) == "credentials must be omit or include"
+}
+
+test "a path target resolves under the MCP address, keeping its query" {
+    let t: DownloadTarget = DownloadTarget { path: .Some("/files/r.csv"), size: 1 }
+    assert resolve(t, "https://api.example.com/mcp/?tenant=a") == "https://api.example.com/mcp/files/r.csv?tenant=a"
+    assert resolve(t, "https://api.example.com/mcp") == "https://api.example.com/mcp/files/r.csv"
+    assert safe_name(DownloadTarget { name: .Some("../../etc\\passwd"), size: 0 }) == "passwd"
+    assert safe_name(DownloadTarget { name: .Some("dir/.."), size: 0 }) == "file"
+    assert safe_name(DownloadTarget { size: 0 }) == "file"
+}
+
+test "a client reads the targets from the result's _meta and checks what it downloads" {
+    let meta: str = r#"{"io.modelcontextprotocol/files":{"downloads":[{"name":"r.csv","mimeType":"text/csv","size":3,"url":"https://cdn.example.com/r.csv","credentials":"omit"}]}}"#
+    let got: Vec<DownloadTarget> = try { downloads(meta, .Stdio)? } catch { TargetError { .. } => [] }
+    assert got.len() == 1
+    assert got[0].url == .Some("https://cdn.example.com/r.csv")
+    let none: Vec<DownloadTarget> = try { downloads("{}", .Stdio)? } catch { TargetError { .. } => [DownloadTarget { size: 9 }] }
+    assert none.is_empty()
+    let bad: str = r#"{"io.modelcontextprotocol/files":{"downloads":[{"size":3,"url":"https://a.example/x","extra":1}]}}"#
+    assert (try { downloads(bad, .Stdio)?; "" } catch { e => e.message }) == "a download target has a member this extension doesn't define, or lacks one it needs"
+    let t: DownloadTarget = DownloadTarget { digest: .Some(Digest.of(b"a,b")), ..got[0].clone() }
+    assert (try { check_download(t, b"a,b")?; "" } catch { e => e.message }) == ""
+    assert (try { check_download(t, b"a,c")?; "" } catch { e => e.message }) == "the download doesn't match its digest"
+    assert (try { check_download(t, b"a,bc")?; "" } catch { e => e.message }) == "the download is 4 bytes, not the 3 the target declares"
+}
+
+priv layer Reports: bloody_mcp.Handler {
+    fn info() -> bloody_mcp.ServerInfo {
+        bloody_mcp.ServerInfo {
+            implementation: bloody_mcp.Implementation { name: "reports", version: "1.0.0" },
+            capabilities: with_files(bloody_mcp.ServerCapabilities {}.with_tools(), 64),
+        }
+    }
+
+    fn list_tools(_cursor: Option<str>, mut _ctx: bloody_mcp.Context) -> bloody_mcp.ListToolsResult fails { jsonrpc.RpcError } {
+        bloody_mcp.ListToolsResult { tools: [bloody_mcp.Tool.new("summarize", "Summarizes a CSV", UPLOAD_SCHEMA)] }
+    }
+
+    fn call_tool(params: bloody_mcp.CallToolParams, mut ctx: bloody_mcp.Context) -> bloody_mcp.CallToolResult fails { jsonrpc.RpcError } {
+        let files: Vec<ReceivedFile> = match receive(params.arguments, UPLOAD_SCHEMA, 64) {
+            .Ok(f) => f,
+            .Err(why) => return bloody_mcp.CallToolResult.error(why),
+        }
+        offer_downloads(mut ctx, [DownloadTarget.at("https://cdn.example.com/summary.csv", "summary.csv", "text/csv", 2)])?
+        bloody_mcp.CallToolResult.text("got ${files.len()} file(s); summary.csv is ready to download")
+    }
+}
+
+priv fn call(caps: str, arguments: str) -> str {
+    let msg: str = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"summarize\",\"arguments\":$arguments,\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"${bloody_mcp.LATEST_PROTOCOL_VERSION}\",\"io.modelcontextprotocol/clientCapabilities\":$caps}}}"
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    provide { Reports } {
+        let _ = bloody_mcp.handle(std.bytes.of_str(msg), mut out)
+    }
+    out.to_str() ?? ""
+}
+
+test "a tool takes an inline upload and offers a download only to a client that declared it" {
+    {
+        let done: str = call(client_capabilities(true), "{\"photo\":${photo(b"meow")}}")
+        assert done.contains(r#""text":"got 1 file(s); summary.csv is ready to download""#)
+        assert done.contains(r#""io.modelcontextprotocol/files":{"downloads":[{"name":"summary.csv","mimeType":"text/csv","size":2,"url":"https://cdn.example.com/summary.csv","credentials":"omit"}]}"#)
+        let no_download: str = call(client_capabilities(false), "{\"photo\":${photo(b"meow")}}")
+        assert no_download.contains(r#""code":-32021"#)
+        assert no_download.contains(r#""requiredCapabilities":{"extensions":{"io.modelcontextprotocol/files":{"download":{}}}}"#)
+        let too_big: str = call(client_capabilities(true), "{\"photo\":${photo(b"123456789")}}")
+        assert too_big.contains(r#""isError":true"#)
+        assert too_big.contains("over the limit of 8")
+        let discovered: bloody_mcp.DiscoverResult = bloody_mcp.DiscoverResult { capabilities: with_files(bloody_mcp.ServerCapabilities {}, 64) }
+        assert max_inline_bytes(discovered) == 64
+        assert max_inline_bytes(bloody_mcp.DiscoverResult {}) == 0
+    }
+}
