@@ -524,3 +524,32 @@ test "asking for task updates takes the tasks extension" {
     }
     provide { Streaming } { assert (try opened(undeclared)).is_ok() }
 }
+
+/// Wraps a server: refuses `forbidden`, doubles `a`, asks before `ask`, and notes its place on
+/// each request and result.
+priv layer Wrap(name: str): Handler needs { Handler } {
+    fn on_request(method: str, params: str, mut ctx: Context) -> Option<str> fails { jsonrpc.RpcError } {
+        if params.contains("forbidden") { fail jsonrpc.RpcError.invalid_params("$name refused $method") }
+        if params.contains("\"ask\"") { let _ = ctx.ask("sure", InputRequest.elicit("Sure?", "{}")) }
+        let mine: str = params.replace("\"a\":1,", "\"a\":10,")
+        .Some(Handler.on_request(method, mine, mut ctx)? ?? mine)
+    }
+
+    fn on_result(method: str, result: str, mut ctx: Context) -> Option<str> fails { jsonrpc.RpcError } {
+        let below: str = Handler.on_result(method, result, mut ctx)? ?? result.clone()
+        .Some("${below[0..below.len() - 1]},\"$name\":\"$method\"}")
+    }
+    ..
+}
+
+test "wrapping layers see every request and result, the outermost first and last" {
+    provide { TestServer, Wrap("inner"), Wrap("outer") } {
+        assert reply(req("1", "tools/call", r#""name":"add","arguments":{"a":1,"b":2}"#)) == ok("1", r#""content":[{"type":"text","text":"12"}],"inner":"tools/call","outer":"tools/call""#)
+        assert reply(req("2", "resources/read", r#""uri":"memo://hello""#)).ends_with(r#""inner":"resources/read","outer":"resources/read"},"id":2}"#)
+        assert reply(req("3", "tools/call", r#""name":"forbidden""#)).contains("outer refused tools/call")
+        let asked: str = req("4", "tools/call", r#""name":"ask""#).replace(r#"clientCapabilities":{}"#, r#"clientCapabilities":{"elicitation":{}}"#)
+        let paused: str = reply(asked)
+        assert paused.contains("input_required") && !paused.contains("inner")
+        assert !reply(req("5", "tools/call", r#""name":"nope""#)).contains("inner\":")
+    }
+}

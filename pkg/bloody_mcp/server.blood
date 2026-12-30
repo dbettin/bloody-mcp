@@ -13,9 +13,28 @@ namespace bloody_mcp
 /// its own `needs`, such as `std.sys.Fs`, the way any Blood layer does.
 ///
 /// A feature is only reachable when [[info]] lists it in `capabilities`.
+///
+/// Add behavior to a server without changing it by wrapping its layer, as in
+/// `layer Audit: Handler needs { Handler } { .. }`. Override [[on_request]] and [[on_result]] to
+/// see every request, or one operation to change only that one.
 pub shareable service Handler {
     /// The server's identity, capabilities and instructions.
     fn info() -> ServerInfo
+
+    /// Runs before each request is answered, whatever its method or protocol version. `params` is
+    /// the request's `params` as JSON text. Return new params to replace them, `.None` to keep
+    /// them, or fail to refuse the request. Asking for input through `ctx` also stops the request
+    /// until the client answers. `subscriptions/listen` goes to [[listen]] instead.
+    fn on_request(_method: str, _params: str, mut _ctx: Context) -> Option<str> fails { jsonrpc.RpcError } {
+        .None
+    }
+
+    /// Runs on each successful result before it is sent. `result` is a JSON object as text, without
+    /// the server's own `_meta`. Return a new one to replace it, `.None` to keep it, or fail to
+    /// withhold it. Errors and requests for input don't come here.
+    fn on_result(_method: str, _result: str, mut _ctx: Context) -> Option<str> fails { jsonrpc.RpcError } {
+        .None
+    }
 
     /// `tools/list`: the tools this server offers, from `cursor` on. The list may depend on who
     /// asks, through `ctx`, but not on earlier requests. Over HTTP it is also called before a
@@ -385,10 +404,12 @@ priv fn check_input_responses(params: str) fails { jsonrpc.RpcError } {
 
 /// The JSON text of the result of `method`, with `resultType` and the server's identity in
 /// `_meta`.
-priv fn answer(method: str, params: str, versions: Vec<str>, mut ctx: Context) -> str needs { Handler } fails { jsonrpc.RpcError } {
+priv fn answer(method: str, sent: str, versions: Vec<str>, mut ctx: Context) -> str needs { Handler } fails { jsonrpc.RpcError } {
     let info: ServerInfo = Handler.info()
     let caps: ServerCapabilities = info.capabilities
     if caps.logging.is_empty() { ctx.log_level = .None }
+    let params: str = Handler.on_request(method, sent, mut ctx)? ?? sent.clone()
+    if ctx.needs_input() { return with_server_meta(ctx.input_required(), info.implementation, ctx.result_meta()) }
     let revised: Option<str> = Handler.answer_at(ctx.protocol_version(), method, params, mut ctx)?
     let body: str = if revised is .Some(b) { b.clone() } else { match method {
         "server/discover" => std.json.encode(DiscoverResult {
@@ -410,6 +431,10 @@ priv fn answer(method: str, params: str, versions: Vec<str>, mut ctx: Context) -
             ""
         },
     } }
+    if !ctx.needs_input() {
+        let changed: Option<str> = if ctx.reply.clone() is .Some(own) { Handler.on_result(method, own, mut ctx)? } else { Handler.on_result(method, body, mut ctx)? }
+        if changed is .Some(r) { ctx.reply = .Some(r.clone()) }
+    }
     let extra: Vec<str> = ctx.result_meta()
     if ctx.needs_input() { return with_server_meta(ctx.input_required(), info.implementation, extra) }
     if ctx.reply is .Some(r) { return merge_result(r, info.implementation, extra) ?? fail jsonrpc.RpcError.internal_error("handler wrote invalid JSON") }

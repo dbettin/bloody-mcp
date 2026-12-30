@@ -3,9 +3,9 @@
 Interceptors for servers and clients: an interceptor server offers validators, mutators and sinks, and the side sending or receiving a message runs them in a chain. Unofficial: it follows a draft that may change.
 
 ```rust
-let report = bloody_mcp.ext.interceptors.run(mut c, chain, "tools/call", .Request, .Sending, payload)?
+provide { std.tasks.PoolTasks, Notes, Guards, bloody_mcp.ext.interceptors.Enforce } { bloody_mcp.stdio.serve()? }
 ```
 
-Implement the `Interceptors` service and provide the `Server` layer to offer interceptors. The `Report` from `run` says whether the message was blocked and gives the final payload.
+`Guards` is your `Interceptors` layer, which lists the interceptors and runs them. `Enforce` applies them to your own server, and `Server` offers them to other programs. To use another server's interceptors, call `discover`, build a `Chain` and `run` it for each message.
 
 Install it with the command in [Installation](https://github.com/dbettin/bloody-mcp/blob/main/docs/installation.md#extensions). Guide: [Interceptors](https://github.com/dbettin/bloody-mcp/blob/main/docs/extensions.md#interceptors).

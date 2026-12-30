@@ -236,9 +236,45 @@ Out-of-band uploads are not implemented. They need sealed request state, upload 
 
 ## Interceptors
 
-An interceptor server implements the `Interceptors` service and provides the `Server` layer above its `bloody_mcp.Handler`. That layer answers `interceptors/list` and `interceptor/invoke`, and advertises the events its interceptors cover. Each interceptor is a `Validation`, a `Mutation` or a `Sink`. A sink reacts to a message without blocking or changing it, and returns `Verdict.recorded()` at once.
+An interceptor checks or changes a message on its way through. A `Validation` passes or blocks it, a `Mutation` rewrites it, and a `Sink` reacts to it without doing either. If only your own server needs this, a [wrapping layer](servers.md#wrapping-a-server) is simpler. Use this package when other programs should find and run your interceptors, or when you want the draft's ordering rules.
 
-An invoker builds a `Chain` from the interceptors it found with `discover`, then calls `run` for each message. When sending, a run applies mutations in priority order before validations; when receiving, it validates first. The `Report` says whether the message was blocked, gives the final payload, and lists the sink calls. Send those with `dispatch_sinks` after the message goes ahead; their failures are ignored.
+List your interceptors and run them in an `Interceptors` layer:
+
+```rust
+priv layer Guards: bloody_mcp.ext.interceptors.Interceptors {
+    fn list() -> Vec<bloody_mcp.ext.interceptors.Interceptor> {
+        [
+            bloody_mcp.ext.interceptors.Interceptor.new("no-secrets", .Validation, ["tools/call"], .Request).with_hook(["tools/call"], .Response),
+            bloody_mcp.ext.interceptors.Interceptor.new("hide-email", .Mutation, ["*"], .Response),
+        ]
+    }
+
+    fn invoke(call: bloody_mcp.ext.interceptors.Interceptor.Call, _interceptor: bloody_mcp.ext.interceptors.Interceptor, mut _ctx: bloody_mcp.Context) -> bloody_mcp.ext.interceptors.Verdict fails { jsonrpc.RpcError } {
+        match call.name {
+            "no-secrets" => if call.payload.contains("sk-live-") {
+                bloody_mcp.ext.interceptors.Verdict.fail("The message holds an API key")
+            } else {
+                bloody_mcp.ext.interceptors.Verdict.pass()
+            },
+            _ => bloody_mcp.ext.interceptors.Verdict.mutated(call.payload.replace("ada@example.com", "[email]")),
+        }
+    }
+}
+```
+
+The `Enforce` layer applies them to your own server's requests and results:
+
+```rust
+pub fn main() needs { std.sys.Stdio, std.Log } fails { std.sys.IoError } {
+    provide { std.tasks.PoolTasks, Notes, Guards, bloody_mcp.ext.interceptors.Enforce } { bloody_mcp.stdio.serve()? }
+}
+```
+
+`Enforce` validates a request before mutating it, and mutates a result before validating it. A blocked message is answered with an error that lists what the validators found. An interceptor in audit mode changes nothing, and what it would have done goes to `std.Log`. Those messages are dropped unless you provide a log layer, such as `Stderr` from Blood's `log` package.
+
+The `Server` layer offers the same interceptors to other programs through `interceptors/list` and `interceptor/invoke`, and advertises the events they cover. A server can provide both layers. A sink should return `Verdict.recorded()` at once.
+
+A program that uses another server's interceptors builds a `Chain` from the ones it found with `discover`, then calls `run` for each message. When sending, a run applies mutations in priority order before validations; when receiving, it validates first. Set the order with `with_priority`. The `Chain.Report` says whether the message was blocked, gives the final payload, and lists the sink calls. Send those with `dispatch_sinks` after the message goes ahead; their failures are ignored.
 
 The draft doesn't yet say when a failed validation blocks (working group issue #51). Here, `valid: false` blocks when its severity is `error`, or when it has no severity and either an error message or no messages at all.
 

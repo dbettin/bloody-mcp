@@ -213,3 +213,28 @@ test "templates match the URIs they expand to" {
     assert !template_matches("weather://{city}/today", "weather:///today")
     assert !template_matches("book://{id}", "film://42")
 }
+
+priv layer NoLookup: bloody_mcp.Handler needs { bloody_mcp.Handler } {
+    fn on_request(method: str, params: str, mut ctx: bloody_mcp.Context) -> Option<str> fails { jsonrpc.RpcError } {
+        if params.contains("lookup") { fail jsonrpc.RpcError.invalid_params("lookup is closed") }
+        bloody_mcp.Handler.on_request(method, params, mut ctx)?
+    }
+
+    fn on_result(_method: str, result: str, mut _ctx: bloody_mcp.Context) -> Option<str> fails { jsonrpc.RpcError } {
+        .Some(result.replace("Line one", "Line 1"))
+    }
+    ..
+}
+
+test "a layer that wraps the handler sees requests and results at both revisions" {
+    provide { Library, Shelf, Revision(Options {}), NoLookup } {
+        for version in supported_versions() {
+            let out: std.bytes.Bytes = std.bytes.Bytes.new()
+            let _ = bloody_mcp.handle(request(version, "tools/call", r#""name":"lookup""#, ""), mut out)
+            assert (out.to_str() ?? "").contains("lookup is closed")
+            out.clear()
+            let _ = bloody_mcp.handle(request(version, "tools/call", r#""name":"blurb""#, r#""io.modelcontextprotocol/versionTag":"blurb:v2""#), mut out)
+            assert (out.to_str() ?? "").contains("Line 1.") && !(out.to_str() ?? "").contains("Line one")
+        }
+    }
+}

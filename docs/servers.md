@@ -238,3 +238,54 @@ let step: str = key.open(ctx.state() ?? "", binding)?
 ```
 
 `bloody_mcp.StateKey.from_secret(secret)` takes a secret of at least 32 bytes, for servers that share one key.
+
+## Wrapping a server
+
+A layer that needs `bloody_mcp.Handler` and also provides it sits on top of another server. Use one for work that applies to every tool, such as access checks, logging or redaction. End the layer with `..` to pass the methods you don't override to the server below.
+
+`on_request` runs before each request is answered. Return new `params` to replace the ones sent, `.None` to keep them, or fail to refuse the request. This layer lets only callers whose token has the `notes:write` scope run tools:
+
+```rust
+priv layer WritersOnly: bloody_mcp.Handler needs { bloody_mcp.Handler } {
+    fn on_request(method: str, params: str, mut ctx: bloody_mcp.Context) -> Option<str> fails { jsonrpc.RpcError } {
+        if method == "tools/call" { ctx.require_scopes(["notes:write"])? }
+        bloody_mcp.Handler.on_request(method, params, mut ctx)?
+    }
+    ..
+}
+```
+
+`on_result` runs on each successful result before it is sent, and can replace it. This one hides an API key wherever a tool, resource or prompt returns it:
+
+```rust
+priv layer HideKey(move key: str): bloody_mcp.Handler needs { bloody_mcp.Handler } {
+    fn on_result(method: str, result: str, mut ctx: bloody_mcp.Context) -> Option<str> fails { jsonrpc.RpcError } {
+        let below = bloody_mcp.Handler.on_result(method, result, mut ctx)? ?? result.clone()
+        .Some(below.replace(key, "[hidden]"))
+    }
+    ..
+}
+```
+
+List the layers after the server in `provide`. The last one sees a request first and its result last:
+
+```rust
+provide { std.tasks.PoolTasks, Notes, HideKey(api_key), WritersOnly } { bloody_mcp.stdio.serve()? }
+```
+
+Both methods work on JSON text, because they see every method, including extensions and the 2027-03-30 preview. To change one operation and keep its types, override that operation instead. This layer logs the tools that fail:
+
+```rust
+priv layer LogFailures: bloody_mcp.Handler needs { bloody_mcp.Handler, std.Log } {
+    fn call_tool(call: bloody_mcp.Tool.Call, mut ctx: bloody_mcp.Context) -> bloody_mcp.Tool.Result fails { jsonrpc.RpcError } {
+        let result = bloody_mcp.Handler.call_tool(call, mut ctx)?
+        if result.is_error == .Some(true) { std.Log.warn("tool ${call.name} failed") }
+        result
+    }
+    ..
+}
+```
+
+Put access checks in `on_request`, not in `call_tool`: a request at the preview revision runs its tool without going through `Handler.call_tool`. Two things don't pass through `on_request` and `on_result`. `subscriptions/listen` goes to `listen`, and progress and log messages go straight to the client.
+
+To offer these checks to other programs over MCP, see [Interceptors](extensions.md#interceptors).
