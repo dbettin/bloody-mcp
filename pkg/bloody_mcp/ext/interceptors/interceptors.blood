@@ -586,10 +586,7 @@ pub fn Chain.Run.feed(mut r: Chain.Run, outcome: Result<str, str>) {
     r.at += 1
     let i: Interceptor = step.entry.interceptor
     let parsed: Result<Interceptor.Result, str> = match outcome {
-        .Ok(text) => match (try std.json.decode<Interceptor.Result>(text)).ok() {
-            .Some(res) => .Ok(res),
-            .None => .Err("the result is not an interceptor result"),
-        },
+        .Ok(text) => try { .Ok(std.json.decode<Interceptor.Result>(text)?) } catch { std.json.Bad { .. } => .Err("the result is not an interceptor result") },
         .Err(why) => .Err(why.clone()),
     }
     let res: Interceptor.Result = match parsed {

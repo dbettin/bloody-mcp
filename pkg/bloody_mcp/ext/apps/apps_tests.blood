@@ -2,10 +2,7 @@ namespace bloody_mcp.ext.apps
 
 /// `json` without the spaces between tokens.
 priv fn compact(json: str) -> str {
-    match (try std.json.Value.parse(json)).ok() {
-        .Some(v) => v.encode(),
-        .None => "not JSON: $json",
-    }
+    try { std.json.Value.parse(json)?.encode() } catch { std.json.Bad { .. } => "not JSON: $json" }
 }
 
 priv fn weather() -> View {

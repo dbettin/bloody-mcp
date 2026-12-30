@@ -15,10 +15,7 @@ pub fn version_tag_header_mismatch(body: [u8], header: Option<str>) -> Option<st
     let .Some(head) = bloody_mcp.peek_request(body) else { return .None }
     if head.version != .Some(PROTOCOL_VERSION) { return .None }
     let params: str = try { std.text.from_utf8_lossy(std.json.Cursor.new(body).field("params")?.raw()?) } catch { std.json.Bad { .. } => "{}" }
-    let pinned: Option<str> = match (try pinned_tag(params)).ok() {
-        .Some(t) => t,
-        .None => return .Some("Header mismatch: the body's $META_VERSION_TAG is not a valid version tag"),
-    }
+    let pinned: Option<str> = try { pinned_tag(params)? } catch { jsonrpc.RpcError { .. } => return .Some("Header mismatch: the body's $META_VERSION_TAG is not a valid version tag") }
     match (header, pinned) {
         (.None, .None) => .None,
         (.Some(_), .None) => .Some("Header mismatch: $VERSION_TAG_HEADER header has no $META_VERSION_TAG in the body"),

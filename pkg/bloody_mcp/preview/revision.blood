@@ -327,10 +327,7 @@ priv fn find_tool(options: Options, name: str, mut ctx: bloody_mcp.Context) -> O
 /// A version tag for the definition `json` (JSON text): `sha256:` and the unpadded base64url
 /// SHA-256 of its canonical form, so replicas agree on it whatever the member order.
 pub fn definition_tag(json: str) -> str {
-    let canonical: str = match (try std.json.Value.parse(json)).ok() {
-        .Some(v) => canonical_json(v),
-        .None => json.clone(),
-    }
+    let canonical: str = try { canonical_json(std.json.Value.parse(json)?) } catch { std.json.Bad { .. } => json.clone() }
     "sha256:${std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(canonical)), .UrlNoPad)}"
 }
 
