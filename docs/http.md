@@ -4,7 +4,7 @@
 
 ## Serving
 
-This serves the README's [`Weather` handler](../README.md#server) at `http://127.0.0.1:8000/mcp`:
+This serves the README's [`Weather` handler](../README.md#quick-start) at `http://127.0.0.1:8000/mcp`:
 
 ```rust
 pub fn main() needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, bloody_mcp.http.Hooks } fails { std.sys.IoError } {
