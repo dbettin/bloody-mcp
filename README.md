@@ -12,7 +12,7 @@
   <a href="https://github.com/dbettin/bloody-mcp/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/dbettin/bloody-mcp/actions/workflows/ci.yml/badge.svg"></a>
   <a href="docs/installation.md"><img alt="Version 0.1.0" src="https://img.shields.io/badge/version-0.1.0-dc2626"></a>
   <a href="https://modelcontextprotocol.io/specification/2026-07-28"><img alt="MCP 2026-07-28" src="https://img.shields.io/badge/MCP-2026--07--28-b91c1c"></a>
-  <a href="https://github.com/anomalyco/blood"><img alt="Blood 0.0.26" src="https://img.shields.io/badge/Blood-0.0.26-7f1d1d"></a>
+  <a href="https://github.com/anomalyco/blood"><img alt="Blood 0.0.27" src="https://img.shields.io/badge/Blood-0.0.27-7f1d1d"></a>
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-444"></a>
 </p>
 
@@ -24,7 +24,7 @@ It supports the 2026-07-28 spec and no older one. Some clients still open with t
 
 ## Install
 
-You need Blood 0.0.26 and Clang 16 or later. In your project, add the core package and the stdio transport:
+You need Blood 0.0.27 and Clang 16 or later. In your project, add the core package and the stdio transport:
 
 ```sh
 blood pkg add github:dbettin/bloody-mcp@v0.1.0 --path=pkg/bloody_mcp --name=bloody_mcp \
