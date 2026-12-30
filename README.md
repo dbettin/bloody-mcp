@@ -1,8 +1,10 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/hemo-json-rpc.png">
-    <img src="docs/assets/hemo-json-rpc.webp" width="500" alt="Hemo-chan, a character from Blood's website, with a speech bubble in JSON-RPC: Read the Blood docs!">
-  </picture>
+  <a href="https://blooddocs.dev">
+    <picture>
+      <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/hemo-json-rpc.png">
+      <img src="docs/assets/hemo-json-rpc.webp" width="500" alt="Hemo-chan, a character from Blood's website, with a speech bubble in JSON-RPC: Read the Blood docs!">
+    </picture>
+  </a>
 </p>
 
 <h1 align="center">A Bloody MCP SDK</h1>
