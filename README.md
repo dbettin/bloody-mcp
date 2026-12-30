@@ -1,5 +1,8 @@
 <p align="center">
-  <img src="docs/assets/hemo.png" width="170" alt="Hemo-chan, the blood drop character from Blood's website, waving">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/hemo-json-rpc.png">
+    <img src="docs/assets/hemo-json-rpc.webp" width="640" alt="Hemo-chan, a character from Blood's website, saying a JSON-RPC result in a speech bubble: Sunny in Oslo">
+  </picture>
 </p>
 
 <h1 align="center">A Bloody MCP SDK</h1>
@@ -138,7 +141,7 @@ Run `blood test` from the repository root. Report security problems by email, as
 
 A Bloody MCP SDK is released under the [MIT License](LICENSE).
 
-Hemo-chan, the blood drop at the top, comes from [Blood's website](https://github.com/anomalyco/blood) and is used under [its MIT License](docs/assets/LICENSE).
+Hemo-chan, at the top, is a character from [Blood's website](https://github.com/anomalyco/blood) and is used under [its MIT License](docs/assets/LICENSE).
 
 ---
 

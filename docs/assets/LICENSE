@@ -1,4 +1,6 @@
-hemo.png is Hemo-chan, drawn by the rig in site/vendor/landing-base/public/wasm/blood_hemo_rig.wasm
+hemo-json-rpc.png and hemo-json-rpc.webp show Hemo-chan, a character from Blood's website,
+with a speech bubble added.
+She is drawn by the rig in site/vendor/landing-base/public/wasm/blood_hemo_rig.wasm
 from https://github.com/anomalyco/blood, under this license:
 
 MIT License
