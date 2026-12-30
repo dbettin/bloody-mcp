@@ -16,7 +16,7 @@ main h1 { font-weight: 700; }
 main h1:not([align])::after { display: none; }
 main h1[align] { font: 400 clamp(34px, 5vw, 52px)/1.1 Anton, Impact, "Arial Narrow Bold", sans-serif; text-transform: uppercase; }
 main li::marker { color: var(--red); }
-main a { text-decoration-color: var(--line-2); text-underline-offset: 3px; }
+main a, main a:hover { text-decoration: none; }
 @media (max-width: 820px) { .brand::after { display: none; } }
 
 /* The About page: a card for Dave and cards for his MCP projects. */
