@@ -101,7 +101,7 @@ To add a tool, write a struct for its arguments, list it, and handle its name in
 
 ## API docs
 
-Each package has a reference page with every type and function, built by [hemopedia](https://github.com/dbettin/blood-docs/tree/main/pkg/hemopedia). [Installation](docs/installation.md) has the command that adds each one. The `ext` packages follow MCP extensions that are still drafts, so they may change.
+Each package has a reference page with every type and function, built by [hemopedia](https://hemopedia.blooddocs.dev). [Installation](docs/installation.md) has the command that adds each one. The `ext` packages follow MCP extensions that are still drafts, so they may change.
 
 | Package | What it has |
 |---|---|
