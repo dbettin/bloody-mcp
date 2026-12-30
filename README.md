@@ -91,6 +91,18 @@ provide { bloody_mcp.ClientHandler.Refuse } {
 }
 ```
 
+## Examples
+
+The [Blood docs site](https://blood-docs.exe.xyz) runs its MCP server on this SDK, at `https://blood-docs.exe.xyz/mcp`. An agent connected to it can search the docs and run Blood programs. [Connect your agent](https://blood-docs.exe.xyz/mcp.html) to try it, or read [the server's source](https://github.com/dbettin/blood-docs/blob/main/apps/docsmcp/sdk.blood). It has nine tools, serves each docs page as a resource, and shows how to run MCP next to a website's own pages.
+
+This repository has smaller ones to copy from:
+
+| Example | What it shows |
+|---|---|
+| [`demo-server`](examples/demo-server) | A server with tools, resources and a prompt, over stdio or HTTP |
+| [`stdio-client`](examples/stdio-client) | A client that starts a server and calls its tools |
+| [`http-client`](examples/http-client) | A client for a server on your own machine, over plain HTTP |
+
 ## Packages
 
 You add only the packages you use. The `ext` packages follow MCP extensions that are still drafts, so they may change.
@@ -119,7 +131,7 @@ You add only the packages you use. The `ext` packages follow MCP extensions that
 
 ## Contributing
 
-Run `blood test` from the repository root. The [demo server](examples/demo-server) shows most features in one program:
+Run `blood test` from the repository root. To try your changes, build and start the demo server:
 
 ```sh
 blood build demo_server.main -o /tmp/demo-server
