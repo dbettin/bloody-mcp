@@ -215,16 +215,38 @@ test "a bearer token is checked for its resource, expiry and scopes" {
         assert authorize(.Some("bearer   good "), a).is_ok()
         assert authorize(.Some("Bearer upper"), a).is_ok()
         assert authorize(.Some("Bearer path"), a) is .Err(r) && r.status == 401
-        let challenge: str = "Bearer error=\"invalid_token\", error_description=\"Missing Authorization header\", scope=\"read\", resource_metadata=\"https://api.example.com/.well-known/oauth-protected-resource/mcp\""
-        assert authorize(.None, a) == .Err(Reply { status: 401, body: r#"{"error":"invalid_token","error_description":"Missing Authorization header"}"#, headers: [("WWW-Authenticate", challenge)] })
-        for bad in ["Basic Z29vZA==", "Bearer", "Bearer ", "Bearer nope", "Bearer other", "Bearer stale"] {
-            assert authorize(.Some(bad.clone()), a) is .Err(r) && r.status == 401
+        let challenge: str = "Bearer scope=\"read\", resource_metadata=\"https://api.example.com/.well-known/oauth-protected-resource/mcp\""
+        assert authorize(.None, a) == .Err(Reply { status: 401, body: r#"{"error_description":"Expected the header 'Authorization: Bearer TOKEN'"}"#, headers: [("WWW-Authenticate", challenge)] })
+        assert authorize(.Some("Basic Z29vZA=="), a) == authorize(.None, a)
+        for bad in ["Bearer nope", "Bearer other", "Bearer stale"] {
+            assert authorize(.Some(bad.clone()), a) is .Err(r) && r.status == 401 && r.headers[0].1.contains("error=\"invalid_token\"")
+        }
+        for malformed in ["Bearer", "Bearer ", "Bearer good good"] {
+            assert authorize(.Some(malformed.clone()), a) is .Err(r) && r.status == 400 && r.headers[0].1.contains("error=\"invalid_request\"")
         }
         assert authorize(.Some("Bearer good"), test_auth(["write"])) is .Err(r) && r.status == 403
         for odd in ["Béarer good", "bearerégood", "éééé", "Bearer gööd"] {
             assert authorize(.Some(odd.clone()), a) is .Err(r) && r.status == 401
         }
     }
+}
+
+test "a broad scope counts as the ones it includes, directly or through another" {
+    provide { TestTokens, std.sys.Clock.Fixed } {
+        let up: Vec<(str, Vec<str>)> = [("list", ["count"]), ("read", ["list", "read"]), ("write", ["read", "delete"])]
+        let a: Auth = Auth { scope_hierarchy: up, ..test_auth(["count"]) }
+        assert authorize(.Some("Bearer good"), a) is .Ok(info) && info.scopes == ["read", "list", "count"]
+        // `write` includes `read`, not the other way round.
+        assert authorize(.Some("Bearer good"), Auth { required_scopes: ["write"], ..a.clone() }) is .Err(r) && r.status == 403
+        assert authorize(.Some("Bearer good"), test_auth(["count"])) is .Err(r) && r.status == 403
+    }
+}
+
+test "the server never asks for offline_access" {
+    let a: Auth = Auth { scopes_supported: ["read", "offline_access"], ..test_auth(["read"]) }
+    assert resource_metadata(a).contains(r#""scopes_supported":["read"],"#)
+    let info: bloody_mcp.AuthInfo = bloody_mcp.AuthInfo { token: "t", scopes: ["read", "offline_access"], expires_at: 0 }
+    assert scope_challenge(a, .Some(info), ["write"]).headers[0].1.contains("scope=\"read write\"")
 }
 
 test "a tool's missing scopes are asked for on top of the token's" {

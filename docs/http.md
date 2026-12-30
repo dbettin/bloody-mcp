@@ -115,6 +115,8 @@ A request is answered with one JSON object. When the client accepts `text/event-
 
 ## Authorization
 
+The SDK checks access tokens. It doesn't issue them, so you also need an OAuth authorization server, such as your identity provider.
+
 Set `auth` and call `serve_authorized` to require an OAuth access token on every request:
 
 ```rust
@@ -134,7 +136,16 @@ The endpoint then:
 - serves the protected resource metadata (RFC 9728) at `/.well-known/oauth-protected-resource/mcp`;
 - answers a request with no token, a bad token, a token for another resource or an expired token with `401`;
 - answers a token missing a required scope with `403`;
-- puts a `WWW-Authenticate` header on both that points clients at the metadata.
+- answers a malformed or repeated `Authorization` header with `400`;
+- puts a `WWW-Authenticate` header on each that points clients at the metadata.
+
+If one scope includes others, list them in `scope_hierarchy`. A token with the first scope then passes checks for the rest:
+
+```rust
+scope_hierarchy: [("notes:admin", ["notes:read", "notes:write"])],
+```
+
+`offline_access` is left out of the metadata and the challenges, because refresh tokens are between the client and the authorization server.
 
 When the token behind a `subscriptions/listen` stream expires, the client gets the final response to that request and no more notifications.
 

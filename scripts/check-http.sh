@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Checks the demo server on one thread over HTTP: a slow tool call doesn't hold up other
 # requests, a full queue answers 503, progress arrives while the tool runs, a client that hangs up cancels its call, a
-# checked header sent twice or a body that isn't JSON is refused, and changes announced outside a request reach listeners.
+# checked header sent twice or a body that isn't JSON is refused, a token is needed when one is set, and changes announced
+# outside a request reach listeners.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 bin=$(mktemp -d)/demo-server
@@ -103,4 +104,17 @@ events=$(post tools/call countdown "{\"name\":\"countdown\",\"arguments\":{\"n\"
 status=$(post tools/call echo "{\"name\":\"echo\",\"arguments\":{\"text\":\"hi\"},\"_meta\":{$meta}}" -H 'Mcp-Name: add' -o /dev/null -w '%{http_code}')
 [ "$status" = 400 ] || fail "workers: 0 let a repeated Mcp-Name header through ($status)"
 
-echo "http: slow calls don't block, progress streams, hang-ups cancel, a full queue answers 503, repeated headers and other content types are refused, watched changes arrive, and workers: 0 serves too"
+# With a token set: none gets 401 with the metadata URL, a good one passes, and two headers get 400.
+kill $pid; wait $pid 2>/dev/null || true
+port=$((port + 1))
+DEMO_TOKEN=good DEMO_THREADS=1 "$bin" --http $port >/dev/null 2>&1 &
+pid=$!
+until curl -s -o /dev/null http://127.0.0.1:$port/mcp; do sleep 0.1; done
+status=$(post tools/list "" "{\"_meta\":{$meta}}" -D - -o /dev/null | tr -d '\r')
+grep -q '^HTTP/1.1 401' <<< "$status" && grep -qi "^www-authenticate: Bearer resource_metadata=\"http://127.0.0.1:$port/" <<< "$status" || fail "no token got: $status"
+status=$(post tools/list "" "{\"_meta\":{$meta}}" -H 'Authorization: Bearer good' -o /dev/null -w '%{http_code}')
+[ "$status" = 200 ] || fail "a good token got $status, not 200"
+status=$(post tools/list "" "{\"_meta\":{$meta}}" -H 'Authorization: Bearer good' -H 'Authorization: Bearer evil' -o /dev/null -w '%{http_code}')
+[ "$status" = 400 ] || fail "two Authorization headers got $status, not 400"
+
+echo "http: slow calls don't block, progress streams, hang-ups cancel, a full queue answers 503, repeated headers and other content types are refused, watched changes arrive, workers: 0 serves too, and tokens are checked"

@@ -179,10 +179,14 @@ priv fn screen(req: http.Request, options: Options) -> Result<Incoming, Reply> {
     for line in block.split("\n") {
         let .Some(colon) = (try line.find(":")).ok() else { continue }
         let name: str = std.text.ascii_lower_str(line[0..colon].trim())
-        if !name.starts_with("mcp-") && name != "origin" { continue }
+        if !name.starts_with("mcp-") && name != "origin" && name != "authorization" { continue }
         if seen.contains(name) {
             // Only the first was checked.
             if name == "origin" { return .Err(Reply { status: 403 }) }
+            if name == "authorization" {
+                if options.auth is .Some(a) { return .Err(malformed("Authorization header is sent more than once", a)) }
+                continue
+            }
             if !repeated.contains(name) { repeated.push(name) }
             continue
         }
@@ -249,9 +253,10 @@ pub fn serve(port: u16, options: Options = Options {}) needs { bloody_mcp.Handle
 }
 
 /// Like [[serve]], checking bearer tokens with [[Tokens]] as `options.auth` says. Fails `Invalid`
-/// when it is unset.
+/// when it is unset or names no authorization server.
 pub fn serve_authorized(port: u16, options: Options) needs { bloody_mcp.Handler, Hooks, Tokens, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError } {
-    if options.auth.is_none() { fail std.sys.io(.Invalid, "serve_authorized without Options.auth") }
+    let .Some(auth) = options.auth else { fail std.sys.io(.Invalid, "serve_authorized without Options.auth") }
+    if auth.authorization_servers.is_empty() { fail std.sys.io(.Invalid, "Options.auth without authorization_servers") }
     serve_here(port, options)?
 }
 

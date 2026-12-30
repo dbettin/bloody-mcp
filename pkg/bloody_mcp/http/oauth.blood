@@ -3,7 +3,7 @@
 namespace bloody_mcp.http
 
 /// How an HTTP client gets access tokens. Give it to [[Client.with_oauth]]; the client runs
-/// the flow when a server answers `401`, or `403` asking for more scopes, and retries once.
+/// the flow when a server answers `401`, or `403` asking for more scopes, and retries.
 /// The user signs in through [[bloody_mcp.ClientHandler.authorize]].
 pub struct OAuth {
     priv redirect_uri: str
@@ -24,6 +24,8 @@ pub struct OAuth {
     priv access_token: Option<str> = .None
     priv refresh_token: Option<str> = .None
     priv scope: str = ""
+    /// The scopes asked for so far, which can be more than the server granted.
+    priv requested: str = ""
     /// The MCP server the tokens are for; empty before the first use.
     priv server_url: str = ""
     /// What [[OAuth.with_saved]] was given, until the MCP server is known.
@@ -55,6 +57,7 @@ priv struct SavedTokens {
     refresh_token: Option<str> = .None
     token_type: str
     scope: str
+    requested: str = ""
 }
 
 impl std.Show for Registration {
@@ -63,15 +66,74 @@ impl std.Show for Registration {
     }
 }
 
-/// A client that registers itself as `client_name` and receives the user at `redirect_uri`.
+/// A client that registers itself as `client_name` and receives the user at `redirect_uri`,
+/// which must be HTTPS or on a loopback host.
 pub fn OAuth.new(redirect_uri: str, client_name: str) -> OAuth {
     OAuth { redirect_uri: redirect_uri.clone(), client_name: client_name.clone() }
 }
 
 /// Uses `url`, a client ID metadata document, as the client ID wherever the authorization
-/// server supports it, instead of registering.
+/// server supports it, instead of registering. Host the text from [[OAuth.client_metadata]]
+/// there. `url` must be HTTPS with a path.
 pub fn OAuth.with_client_metadata_url(move o: OAuth, url: str) -> OAuth {
     OAuth { metadata_url: .Some(url.clone()), ..o }
+}
+
+/// Authenticates to the token endpoint by signing with `key` (`private_key_jwt`) when the
+/// client ID is a metadata document or comes from [[OAuth.with_credentials]] without a secret.
+/// Keep the key: the authorization server knows the client by its public half.
+pub fn OAuth.with_client_key(move o: OAuth, key: SigningKey) -> OAuth {
+    OAuth { signing_key: .Some(key.clone()), ..o }
+}
+
+@derive(std.Json)
+priv struct ClientMetadata {
+    client_id: str
+    client_name: str
+    redirect_uris: Vec<str>
+    grant_types: Vec<str> = ["authorization_code", "refresh_token"]
+    response_types: Vec<str> = ["code"]
+    application_type: str
+    token_endpoint_auth_method: str
+    @std.Json(omit_empty: true)
+    jwks: Option<std.json.Value> = .None
+}
+
+/// The client ID metadata document to host, as `application/json`, at the URL given to
+/// [[OAuth.with_client_metadata_url]]. It holds the public half of [[OAuth.with_client_key]]'s
+/// key. Fails when the URL or the redirect URI isn't one the MCP specification allows.
+pub fn OAuth.client_metadata(o: OAuth) -> str fails { jsonrpc.Error } {
+    let .Some(url) = o.metadata_url else { fail failed("the client has no metadata URL; call with_client_metadata_url") }
+    check_metadata_url(url)?
+    check_redirect(o.redirect_uri)?
+    std.json.encode(ClientMetadata {
+        client_id: url.clone(),
+        client_name: o.client_name.clone(),
+        redirect_uris: [o.redirect_uri.clone()],
+        application_type: application_type(o.redirect_uri),
+        token_endpoint_auth_method: if o.signing_key.is_some() { "private_key_jwt" } else { "none" },
+        jwks: if o.signing_key is .Some(k) { (try std.json.Value.parse("{\"keys\":[${k.public_jwk()}]}")).ok() } else { .None },
+    })
+}
+
+/// Fails unless `url` can be a client ID: HTTPS with a path, and no fragment, user info or dot
+/// segments.
+priv fn check_metadata_url(url: str) fails { jsonrpc.Error } {
+    let (origin, path): (str, str) = url_parts(url)
+    let dots: bool = path.split("/").any { p =>
+        let plain: str = std.text.ascii_lower_str(p).replace("%2e", ".")
+        plain == "." || plain == ".."
+    }
+    if !origin.starts_with("https://") || origin.len() == 8 || path == "/" || dots || origin.contains("@") || url.contains("#") {
+        fail failed("the client metadata URL `$url` must be HTTPS with a path, and have no fragment, user info or dot segments")
+    }
+}
+
+/// Fails unless the user can be sent back to `uri`: HTTPS or a loopback host.
+priv fn check_redirect(uri: str) fails { jsonrpc.Error } {
+    if !(uri.starts_with("https://") || is_loopback_url(uri)) || uri.contains("#") {
+        fail failed("the redirect URI `$uri` must be HTTPS or on localhost, without a fragment")
+    }
 }
 
 /// Uses credentials registered ahead of time at the authorization server `issuer` instead of
@@ -111,6 +173,7 @@ priv fn use_for(mut o: OAuth, server_url: str) {
     o.refresh_token = s.refresh_token.clone()
     o.token_type = s.token_type.clone()
     o.scope = s.scope.clone()
+    o.requested = s.requested.clone()
 }
 
 /// The tokens as text for [[OAuth.with_saved]], once there are some.
@@ -127,6 +190,7 @@ priv fn saved_text(o: OAuth) -> Option<str> {
         refresh_token: o.refresh_token.clone(),
         token_type: o.token_type.clone(),
         scope: o.scope.clone(),
+        requested: o.requested.clone(),
     }))
 }
 
@@ -136,6 +200,23 @@ priv fn OAuth.forget(mut o: OAuth) {
     o.access_token = .None
     o.refresh_token = .None
     o.scope = ""
+    o.requested = ""
+}
+
+/// The authorization server to use of those `listed`: the one the client's credentials are
+/// for, or else the one it already uses, or else the first.
+priv fn choose_issuer(o: OAuth, listed: Vec<str>) -> Option<str> {
+    for s in listed {
+        if o.preset_issuer is .Some(bound) && same_issuer(bound, s) { return .Some(s.clone()) }
+    }
+    if o.issuer is .Some(current) && listed.contains(current) { return .Some(current.clone()) }
+    listed.get_cloned(0)
+}
+
+/// Whether `challenge` names a scope the client hasn't asked for yet.
+priv fn wants_more(o: OAuth, challenge: Option<str>) -> bool {
+    let requested: Vec<str> = words(o.requested)
+    words(challenge_param(challenge ?? "", "scope") ?? "").any { s => !requested.contains(s) }
 }
 
 @derive(std.Json)
@@ -231,20 +312,23 @@ priv fn OAuth.get_token(
         fail failed("the server refused access with HTTP 403")
     }
 
+    if o.grant is .AuthorizationCode { check_redirect(o.redirect_uri)? }
     o.local_server = is_loopback_url(server_url)
     let prm: ResourceDoc = resource_doc(server_url, challenge_param(header, "resource_metadata"), o.local_server)?
     if !resource_allowed(server_url, prm.resource) {
         fail failed("the server's metadata names resource `${prm.resource}`, not `$server_url`")
     }
-    let .Some(issuer) = prm.authorization_servers.get_cloned(0) else { fail failed("the server's metadata names no authorization server") }
+    let .Some(issuer) = choose_issuer(o, prm.authorization_servers) else { fail failed("the server's metadata names no authorization server") }
     if o.issuer is .Some(bound) && bound != issuer { o.forget() }
     o.issuer = .Some(issuer.clone())
 
     let as_doc: ServerDoc = server_doc(issuer, o.local_server)?
     check_server(o, issuer, as_doc)?
 
-    let scopes: Vec<str> = words(o.scope)
-    for s in words(challenge_param(header, "scope") ?? "") {
+    // Everything asked for before, so a server that challenges for one operation at a time
+    // doesn't take away what the others need.
+    let scopes: Vec<str> = words(o.requested)
+    for s in words("${o.scope} ${challenge_param(header, "scope") ?? ""}") {
         if !scopes.contains(s) { scopes.push(s.clone()) }
     }
     if scopes.is_empty() { scopes = prm.scopes_supported.clone() }
@@ -254,23 +338,19 @@ priv fn OAuth.get_token(
     let scope: str = std.text.join(scopes, " ")
 
     let client: Registration = match o.preset {
-        .Some(p) => {
-            p.clone()
-        },
+        .Some(p) => if p.method == "none" && o.signing_key.is_some() { Registration { method: "private_key_jwt", ..p.clone() } } else { p.clone() },
         .None => match o.registration {
-            .Some(r) => r.clone(),
+            // A metadata document costs nothing to look at again, and the key may have changed.
+            .Some(r) => if o.metadata_url == .Some(r.client_id.clone()) { register(o, as_doc)? } else { r.clone() },
             .None => register(o, as_doc)?,
         },
     }
     if o.preset.is_none() { o.registration = .Some(client.clone()) }
 
-    let challenged: Vec<str> = words(challenge_param(header, "scope") ?? "")
-    let granted: Vec<str> = words(o.scope)
-    let wider: bool = false
-    for w in challenged {
-        if !granted.contains(w) { wider = true }
-    }
-    if o.refresh_token.clone() is .Some(refresh) && !wider {
+    // A refresh can't widen the scopes.
+    let known: Vec<str> = words("${o.requested} ${o.scope}")
+    let wider: bool = words(challenge_param(header, "scope") ?? "").any { s => !known.contains(s) }
+    if o.refresh_token.clone() is .Some(refresh) && status != 403 && !wider {
         let fields: str = ""
         form_field(mut fields, "grant_type", "refresh_token")
         form_field(mut fields, "refresh_token", refresh)
@@ -287,6 +367,7 @@ priv fn OAuth.get_token(
         }
         o.refresh_token = .None
     }
+    o.requested = scope.clone()
 
     if !(o.grant is .AuthorizationCode) {
         let fields: str = grant_fields(o, as_doc, prm.resource, scope)?
@@ -368,11 +449,13 @@ priv fn OAuth.token_request(mut o: OAuth, doc: ServerDoc, client: Registration, 
     }
     if reply.nonce.is_some() { o.dpop_server_nonce = reply.nonce.clone() }
     if reply.status < 200 || reply.status >= 300 { return .Err("the token endpoint answered HTTP ${reply.status}: ${excerpt(reply.body)}") }
-    try {
-        .Ok(std.json.decode<TokenReply>(reply.body)?)
+    let t: TokenReply = try {
+        std.json.decode<TokenReply>(reply.body)?
     } catch {
-        _ => .Err("the token endpoint's answer has no access_token"),
+        _ => return .Err("the token endpoint's answer has no access_token"),
     }
+    let usable: bool = t.token_type.eq_ignore_ascii_case("Bearer") || (o.dpop.is_some() && t.token_type.eq_ignore_ascii_case("DPoP"))
+    if usable { .Ok(t) } else { .Err("the token endpoint gave a token of type `${excerpt(t.token_type)}`, which the client can't use") }
 }
 
 priv fn OAuth.post_token(o: OAuth, doc: ServerDoc, client: Registration, fields: str) -> Fetched needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random } fails { jsonrpc.Error, http.ClientError } {
@@ -400,14 +483,16 @@ priv fn OAuth.post_token(o: OAuth, doc: ServerDoc, client: Registration, fields:
     fetch(doc.token_endpoint, req, o.local_server)?
 }
 
-/// Registers the client at the authorization server described by `doc`, or uses its client
-/// ID metadata document where the server supports one.
+/// The client's identity at the authorization server described by `doc`: its metadata document
+/// where the server supports one, and the key's method if it has a key, or else a registration.
 priv fn register(o: OAuth, doc: ServerDoc) -> Registration needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } fails { jsonrpc.Error, http.ClientError } {
     if doc.client_id_metadata_document_supported && o.metadata_url is .Some(url) {
-        return Registration { client_id: url.clone() }
+        check_metadata_url(url)?
+        if o.signing_key.is_none() { return Registration { client_id: url.clone() } }
+        if doc.token_endpoint_auth_methods_supported.contains("private_key_jwt") { return Registration { client_id: url.clone(), method: "private_key_jwt" } }
     }
     let .Some(endpoint) = doc.registration_endpoint else {
-        fail failed("the authorization server offers no registration and the client has no credentials")
+        fail failed("the authorization server `${doc.issuer}` doesn't let this client register itself; register it there and pass its client ID to with_credentials")
     }
     let methods: Vec<str> = if doc.token_endpoint_auth_methods_supported.is_empty() { ["client_secret_basic"] } else { doc.token_endpoint_auth_methods_supported.clone() }
     let wanted: str = if methods.contains("none") { "none" } else if methods.contains("client_secret_basic") { "client_secret_basic" } else { "client_secret_post" }
@@ -611,7 +696,7 @@ priv fn trim_slash(s: str) -> str {
     if s.ends_with("/") { s[..s.len() - 1].clone() } else { s.clone() }
 }
 
-/// `web` for an HTTPS redirect to a non-loopback host, `native` for loopback and custom schemes.
+/// `web` for an HTTPS redirect to a non-loopback host, `native` for loopback.
 priv fn application_type(redirect_uri: str) -> str {
     if redirect_uri.starts_with("https://") && !is_loopback_url(redirect_uri) { "web" } else { "native" }
 }

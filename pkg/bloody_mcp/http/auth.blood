@@ -8,12 +8,15 @@ pub struct Auth {
     /// The endpoint's canonical URL, such as `https://api.example.com/mcp`. Tokens must have
     /// been issued for it.
     pub resource: str
-    /// The authorization servers that issue tokens for it, by issuer URL.
+    /// The authorization servers that issue tokens for it, by issuer URL. At least one.
     pub authorization_servers: Vec<str>
     /// Scopes clients may request, published in the metadata.
     pub scopes_supported: Vec<str> = []
     /// Scopes every token must carry.
     pub required_scopes: Vec<str> = []
+    /// Scopes that include others, such as `("notes:admin", ["notes:read", "notes:write"])`. A
+    /// token with the first counts as having the rest, and [[bloody_mcp.AuthInfo]] lists them all.
+    pub scope_hierarchy: Vec<(str, Vec<str>)> = []
     /// A human-readable name for the resource.
     pub resource_name: Option<str> = .None
 }
@@ -66,25 +69,56 @@ priv fn resource_metadata(auth: Auth) -> str {
     std.json.encode(ResourceMetadata {
         resource: auth.resource.clone(),
         authorization_servers: auth.authorization_servers.clone(),
-        scopes_supported: auth.scopes_supported.clone(),
+        scopes_supported: without_offline(auth.scopes_supported),
         resource_name: auth.resource_name.clone(),
     })
 }
 
-priv fn no_token(auth: Auth) -> Reply {
-    challenge(401, "invalid_token", "Missing Authorization header", auth)
+/// `scopes` without `offline_access`: refresh tokens are between the client and the
+/// authorization server, so a resource doesn't ask for them.
+priv fn without_offline(scopes: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = scopes.clone()
+    out.retain { s => s != "offline_access" }
+    out
 }
 
-/// Checks the `Authorization` header of a request. Returns the verified token, or the `401` or
-/// `403` reply with a `WWW-Authenticate` challenge that points the client at the metadata.
+/// The `401` for a request that didn't try to use a token, which names no error (RFC 6750
+/// section 3.1).
+priv fn no_token(auth: Auth) -> Reply {
+    challenge(401, "", "Expected the header 'Authorization: Bearer TOKEN'", auth)
+}
+
+priv fn malformed(description: str, auth: Auth) -> Reply {
+    challenge(400, "invalid_request", description, auth)
+}
+
+/// `scopes` and every scope they include, directly or through another.
+priv fn with_included(scopes: Vec<str>, hierarchy: Vec<(str, Vec<str>)>) -> Vec<str> {
+    let out: Vec<str> = scopes.clone()
+    let at: u64 = 0
+    while at < out.len() {
+        let held: str = out[at].clone()
+        for (broad, narrower) in hierarchy {
+            if broad != held { continue }
+            for s in narrower {
+                if !out.contains(s) { out.push(s.clone()) }
+            }
+        }
+        at += 1
+    }
+    out
+}
+
+/// Checks the `Authorization` header of a request. Returns the verified token, or the `400`,
+/// `401` or `403` reply with a `WWW-Authenticate` challenge that points the client at the
+/// metadata.
 pub fn authorize(authorization: Option<str>, auth: Auth) -> Result<bloody_mcp.AuthInfo, Reply> needs { Tokens, std.sys.Clock } {
     let .Some(header) = authorization else { return .Err(no_token(auth)) }
     let h: str = header.trim().clone()
-    let lower: str = std.text.ascii_lower_str(h)
-    if h.len() < 8 || !std.text.matches_at(lower, 0, "bearer ") || h[7..].trim().is_empty() {
-        return .Err(challenge(401, "invalid_token", "Invalid Authorization header format, expected 'Bearer TOKEN'", auth))
-    }
-    let token: str = h[7..].trim().clone()
+    let scheme: u64 = std.text.find_byte_from(h, 0, { b => b == ' ' }) ?? h.len()
+    if !std.text.eq_ignore_ascii_case(h[..scheme], "Bearer") { return .Err(no_token(auth)) }
+    let token: str = h[scheme..].trim().clone()
+    if token.is_empty() || token.contains(" ") { return .Err(malformed("Expected one token after 'Bearer'", auth)) }
     let info: bloody_mcp.AuthInfo = try {
         Tokens.verify(token)?
     } catch {
@@ -96,6 +130,7 @@ pub fn authorize(authorization: Option<str>, auth: Auth) -> Result<bloody_mcp.Au
     if info.expires_at <= std.time.wall_ns() / 1_000_000_000 {
         return .Err(challenge(401, "invalid_token", "Token has expired", auth))
     }
+    info.scopes = with_included(info.scopes, auth.scope_hierarchy)
     for s in auth.required_scopes {
         if !info.scopes.contains(s) { return .Err(challenge(403, "insufficient_scope", "Insufficient scope", auth)) }
     }
@@ -123,12 +158,16 @@ priv fn challenge(status: u16, error: str, description: str, auth: Auth) -> Repl
 }
 
 priv fn challenge_with(status: u16, error: str, description: str, auth: Auth, scopes: Vec<str>) -> Reply {
-    let value: str = "Bearer error=\"${quoted(error)}\", error_description=\"${quoted(description)}\""
-    if !scopes.is_empty() {
-        value.push(", scope=\"${quoted(std.text.join(scopes, " "))}\"")
+    let value: str = "Bearer "
+    let body: str = "{"
+    if !error.is_empty() {
+        value.push("error=\"${quoted(error)}\", error_description=\"${quoted(description)}\", ")
+        body.push("\"error\":${std.json.encode(error)},")
     }
-    value.push(", resource_metadata=\"${quoted(metadata_url(auth))}\"")
-    let body: str = "{\"error\":${std.json.encode(error)},\"error_description\":${std.json.encode(description)}}"
+    let asked: Vec<str> = without_offline(scopes)
+    if !asked.is_empty() { value.push("scope=\"${quoted(std.text.join(asked, " "))}\", ") }
+    value.push("resource_metadata=\"${quoted(metadata_url(auth))}\"")
+    body.push("\"error_description\":${std.json.encode(description)}}")
     Reply { status, body, headers: [("WWW-Authenticate", value)] }
 }
 

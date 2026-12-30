@@ -76,20 +76,46 @@ When a server requires authorization, give the client an `bloody_mcp.http.OAuth`
 2. reads the authorization server's metadata and checks its `issuer`;
 3. uses pre-registered credentials, a client ID metadata document, or registers itself;
 4. sends the user to sign in with PKCE, checking `state` and `iss` on the way back;
-5. exchanges the code for a token and retries the request once.
+5. exchanges the code for a token and sends the request again.
 
-When it already has a refresh token from the same authorization server, it tries that first and signs in only if the refresh fails. A `403` asking for scopes the token doesn't have always signs in again, since a refresh can't widen the scopes.
+When it already has a refresh token from the same authorization server, it tries that first and signs in only if the refresh fails. A `403` asking for more scopes always signs in again, since a refresh can't widen them. If the new token still isn't enough, the same request signs in again only for scopes it hasn't asked for yet, and at most three times in all.
 
-Scopes come from the challenge, joined with those already granted, or else from the server's metadata. `offline_access` is added when the authorization server supports it. If the server moves to another authorization server, the client drops its old registration and token and starts again there.
+Scopes come from the challenge, joined with those the client asked for before, or else from the server's metadata. `offline_access` is added when the authorization server supports it. When the server lists several authorization servers, the client uses the one its credentials are for, or the one it already has a token from, or else the first. If the server moves to another authorization server, the client drops its old registration and token and starts again there.
 
 ```rust
 let oauth = bloody_mcp.http.OAuth.new("http://localhost:8765/callback", "notes-app")
 let c = bloody_mcp.http.Client.new(url, info).with_oauth(oauth)
 ```
 
-`with_client_metadata_url(url)` uses a client ID metadata document as the client ID where the authorization server supports one, and `with_credentials(issuer, id, secret)` uses credentials registered ahead of time at `issuer`. The client sends those credentials only to that authorization server and fails if the MCP server names another.
+The redirect URI must be HTTPS or on `localhost`, `127.0.0.1` or `[::1]`. The MCP specification doesn't allow custom schemes such as `myapp://`.
 
-The client refuses an authorization server that doesn't support PKCE with `S256`, or whose endpoints aren't HTTPS (plain `http://` is allowed only for `localhost`, `127.0.0.1` and `[::1]`). OAuth requests always use these rules, even when the MCP connection itself allows cleartext.
+### Identifying the client
+
+An authorization server needs to know which app is asking. The client tries these in order:
+
+| Option | What you do |
+| --- | --- |
+| `with_credentials(issuer, id, secret)` | Register the app at `issuer` ahead of time. The client sends these credentials only there and fails if the MCP server names another authorization server. |
+| `with_client_metadata_url(url)` | Host a client ID metadata document (CIMD) at `url`. The URL is the client ID at every authorization server that supports these documents. |
+| Neither | Nothing. The client registers itself with dynamic client registration, which 2026-07-28 deprecates. |
+
+If none of them works, the error names the authorization server. Ask the user for a client ID from there and pass it to `with_credentials`.
+
+`client_metadata` returns the document to host. Serve it as `application/json` at exactly that URL, which must be HTTPS with a path:
+
+```rust
+let oauth = bloody_mcp.http.OAuth.new("http://localhost:8765/callback", "notes-app")
+    .with_client_metadata_url("https://notes.example.com/oauth/client.json")
+let document: str = oauth.client_metadata()?
+```
+
+A client that can keep a private key, such as a web app, can prove who it is by signing. Add `with_client_key(key)` before calling `client_metadata`. The document then holds the public key, and the client signs its token requests with `private_key_jwt`. Load the key with `SigningKey.from_pem` so that it stays the same between runs. An authorization server that doesn't list `private_key_jwt` can't use such a document, and the client registers itself there instead. `with_client_key` also works with `with_credentials` when there is no secret.
+
+### Security checks
+
+The client refuses an authorization server that doesn't support PKCE with `S256`, or whose endpoints aren't HTTPS (plain `http://` is allowed only for `localhost`, `127.0.0.1` and `[::1]`). OAuth requests always use these rules, even when the MCP connection itself allows cleartext. It also refuses a token whose type is neither `Bearer` nor, with [DPoP](extensions.md#dpop), `DPoP`.
+
+### Signing in
 
 Signing in is the app's job. Implement `authorize` in your `bloody_mcp.ClientHandler` layer: send the user to the URL, usually in a browser, wait for the redirect to `redirect_uri`, and return the full redirect URL. In this sketch, `wait_for_callback` stands for your own code.
 

@@ -223,12 +223,13 @@ test "saved tokens come back only for the same server, issuer and client" {
         access_token: .Some("at"),
         refresh_token: .Some("rt"),
         scope: "read",
+        requested: "read write",
         ..app()
     }
     let saved: str = saved_text(used) ?? ""
     let back: OAuth = app().with_saved(saved)
     use_for(mut back, url)
-    assert back.access_token == .Some("at") && back.refresh_token == .Some("rt") && back.scope == "read"
+    assert back.access_token == .Some("at") && back.refresh_token == .Some("rt") && back.scope == "read" && back.requested == "read write"
     assert back.registration == used.registration && back.issuer == .Some(issuer.clone())
     assert saved_text(back) == .Some(saved.clone())
 
@@ -248,6 +249,56 @@ test "saved tokens come back only for the same server, issuer and client" {
         use_for(mut p, server)
         assert p.access_token.is_none() && p.refresh_token.is_none() && p.registration.is_none()
     }
+}
+
+test "the client metadata document matches its URL and carries only the public key" {
+    let url: str = "https://app.example.com/oauth/client.json"
+    let o: OAuth = app().with_client_metadata_url(url)
+    assert o.client_metadata()? == r#"{"client_id":"https://app.example.com/oauth/client.json","client_name":"test","redirect_uris":["http://localhost:3000/callback"],"grant_types":["authorization_code","refresh_token"],"response_types":["code"],"application_type":"native","token_endpoint_auth_method":"none"}"#
+    let keyed: str = o.with_client_key(test_key()).client_metadata()?
+    assert claim(keyed, "token_endpoint_auth_method") == .Some("private_key_jwt")
+    assert keyed.contains("\"jwks\":{\"keys\":[${test_key().public_jwk()}]}") && !keyed.contains("\"d\"")
+    assert (try app().client_metadata()).is_err()
+    assert (try OAuth.new("http://app.example.com/callback", "test").with_client_metadata_url(url).client_metadata()).is_err()
+}
+
+test "a client metadata URL is HTTPS with a path" {
+    for ok in ["https://app.example.com/client.json", "https://app.example.com:8443/a/b", "https://app.example.com/a..b/.c"] {
+        assert (try check_metadata_url(ok)).is_ok()
+    }
+    for bad in ["", "client", "http://app.example.com/client.json", "https://app.example.com", "https://app.example.com/", "https:///client.json", "https://app.example.com/a#b", "https://me@app.example.com/a", "https://app.example.com/a/../b", "https://app.example.com/./b", "https://app.example.com/a/%2E%2e/b"] {
+        assert (try check_metadata_url(bad)).is_err()
+    }
+}
+
+test "the user comes back only to HTTPS or this machine" {
+    for ok in ["https://app.example.com/callback", "http://localhost:3000/callback", "http://127.0.0.1/cb", "http://[::1]:9/cb"] {
+        assert (try check_redirect(ok)).is_ok()
+    }
+    for bad in ["http://app.example.com/callback", "http://localhost.example.com/cb", "http://localhost:1@evil.example.com/cb", "myapp://callback", "https://app.example.com/cb#x", ""] {
+        assert (try check_redirect(bad)).is_err()
+    }
+}
+
+test "of several authorization servers the client picks the one it has credentials for" {
+    let listed: Vec<str> = ["https://a.example.com", "https://b.example.com", "https://c.example.com"]
+    assert choose_issuer(app(), listed) == .Some("https://a.example.com")
+    assert choose_issuer(app().with_credentials("https://b.example.com/", "id", .None), listed) == .Some("https://b.example.com")
+    assert choose_issuer(OAuth { issuer: .Some("https://c.example.com"), ..app() }, listed) == .Some("https://c.example.com")
+    assert choose_issuer(OAuth { issuer: .Some("https://gone.example.com"), ..app() }, listed) == .Some("https://a.example.com")
+    assert choose_issuer(app(), []).is_none()
+}
+
+test "one request signs in, then steps up only for scopes not asked for yet" {
+    let o: OAuth = OAuth { requested: "read", ..app() }
+    let write: Option<str> = .Some("Bearer error=\"insufficient_scope\", scope=\"read write\"")
+    let read: Option<str> = .Some("Bearer error=\"insufficient_scope\", scope=\"read\"")
+    assert may_reauthorize(AuthTries {}, o, 401, read) && may_reauthorize(AuthTries {}, o, 403, read)
+    let once: AuthTries = AuthTries { reauthorized: 1 }
+    assert may_reauthorize(once, o, 403, write)
+    assert !may_reauthorize(once, o, 403, read) && !may_reauthorize(once, o, 403, .None) && !may_reauthorize(once, o, 401, write)
+    assert !may_reauthorize(AuthTries { reauthorized: MAX_REAUTHORIZED }, o, 403, write)
+    assert !may_reauthorize(AuthTries {}, o, 500, write)
 }
 
 test "credentials the app was given are not saved" {
