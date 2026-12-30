@@ -30,6 +30,6 @@ In 2026-07-28 there's no `initialize` handshake. Each request carries its protoc
 <div class="about-cards">
   <a class="mail" href="https://mcpbits.substack.com"><b>MCP Bits</b><span>A weekly newsletter on accepted SEPs, SDK releases and security fixes.</span><small>mcpbits.substack.com</small></a>
   <a class="board" href="https://mcpspecyet.org"><b>MCP spec yet?</b><span>Every MCP feature by stage, from open SEP to core spec, and the official SDKs that support it. Rechecked every Sunday and Wednesday.</span><small>mcpspecyet.org</small></a>
-  <a class="server" href="https://blood-docs.exe.xyz/mcp.html"><b>Blood docs MCP server</b><span>Runs on this SDK. Agents search the Blood docs there and compile and run Blood programs.</span><small>blood-docs.exe.xyz/mcp</small></a>
+  <a class="server" href="https://blooddocs.dev/mcp.html"><b>Blood docs MCP server</b><span>Runs on this SDK. Agents search the Blood docs there and compile and run Blood programs.</span><small>blooddocs.dev/mcp</small></a>
   <a class="book" href="https://github.com/dbettin/blood-docs/tree/main/pkg/hemopedia"><b>hemopedia</b><span>Builds these pages. <code>hemopedia mcp</code> serves any Blood project's API docs to an agent.</span><small>github.com/dbettin/blood-docs</small></a>
 </div>
