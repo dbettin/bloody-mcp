@@ -5,4 +5,5 @@ set -eu
 cd "$(dirname "$0")/.."
 "${HEMOPEDIA:-hemopedia}" . "${1:-site/dist}" --rev "${REV:-v0.2.0}" --repo https://github.com/dbettin/bloody-mcp --style site/style \
   --guide docs/installation.md --guide docs/servers.md --guide docs/clients.md --guide docs/http.md \
-  --guide docs/extensions.md --guide docs/testing.md --guide docs/benchmarks.md --foot docs/about.md
+  --guide docs/extensions.md --guide docs/testing.md --guide docs/benchmarks.md --guide docs/blood-mcp.md \
+  --foot docs/about.md
