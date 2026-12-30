@@ -142,4 +142,12 @@ Report security problems by email, as described in [SECURITY.md](SECURITY.md). B
 
 ## License
 
-[MIT](LICENSE), © 2026 Dave Bettin. This is a community project and isn't affiliated with the Blood language project. Hemo-chan comes from [Blood's website](https://github.com/anomalyco/blood), © 2026 Anomaly, also [MIT](docs/assets/LICENSE).
+A Bloody MCP SDK is released under the [MIT License](LICENSE).
+
+Hemo-chan, the blood drop at the top, comes from [Blood's website](https://github.com/anomalyco/blood) and is used under [its MIT License](docs/assets/LICENSE).
+
+---
+
+<p align="center">
+  <sub>Made by <a href="https://github.com/dbettin">Dave Bettin</a>. A community project, not affiliated with the Blood language project.</sub>
+</p>
