@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/hemo-json-rpc.png">
-    <img src="docs/assets/hemo-json-rpc.webp" width="640" alt="Hemo-chan, a character from Blood's website, saying a JSON-RPC result in a speech bubble: Sunny in Oslo">
+    <img src="docs/assets/hemo-json-rpc.webp" width="500" alt="Hemo-chan, a character from Blood's website, with a speech bubble in JSON-RPC: Read the Blood docs!">
   </picture>
 </p>
 
