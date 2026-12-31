@@ -522,7 +522,7 @@ priv fn resource_doc(server_url: str, named: Option<str>, local: bool) -> Resour
     }
     for url in candidates {
         if get_json(url, local)? is .Some(body) {
-            return try { std.json.decode<ResourceDoc>(body)? } catch { _ => fail failed("the protected resource metadata at $url is malformed") }
+            return try { std.json.decode<ResourceDoc>(body)? } catch { std.json.Bad { .. } => fail failed("the protected resource metadata at $url is malformed") }
         }
     }
     fail failed("the server publishes no protected resource metadata")
@@ -539,7 +539,7 @@ priv fn server_doc(issuer: str, local: bool) -> ServerDoc needs { http.Tls, std.
     }
     for url in candidates {
         if get_json(url, local)? is .Some(body) {
-            return try { std.json.decode<ServerDoc>(body)? } catch { _ => fail failed("the authorization server metadata at $url is malformed") }
+            return try { std.json.decode<ServerDoc>(body)? } catch { std.json.Bad { .. } => fail failed("the authorization server metadata at $url is malformed") }
         }
     }
     fail failed("the authorization server `$issuer` publishes no metadata")

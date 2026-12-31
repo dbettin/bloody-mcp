@@ -494,10 +494,10 @@ pub fn fetch(t: DownloadTarget, at: Where, credential: Option<str> = .None) -> V
     }
     let req: http.ClientRequest = http.ClientRequest.get(url)
     for h in t.headers.entries() {
-        req = try { req.with_header(h.0, h.1)? } catch { _ => fail refuse("header `${h.0}` can't be sent") }
+        req = try { req.with_header(h.0, h.1)? } catch { http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => fail refuse("header `${h.0}` can't be sent") }
     }
     if t.credentials == "include" && credential is .Some(c) {
-        req = try { req.with_header("Authorization", c)? } catch { _ => fail refuse("the credential can't be sent") }
+        req = try { req.with_header("Authorization", c)? } catch { http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => fail refuse("the credential can't be sent") }
     }
     let local: bool = is_loopback(url)
     let config: http.StreamConfig = http.StreamConfig { allow_http: local, allow_private_ips: local, max_body_bytes: .Some(t.size + 1) }

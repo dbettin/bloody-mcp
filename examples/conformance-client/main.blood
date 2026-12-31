@@ -146,7 +146,7 @@ priv fn watch_event_types(url: str, until: u64) needs { std.sys.Stdio, http.Tls,
         }
         if changed {
             changed = false
-            let listed: Result<Vec<bloody_mcp.ext.events.Descriptor>, str> = try { .Ok(bloody_mcp.ext.events.list(mut c)?) } catch { _ => .Err("events/list failed") }
+            let listed: Result<Vec<bloody_mcp.ext.events.Descriptor>, str> = try { .Ok(bloody_mcp.ext.events.list(mut c)?) } catch { jsonrpc.Error { message, .. } => .Err("events/list failed: $message"), http.ClientError.Request { kind, .. } => .Err("events/list failed: $kind"), http.ClientError.Response { status, .. } => .Err("events/list failed: HTTP $status") }
             if listed is .Err(why) { std.sys.Stdio.eprintln(why) }
         }
     }

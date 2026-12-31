@@ -194,7 +194,7 @@ priv fn Catalog.children(s: Catalog, path: str) -> Vec<str> {
 priv fn Catalog.page(s: Catalog, params: str, total: u64) -> (u64, u64) fails { jsonrpc.RpcError } {
     let start: u64 = match string_param(params, "cursor") {
         .None => 0,
-        .Some(c) => try { std.num.parse_u64(c)? } catch { _ => fail jsonrpc.RpcError.invalid_params("Invalid params: unknown cursor") },
+        .Some(c) => try { std.num.parse_u64(c)? } catch { std.Malformed { .. } | std.Overflow { .. } => fail jsonrpc.RpcError.invalid_params("Invalid params: unknown cursor") },
     }
     if start > total { fail jsonrpc.RpcError.invalid_params("Invalid params: unknown cursor") }
     let end: u64 = if start + s.page_size < total { start + s.page_size } else { total }
