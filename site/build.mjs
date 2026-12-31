@@ -117,7 +117,7 @@ function render(md) {
   return { toc, body: html.join('\n') };
 }
 
-const drop = '<svg viewBox="0 0 17 24" aria-hidden="true"><path d="M8.5 0C8.5 0 0 10.6 0 15.5a8.5 8.5 0 0 0 17 0C17 10.6 8.5 0 8.5 0z"/></svg>';
+const drop = '<img src="logo.svg" alt="" height="24">';
 
 function layout(current, title, toc, body) {
   const nav = pages
@@ -134,6 +134,7 @@ function layout(current, title, toc, body) {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escape(title)} · Bloody MCP</title>
 <link rel="preload" href="fonts/plex-mono-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="icon" href="logo.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -144,7 +145,7 @@ function layout(current, title, toc, body) {
 ${body}
 </main>
 </div>
-<footer><p class="site-note">Bloody MCP is Dave Bettin's project. It is not affiliated with, endorsed by or maintained by the Blood language project or Anomaly. For the official site, see <a href="https://blood-lang.org">blood-lang.org</a> and <a href="https://github.com/anomalyco/blood">github.com/anomalyco/blood</a>.</p><p>Fonts: Anton and IBM Plex Mono, SIL Open Font License.</p></footer>
+<footer><p class="site-note">Bloody MCP is Dave Bettin's project. It is not affiliated with, endorsed by or maintained by the Blood language project or Anomaly. For the official site, see <a href="https://blood-lang.org">blood-lang.org</a> and <a href="https://github.com/anomalyco/blood">github.com/anomalyco/blood</a>.</p><p>Model Context Protocol® and MCP™ and the MCP logo are trademarks of LF Projects, LLC. Bloody MCP is not affiliated with or endorsed by LF Projects.</p><p>Fonts: Anton and IBM Plex Mono, SIL Open Font License.</p></footer>
 <script src="highlight.js"></script>
 </body>
 </html>
@@ -164,6 +165,7 @@ for (const p of pages) {
 const tryBody = readFileSync(join(here, 'try.html'), 'utf8');
 writeFileSync(join(out, 'try.html'), layout('try', 'Try it', [], tryBody));
 for (const f of ['style.css', 'highlight.js', 'try.js']) copyFileSync(join(here, f), join(out, f));
+copyFileSync(join(root, 'docs/assets/logo.svg'), join(out, 'logo.svg'));
 mkdirSync(join(out, 'fonts'), { recursive: true });
 for (const f of readdirSync(join(here, 'fonts'))) copyFileSync(join(here, 'fonts', f), join(out, 'fonts', f));
 console.log(`built ${pages.length + 1} pages into ${out}`);
