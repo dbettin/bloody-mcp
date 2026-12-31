@@ -255,7 +255,8 @@ priv fn find(text: str, pattern: str) -> Option<u64> {
 }
 
 priv fn is_http_url(u: str) -> bool {
-    (u.starts_with("https://") && u.len() > 8) || (u.starts_with("http://") && u.len() > 7)
+    let url: std.url.Url = std.url.parse(u) catch { std.Malformed { .. } => return false }
+    (url.scheme == "http" || url.scheme == "https") && !url.host.is_empty()
 }
 
 priv fn check_object(json: str, field: str) fails { Error } {
@@ -585,7 +586,7 @@ pub fn discover(origin: str) -> Vec<ServerCard> needs { http.Tls, std.sys.Net, s
 /// `http://` and private addresses are allowed only for loopback hosts.
 priv fn get(url: str, accept: str) -> str needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } fails { Error, http.ClientError } {
     if !is_http_url(url) { fail bad("`$url` isn't an http or https URL") }
-    let local: bool = is_loopback(url)
+    let local: bool = bloody.is_loopback_url(url)
     if url.starts_with("http://") && !local { fail bad("`$url` must use https") }
     let req: http.ClientRequest = try { http.ClientRequest.get(url).with_header("Accept", accept)? } catch { http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => fail bad("can't send a request to `$url`") }
     let config: http.StreamConfig = http.StreamConfig { allow_http: local, allow_private_ips: local, max_body_bytes: .Some(MAX_DOCUMENT_BYTES) }
@@ -599,14 +600,4 @@ priv fn get(url: str, accept: str) -> str needs { http.Tls, std.sys.Net, std.sys
     let status: u16 = s.status()
     if status < 200 || status >= 300 { fail bad("`$url` answered HTTP $status") }
     body.to_str() ?? fail bad("`$url` answered with a body that isn't UTF-8")
-}
-
-/// Whether `url`'s host is `localhost`, `127.0.0.1` or `[::1]`.
-priv fn is_loopback(url: str) -> bool {
-    let rest: str = if find(url, "://") is .Some(i) { url[i + 3..].clone() } else { url.clone() }
-    let end: u64 = find(rest, "/") ?? rest.len()
-    let host: str = std.text.ascii_lower_str(rest[0..end].clone())
-    if host.starts_with("[::1]") { return true }
-    let name: str = if find(host, ":") is .Some(i) { host[0..i].clone() } else { host.clone() }
-    name == "localhost" || name == "127.0.0.1"
 }

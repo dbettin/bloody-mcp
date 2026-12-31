@@ -1,0 +1,10 @@
+namespace bloody
+
+/// Whether `url` is an `http` or `https` URL for `localhost`, `127.0.0.1` or `[::1]`, with no
+/// user name or password. `std.url.parse` reads the host, so `http://LOCALHOST:8080` counts and
+/// `http://localhost:1@example.com` doesn't.
+pub fn is_loopback_url(url: str) -> bool {
+    let u: std.url.Url = std.url.parse(url) catch { std.Malformed { .. } => return false }
+    (u.scheme == "http" || u.scheme == "https") && u.userinfo.is_empty()
+        && (u.host == "localhost" || u.host == "127.0.0.1" || u.host == "[::1]")
+}

@@ -29,7 +29,7 @@ pub struct Client {
 /// private addresses are allowed only when `url` names a loopback host (`localhost`,
 /// `127.0.0.1` or `[::1]`).
 pub fn Client.new(url: str, move info: bloody.Implementation) -> Client {
-    let local: bool = is_loopback_url(url)
+    let local: bool = bloody.is_loopback_url(url)
     Client {
         url: url.clone(),
         caller: bloody.Caller.new(info),
@@ -557,15 +557,4 @@ pub fn Reader.finish(mut r: Reader) -> Vec<str> {
     let text: str = r.body.to_str() ?? ""
     r.body.clear()
     if text.trim().is_empty() { [] } else { [text] }
-}
-
-priv fn is_loopback_url(url: str) -> bool {
-    let (origin, _): (str, str) = url_parts(url)
-    let host: view str = if origin.starts_with("http://") { origin[7..] } else if origin.starts_with("https://") { origin[8..] } else { return false }
-    // `http://localhost:1@example.com` goes to example.com.
-    if host.contains("@") { return false }
-    for name in ["localhost", "127.0.0.1", "[::1]"] {
-        if host == name || host.starts_with("$name:") { return true }
-    }
-    false
 }

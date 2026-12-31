@@ -2,8 +2,8 @@
 /// runs a server as a child process.
 namespace bloody.stdio
 
-/// The longest line either side of a stdio connection accepts, 16 MiB. A longer one ends the
-/// connection with an `Invalid` I/O error.
+/// The longest line either side of a stdio connection accepts, 16 MiB. A longer one is dropped,
+/// and reading carries on with the next line.
 pub const MAX_LINE_BYTES: u64 = 16 << 20
 
 /// How many requests [[serve]] runs at once. Later ones wait for a free worker.
@@ -117,7 +117,7 @@ priv layer Listening.Memory: Listening {
 
 /// Reads stdin until it closes, handing each line to a worker.
 priv fn read_lines(jobs: std.sync.Channel<Job>, out: std.sync.Channel<str>, done: std.sync.Channel<jsonrpc.Id>) needs { bloody.Handler, Listening, std.sys.Stdio } fails { std.sys.IoError } {
-    let lines: Lines = Lines {}
+    let lines: Lines = new_lines()?
     let chunk: std.bytes.Bytes = std.bytes.Bytes.new()
     let running: Vec<InFlight> = Vec.new_linear()
     let failed: Option<std.sys.IoError> = .None
@@ -132,18 +132,7 @@ priv fn read_lines(jobs: std.sync.Channel<Job>, out: std.sync.Channel<str>, done
             },
         }
         add_piece(mut lines, chunk.view_of())
-        loop {
-            let next: Result<Option<Vec<u8>>, std.sys.IoError> = try next_line(mut lines)
-            match next {
-                .Ok(.Some(line)) => take_line(line, jobs, out, done, mut running),
-                .Ok(.None) => break,
-                .Err(e) => {
-                    failed = .Some(e)
-                    break
-                },
-            }
-        }
-        if failed.is_some() { break }
+        while next_line(mut lines) is .Some(line) { take_line(line, jobs, out, done, mut running) }
         if n == 0 {
             take_line(rest_of(mut lines), jobs, out, done, mut running)
             break
