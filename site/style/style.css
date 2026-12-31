@@ -101,6 +101,13 @@ main p.bm-headline { margin: 0; max-width: 680px; font-size: 21px; line-height: 
   .bm-spec { grid-template-columns: 1fr; }
   .bm-row { grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px; }
   .bm-row i { grid-column: 1 / -1; grid-row: 2; height: 14px; }
+  .bm-setup table, .bm-setup tbody, .bm-setup tr, .bm-setup td { display: block; width: auto; }
+  .bm-setup thead { display: none; }
+  .bm-setup tr { padding: 10px 12px; }
+  .bm-setup tbody tr:nth-child(even) { background: var(--bg-2); }
+  .bm-setup tbody tr td { background: none !important; }
+  .bm-setup td { padding: 2px 0; }
+  .bm-setup td:first-child { font-weight: 600; }
 }
 .bm-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 22px 0 24px; }
 .bm-card { padding: 20px 20px 8px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg-2); }
