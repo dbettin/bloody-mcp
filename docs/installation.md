@@ -1,13 +1,13 @@
 # Installation
 
-Blood has no package registry, so packages install from Git. `@v0.3.0` picks the release, and every package you add should use the same one. Each command lists the capabilities the package may use.
+Blood has no package registry, so packages install from Git. `@v0.3.1` picks the release, and every package you add should use the same one. Each command lists the capabilities the package may use.
 
 ## Core and stdio
 
 Every project needs `bloody`, and `jsonrpc` for the `jsonrpc.RpcError` that handlers fail with:
 
 ```sh
-blood pkg add github:dbettin/bloody-mcp@v0.3.0 --path=pkg/bloody --name=bloody \
+blood pkg add github:dbettin/bloody-mcp@v0.3.1 --path=pkg/bloody --name=bloody \
   --caps=.Clock --caps=.Random --caps=.Scheduler
 blood pkg add jsonrpc
 ```
@@ -15,7 +15,7 @@ blood pkg add jsonrpc
 `bloody.stdio` is the one package that reads stdin and starts processes:
 
 ```sh
-blood pkg add github:dbettin/bloody-mcp@v0.3.0 --path=pkg/bloody/stdio --name=bloody.stdio \
+blood pkg add github:dbettin/bloody-mcp@v0.3.1 --path=pkg/bloody/stdio --name=bloody.stdio \
   --caps=.Clock --caps=.Process --caps=.Random --caps=.Scheduler --caps=.Stdio
 ```
 
@@ -41,7 +41,7 @@ grants: [
 Then add `bloody.http`:
 
 ```sh
-blood pkg add github:dbettin/bloody-mcp@v0.3.0 --path=pkg/bloody/http --name=bloody.http \
+blood pkg add github:dbettin/bloody-mcp@v0.3.1 --path=pkg/bloody/http --name=bloody.http \
   --caps=.Clock --caps=.Fs --caps=.Net --caps=.Process --caps=.Random --caps=.Scheduler
 ```
 
@@ -50,26 +50,26 @@ blood pkg add github:dbettin/bloody-mcp@v0.3.0 --path=pkg/bloody/http --name=blo
 Each extension is its own package, so add only the ones you use. Events, cards and files work over HTTP and need `bloody.http`. The others need only `bloody`:
 
 ```sh
-blood pkg add github:dbettin/bloody-mcp@v0.3.0 --path=pkg/bloody/ext/tasks --name=bloody.ext.tasks \
+blood pkg add github:dbettin/bloody-mcp@v0.3.1 --path=pkg/bloody/ext/tasks --name=bloody.ext.tasks \
   --caps=.Clock --caps=.Random --caps=.Scheduler
-blood pkg add github:dbettin/bloody-mcp@v0.3.0 --path=pkg/bloody/ext/skills --name=bloody.ext.skills \
+blood pkg add github:dbettin/bloody-mcp@v0.3.1 --path=pkg/bloody/ext/skills --name=bloody.ext.skills \
   --caps=.Clock --caps=.Random --caps=.Scheduler
-blood pkg add github:dbettin/bloody-mcp@v0.3.0 --path=pkg/bloody/ext/apps --name=bloody.ext.apps \
+blood pkg add github:dbettin/bloody-mcp@v0.3.1 --path=pkg/bloody/ext/apps --name=bloody.ext.apps \
   --caps=.Clock --caps=.Random --caps=.Scheduler
-blood pkg add github:dbettin/bloody-mcp@v0.3.0 --path=pkg/bloody/ext/events --name=bloody.ext.events \
+blood pkg add github:dbettin/bloody-mcp@v0.3.1 --path=pkg/bloody/ext/events --name=bloody.ext.events \
   --caps=.Clock --caps=.Fs --caps=.Net --caps=.Process --caps=.Random --caps=.Scheduler
-blood pkg add github:dbettin/bloody-mcp@v0.3.0 --path=pkg/bloody/ext/cards --name=bloody.ext.cards \
+blood pkg add github:dbettin/bloody-mcp@v0.3.1 --path=pkg/bloody/ext/cards --name=bloody.ext.cards \
   --caps=.Clock --caps=.Fs --caps=.Net --caps=.Process --caps=.Random --caps=.Scheduler
-blood pkg add github:dbettin/bloody-mcp@v0.3.0 --path=pkg/bloody/ext/files --name=bloody.ext.files \
+blood pkg add github:dbettin/bloody-mcp@v0.3.1 --path=pkg/bloody/ext/files --name=bloody.ext.files \
   --caps=.Clock --caps=.Fs --caps=.Net --caps=.Process --caps=.Random --caps=.Scheduler
-blood pkg add github:dbettin/bloody-mcp@v0.3.0 --path=pkg/bloody/ext/interceptors --name=bloody.ext.interceptors \
+blood pkg add github:dbettin/bloody-mcp@v0.3.1 --path=pkg/bloody/ext/interceptors --name=bloody.ext.interceptors \
   --caps=.Clock --caps=.Random --caps=.Scheduler
 ```
 
 The draft 2027-03-30 revision is `bloody.preview`, which also needs `bloody.http`:
 
 ```sh
-blood pkg add github:dbettin/bloody-mcp@v0.3.0 --path=pkg/bloody/preview --name=bloody.preview \
+blood pkg add github:dbettin/bloody-mcp@v0.3.1 --path=pkg/bloody/preview --name=bloody.preview \
   --caps=.Clock --caps=.Fs --caps=.Net --caps=.Process --caps=.Random --caps=.Scheduler
 ```
 
