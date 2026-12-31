@@ -30,7 +30,7 @@ In 2026-07-28 there's no `initialize` handshake. Each request carries its protoc
 - [blooddocs.dev](https://blooddocs.dev) has the docs for the language and the standard library. Every example is tested against the current Blood release.
 - [lab.blooddocs.dev](https://lab.blooddocs.dev) is the Lab, where you write and run Blood in the browser.
 - [tour.blooddocs.dev](https://tour.blooddocs.dev) is the tour: 26 short lessons and 28 deep dives, each with a program you can run.
-- [blooddocs.dev/packages](https://blooddocs.dev/packages/) searches Blood packages and shows each one's API docs and source.
+- [vials.blooddocs.dev](https://vials.blooddocs.dev) is Vials, the Blood package browser. It searches Blood packages and shows each one's API docs and source.
 - [mcp.blooddocs.dev](https://mcp.blooddocs.dev) has the docs for Bloody MCP, an SDK for MCP servers and clients in Blood. Its `/mcp` is the docs MCP server.
 - [hemopedia.blooddocs.dev](https://hemopedia.blooddocs.dev) is hemopedia, which builds API docs for any Blood project.
 

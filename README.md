@@ -25,7 +25,7 @@
 
 <p align="center">
   <a href="#quick-start"><b>Quick start</b></a> ·
-  <a href="https://blooddocs.dev/packages/gh/dbettin/bloody-mcp/pkg/bloody_mcp.html"><b>API docs</b></a> ·
+  <a href="https://vials.blooddocs.dev/gh/dbettin/bloody-mcp/pkg/bloody_mcp.html"><b>API docs</b></a> ·
   <a href="#guides"><b>Guides</b></a> ·
   <a href="#examples"><b>Examples</b></a>
 </p>
@@ -107,17 +107,17 @@ Each package has a reference page with every type and function, built by [hemope
 
 | Package | What it has |
 |---|---|
-| [`bloody_mcp`](https://blooddocs.dev/packages/gh/dbettin/bloody-mcp/pkg/bloody_mcp.html) | The protocol types, `Handler` for servers and `Client` for clients |
-| [`bloody_mcp.stdio`](https://blooddocs.dev/packages/gh/dbettin/bloody-mcp/pkg/bloody_mcp/stdio.html) | Servers and clients over stdin and stdout |
-| [`bloody_mcp.http`](https://blooddocs.dev/packages/gh/dbettin/bloody-mcp/pkg/bloody_mcp/http.html) | Servers and clients over Streamable HTTP, with OAuth 2.1 |
-| [`bloody_mcp.ext.tasks`](https://blooddocs.dev/packages/gh/dbettin/bloody-mcp/pkg/bloody_mcp/ext/tasks.html) | Tool calls that finish later |
-| [`bloody_mcp.ext.skills`](https://blooddocs.dev/packages/gh/dbettin/bloody-mcp/pkg/bloody_mcp/ext/skills.html) | Skill folders for the client's model |
-| [`bloody_mcp.ext.events`](https://blooddocs.dev/packages/gh/dbettin/bloody-mcp/pkg/bloody_mcp/ext/events.html) | Events by polling, stream or webhook |
-| [`bloody_mcp.ext.apps`](https://blooddocs.dev/packages/gh/dbettin/bloody-mcp/pkg/bloody_mcp/ext/apps.html) | Tools with a user interface |
-| [`bloody_mcp.ext.cards`](https://blooddocs.dev/packages/gh/dbettin/bloody-mcp/pkg/bloody_mcp/ext/cards.html) | Server Cards, which describe a server to clients |
-| [`bloody_mcp.ext.files`](https://blooddocs.dev/packages/gh/dbettin/bloody-mcp/pkg/bloody_mcp/ext/files.html) | Files in tool calls, and downloads |
-| [`bloody_mcp.ext.interceptors`](https://blooddocs.dev/packages/gh/dbettin/bloody-mcp/pkg/bloody_mcp/ext/interceptors.html) | Checks and changes to messages on their way through |
-| [`bloody_mcp.preview`](https://blooddocs.dev/packages/gh/dbettin/bloody-mcp/pkg/bloody_mcp/preview.html) | The draft 2027-03-30 revision, next to the current one |
+| [`bloody_mcp`](https://vials.blooddocs.dev/gh/dbettin/bloody-mcp/pkg/bloody_mcp.html) | The protocol types, `Handler` for servers and `Client` for clients |
+| [`bloody_mcp.stdio`](https://vials.blooddocs.dev/gh/dbettin/bloody-mcp/pkg/bloody_mcp/stdio.html) | Servers and clients over stdin and stdout |
+| [`bloody_mcp.http`](https://vials.blooddocs.dev/gh/dbettin/bloody-mcp/pkg/bloody_mcp/http.html) | Servers and clients over Streamable HTTP, with OAuth 2.1 |
+| [`bloody_mcp.ext.tasks`](https://vials.blooddocs.dev/gh/dbettin/bloody-mcp/pkg/bloody_mcp/ext/tasks.html) | Tool calls that finish later |
+| [`bloody_mcp.ext.skills`](https://vials.blooddocs.dev/gh/dbettin/bloody-mcp/pkg/bloody_mcp/ext/skills.html) | Skill folders for the client's model |
+| [`bloody_mcp.ext.events`](https://vials.blooddocs.dev/gh/dbettin/bloody-mcp/pkg/bloody_mcp/ext/events.html) | Events by polling, stream or webhook |
+| [`bloody_mcp.ext.apps`](https://vials.blooddocs.dev/gh/dbettin/bloody-mcp/pkg/bloody_mcp/ext/apps.html) | Tools with a user interface |
+| [`bloody_mcp.ext.cards`](https://vials.blooddocs.dev/gh/dbettin/bloody-mcp/pkg/bloody_mcp/ext/cards.html) | Server Cards, which describe a server to clients |
+| [`bloody_mcp.ext.files`](https://vials.blooddocs.dev/gh/dbettin/bloody-mcp/pkg/bloody_mcp/ext/files.html) | Files in tool calls, and downloads |
+| [`bloody_mcp.ext.interceptors`](https://vials.blooddocs.dev/gh/dbettin/bloody-mcp/pkg/bloody_mcp/ext/interceptors.html) | Checks and changes to messages on their way through |
+| [`bloody_mcp.preview`](https://vials.blooddocs.dev/gh/dbettin/bloody-mcp/pkg/bloody_mcp/preview.html) | The draft 2027-03-30 revision, next to the current one |
 
 ## Guides
 
