@@ -1,0 +1,9 @@
+/// `bloody.ext.apps`: MCP Apps (unofficial, from a draft SEP that may change). Tools that show an
+/// HTML view in the client.
+Package {
+    name: "bloody.ext.apps"
+    deps: [
+        Dep { name: "bloody", caps: [.Clock, .Random, .Scheduler] }
+        Dep { name: "jsonrpc", source: .Blood }
+    ]
+}

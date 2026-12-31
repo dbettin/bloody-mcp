@@ -3,12 +3,12 @@ Package {
     version: "0.1.0"
     entry: "conformance_server.main"
     deps: [
-        Dep { name: "bloody_mcp" }
-        Dep { name: "bloody_mcp.ext.tasks", caps: [.Clock, .Random, .Scheduler] }
-        Dep { name: "bloody_mcp.ext.skills", caps: [.Clock, .Random, .Scheduler] }
-        Dep { name: "bloody_mcp.ext.events", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
-        Dep { name: "bloody_mcp.ext.apps", caps: [.Clock, .Random, .Scheduler] }
-        Dep { name: "bloody_mcp.http", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "bloody" }
+        Dep { name: "bloody.ext.tasks", caps: [.Clock, .Random, .Scheduler] }
+        Dep { name: "bloody.ext.skills", caps: [.Clock, .Random, .Scheduler] }
+        Dep { name: "bloody.ext.events", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "bloody.ext.apps", caps: [.Clock, .Random, .Scheduler] }
+        Dep { name: "bloody.http", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "jsonrpc", source: .Blood }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]

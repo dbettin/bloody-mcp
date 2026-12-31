@@ -1,0 +1,9 @@
+/// `bloody.stdio`: MCP over stdin and stdout, for servers run by a client and clients that run a
+/// server as a child process.
+Package {
+    name: "bloody.stdio"
+    deps: [
+        Dep { name: "bloody", caps: [.Clock, .Random, .Scheduler] }
+        Dep { name: "jsonrpc", source: .Blood }
+    ]
+}

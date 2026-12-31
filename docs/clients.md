@@ -2,17 +2,17 @@
 
 There are two clients:
 
-- `bloody_mcp.Client<T>` works over any `bloody_mcp.Transport`. `bloody_mcp.stdio.with_client` starts a server process and gives you a client for it.
-- `bloody_mcp.http.Client` talks to a Streamable HTTP endpoint. It has the same request methods, plus `call_tool_with` and `request_with` for progress, `listen` for change notifications, and OAuth.
+- `bloody.Client<T>` works over any `bloody.Transport`. `bloody.stdio.with_client` starts a server process and gives you a client for it.
+- `bloody.http.Client` talks to a Streamable HTTP endpoint. It has the same request methods, plus `call_tool_with` and `request_with` for progress, `listen` for change notifications, and OAuth.
 
 Every request carries the 2026-07-28 `_meta`: the protocol version, the client's capabilities and its `Implementation`. There is no connect step.
 
 ## Calling a server
 
 ```rust
-let info = bloody_mcp.Implementation { name: "my-client", version: "1.0.0" }
-provide { bloody_mcp.ClientHandler.Refuse } {
-    let summary: str = bloody_mcp.stdio.with_client(std.sys.command("/path/to/server"), info) { c =>
+let info = bloody.Implementation { name: "my-client", version: "1.0.0" }
+provide { bloody.ClientHandler.Refuse } {
+    let summary: str = bloody.stdio.with_client(std.sys.command("/path/to/server"), info) { c =>
         let found = c.discover()?
         let result = c.call_tool("add", r#"{"a":40,"b":2}"#)?
         result.text_content()
@@ -20,7 +20,7 @@ provide { bloody_mcp.ClientHandler.Refuse } {
 }
 ```
 
-`bloody_mcp.stdio.with_client` stops the server when the body returns, whether it succeeded or failed.
+`bloody.stdio.with_client` stops the server when the body returns, whether it succeeded or failed.
 
 | Method | Request |
 |---|---|
@@ -37,28 +37,28 @@ A JSON-RPC error from the server fails with `jsonrpc.Error`, whose `code` and `m
 `with_timeout` sets how long either client waits for the server; `.None` waits forever, and progress restarts the wait.
 
 ```rust
-let c = bloody_mcp.http.Client.new(url, info).with_timeout(.Some(std.time.seconds(30)))
+let c = bloody.http.Client.new(url, info).with_timeout(.Some(std.time.seconds(30)))
 ```
 
-`bloody_mcp.Client` waits 120 seconds for each message. When that runs out, it sends `notifications/cancelled` and fails with a `TimedOut` I/O error. You can keep using the client.
+`bloody.Client` waits 120 seconds for each message. When that runs out, it sends `notifications/cancelled` and fails with a `TimedOut` I/O error. You can keep using the client.
 
-`bloody_mcp.http.Client` waits 120 seconds for a response to start and 60 seconds between pieces of a streamed one. Then it closes the connection, which cancels the request.
+`bloody.http.Client` waits 120 seconds for a response to start and 60 seconds between pieces of a streamed one. Then it closes the connection, which cancels the request.
 
 ## Over HTTP
 
 ```rust
-let c = bloody_mcp.http.Client.new("http://127.0.0.1:8000/mcp", info)
-provide { bloody_mcp.http.Plain, bloody_mcp.ClientHandler.Refuse } {
+let c = bloody.http.Client.new("http://127.0.0.1:8000/mcp", info)
+provide { bloody.http.Plain, bloody.ClientHandler.Refuse } {
     for t in c.list_tools()?.tools { std.sys.Stdio.write_out("${t.name}\n")? }
 }
 ```
 
-`bloody_mcp.http.Plain` provides plain-HTTP connections and DNS (`http.TlsNone` and `http.DnsLookup`). `Client.new` allows `http://` only for loopback hosts.
+`bloody.http.Plain` provides plain-HTTP connections and DNS (`http.TlsNone` and `http.DnsLookup`). `Client.new` allows `http://` only for loopback hosts.
 
 For `https://`:
 
 1. Add Blood's TLS package with `blood pkg add http.tls --caps Clock,Fs,Net,Process,Random,Scheduler`.
-2. Provide `http.tls.Live` and `http.DnsLookup` instead of `bloody_mcp.http.Plain`.
+2. Provide `http.tls.Live` and `http.DnsLookup` instead of `bloody.http.Plain`.
 
 `http.tls.Live` also needs `std.sys.TlsRoots`.
 
@@ -74,14 +74,14 @@ The HTTP client also:
 Send any other header, such as a token you already have, with `with_header`:
 
 ```rust
-let c = bloody_mcp.http.Client.new(url, info).with_header("Authorization", "Bearer $token")
+let c = bloody.http.Client.new(url, info).with_header("Authorization", "Bearer $token")
 ```
 
 HTTP client methods need `std.sys.Random` besides the network services, for the OAuth flow below.
 
 ## Authorization
 
-When a server requires authorization, give the client an `bloody_mcp.http.OAuth`. On a `401`, or a `403` asking for more scopes, the client:
+When a server requires authorization, give the client an `bloody.http.OAuth`. On a `401`, or a `403` asking for more scopes, the client:
 
 1. reads the server's protected resource metadata and checks that it names this server;
 2. reads the authorization server's metadata and checks its `issuer`;
@@ -108,8 +108,8 @@ When the server lists several authorization servers, the client picks one in thi
 If the server moves to another authorization server, the client drops its old registration and token. It starts again there.
 
 ```rust
-let oauth = bloody_mcp.http.OAuth.new("http://localhost:8765/callback", "notes-app")
-let c = bloody_mcp.http.Client.new(url, info).with_oauth(oauth)
+let oauth = bloody.http.OAuth.new("http://localhost:8765/callback", "notes-app")
+let c = bloody.http.Client.new(url, info).with_oauth(oauth)
 ```
 
 The redirect URI must be HTTPS or on `localhost`, `127.0.0.1` or `[::1]`. The MCP specification doesn't allow custom schemes such as `myapp://`.
@@ -129,7 +129,7 @@ If none of them works, the error names the authorization server. Ask the user fo
 `client_metadata` returns the document to host. Serve it as `application/json` at exactly that URL, which must be HTTPS with a path:
 
 ```rust
-let oauth = bloody_mcp.http.OAuth.new("http://localhost:8765/callback", "notes-app")
+let oauth = bloody.http.OAuth.new("http://localhost:8765/callback", "notes-app")
     .with_client_metadata_url("https://notes.example.com/oauth/client.json")
 let document: str = oauth.client_metadata()?
 ```
@@ -156,7 +156,7 @@ OAuth requests always use these rules, even when the MCP connection itself allow
 
 ### Signing in
 
-Signing in is the app's job. Implement `authorize` in your `bloody_mcp.ClientHandler` layer. It should:
+Signing in is the app's job. Implement `authorize` in your `bloody.ClientHandler` layer. It should:
 
 1. Send the user to the URL, usually in a browser.
 2. Wait for the redirect to `redirect_uri`.
@@ -165,8 +165,8 @@ Signing in is the app's job. Implement `authorize` in your `bloody_mcp.ClientHan
 In this sketch, `wait_for_callback` stands for your own code.
 
 ```rust
-priv layer Browser: bloody_mcp.ClientHandler {
-    fn answer(request: bloody_mcp.InputRequest) -> str fails { jsonrpc.RpcError } {
+priv layer Browser: bloody.ClientHandler {
+    fn answer(request: bloody.InputRequest) -> str fails { jsonrpc.RpcError } {
         fail jsonrpc.RpcError.method_not_found_name(request.method)
     }
 
@@ -177,14 +177,14 @@ priv layer Browser: bloody_mcp.ClientHandler {
 }
 ```
 
-The default `authorize` fails, so a client without one stops with the server's challenge. For an authorization server that approves without a user, such as a test server, `bloody_mcp.http.authorization_redirect(url)` follows the URL one step and returns the redirect.
+The default `authorize` fails, so a client without one stops with the server's challenge. For an authorization server that approves without a user, such as a test server, `bloody.http.authorization_redirect(url)` follows the URL one step and returns the redirect.
 
 ### Staying signed in
 
 Tokens last as long as the client value unless you store them. Implement `save_tokens` in the same layer; the client calls it after every new or refreshed token. Pass the latest text to `with_saved` on the next run:
 
 ```rust
-priv layer Browser(move path: str): bloody_mcp.ClientHandler needs { std.sys.Fs } {
+priv layer Browser(move path: str): bloody.ClientHandler needs { std.sys.Fs } {
     // answer and authorize as above
 
     fn save_tokens(saved: str) {
@@ -193,7 +193,7 @@ priv layer Browser(move path: str): bloody_mcp.ClientHandler needs { std.sys.Fs 
 }
 
 let saved: str = (try std.sys.Fs.read_text(path)).ok() ?? ""
-let oauth = bloody_mcp.http.OAuth.new("http://localhost:8765/callback", "notes-app").with_saved(saved)
+let oauth = bloody.http.OAuth.new("http://localhost:8765/callback", "notes-app").with_saved(saved)
 ```
 
 The text holds the access and refresh tokens and the client's registration. Keep it where you'd keep a password, such as a file only the user can read. It leaves out credentials you passed in.
@@ -206,27 +206,27 @@ The client uses the text only for the MCP server URL, authorization server and c
 
 ```rust
 let result = c.call_tool_with("countdown", r#"{"n":5}"#) { n =>
-    if bloody_mcp.Progress.from_notification(n) is .Some(p) { std.sys.Stdio.eprintln("${std.text.show(p.progress)} done") }
+    if bloody.Progress.from_notification(n) is .Some(p) { std.sys.Stdio.eprintln("${std.text.show(p.progress)} done") }
 }?
 ```
 
 `listen` opens a `subscriptions/listen` stream and passes each notification to a closure until it returns `false`. The first is `notifications/subscriptions/acknowledged`, naming what the server agreed to send.
 
 ```rust
-c.listen(bloody_mcp.Subscription.Filter { tools_list_changed: .Some(true) }) { n =>
+c.listen(bloody.Subscription.Filter { tools_list_changed: .Some(true) }) { n =>
     n.method != "notifications/tools/list_changed"
 }?
 ```
 
 ## Answering input requests
 
-A server can answer `tools/call`, `prompts/get` or `resources/read` with `input_required`, asking for elicitation, sampling or roots. The client answers through the `bloody_mcp.ClientHandler` service and retries with the answers and the server's `requestState`, up to `bloody_mcp.MAX_INPUT_ROUNDS` (10) times. Your code only sees the final result.
+A server can answer `tools/call`, `prompts/get` or `resources/read` with `input_required`, asking for elicitation, sampling or roots. The client answers through the `bloody.ClientHandler` service and retries with the answers and the server's `requestState`, up to `bloody.MAX_INPUT_ROUNDS` (10) times. Your code only sees the final result.
 
 Declare what the client can do, and implement it in a layer:
 
 ```rust
-priv layer AskUser: bloody_mcp.ClientHandler {
-    fn answer(request: bloody_mcp.InputRequest) -> str fails { jsonrpc.RpcError } {
+priv layer AskUser: bloody.ClientHandler {
+    fn answer(request: bloody.InputRequest) -> str fails { jsonrpc.RpcError } {
         match request.method {
             "elicitation/create" => r#"{"action":"accept","content":{"sure":true}}"#,
             "roots/list" => r#"{"roots":[{"uri":"file:///home/me/notes","name":"notes"}]}"#,
@@ -235,10 +235,10 @@ priv layer AskUser: bloody_mcp.ClientHandler {
     }
 }
 
-let c = bloody_mcp.http.Client.new(url, info).with_capabilities(r#"{"elicitation":{},"roots":{}}"#)
-provide { bloody_mcp.http.Plain, AskUser } {
+let c = bloody.http.Client.new(url, info).with_capabilities(r#"{"elicitation":{},"roots":{}}"#)
+provide { bloody.http.Plain, AskUser } {
     let result = c.call_tool("delete_all")?
 }
 ```
 
-`request.params` holds the server's request as JSON text, such as the elicitation message and schema. `bloody_mcp.ClientHandler.Refuse` answers nothing, so a server that needs input fails the call.
+`request.params` holds the server's request as JSON text, such as the elicitation message and schema. `bloody.ClientHandler.Refuse` answers nothing, so a server that needs input fails the call.

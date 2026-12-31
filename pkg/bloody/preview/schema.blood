@@ -1,0 +1,477 @@
+/// A bounded JSON Schema 2020-12 validator for typed tool results (SEP-3676), which a client
+/// runs on every result and a server runs before sending one.
+///
+/// It resolves `$ref` offline only, to these targets:
+///
+/// - `#` pointers in the same document.
+/// - an absolute `$id` declared in the documents it was given.
+/// - the five built-in `urn:mcp:*` identifiers.
+///
+/// Any other reference fails validation, as the SEP requires.
+///
+/// It checks these keywords:
+///
+/// - any value: `type`, `enum`, `const`.
+/// - objects: `properties`, `required`, `additionalProperties`, `patternProperties`,
+///   `propertyNames`, `minProperties`, `maxProperties`, `dependentRequired`.
+/// - arrays: `items`, `prefixItems`, `contains`, `minItems`, `maxItems`, `uniqueItems`.
+/// - strings: `minLength`, `maxLength`, `pattern`.
+/// - numbers: the numeric bounds, `multipleOf`.
+/// - combinations: `allOf`, `anyOf`, `oneOf`, `not`, `if`/`then`/`else`.
+///
+/// It ignores annotations such as `title` and `format`.
+///
+/// A schema that uses `unevaluatedProperties`, `unevaluatedItems`, `dependentSchemas`,
+/// `$dynamicRef` or `$anchor` fails validation rather than passing values it can't check.
+namespace bloody.preview
+
+/// The deepest a value or schema may nest.
+pub const MAX_SCHEMA_DEPTH: u64 = 64
+/// The most schema checks one validation may take.
+pub const MAX_SCHEMA_STEPS: u64 = 100_000
+
+/// The JSON Schema of an MCP image content block (`urn:mcp:image`).
+pub const IMAGE_SCHEMA: str = r#"{"type":"object","properties":{"type":{"const":"image"},"data":{"type":"string"},"mimeType":{"type":"string"}},"required":["type","data","mimeType"]}"#
+/// The JSON Schema of an MCP audio content block (`urn:mcp:audio`).
+pub const AUDIO_SCHEMA: str = r#"{"type":"object","properties":{"type":{"const":"audio"},"data":{"type":"string"},"mimeType":{"type":"string"}},"required":["type","data","mimeType"]}"#
+/// The JSON Schema of an MCP resource link (`urn:mcp:resource-link`).
+pub const RESOURCE_LINK_SCHEMA: str = r#"{"type":"object","properties":{"type":{"const":"resource_link"},"uri":{"type":"string"},"name":{"type":"string"}},"required":["type","uri","name"]}"#
+/// The JSON Schema of an MCP embedded resource (`urn:mcp:embedded-resource`).
+pub const EMBEDDED_RESOURCE_SCHEMA: str = r#"{"type":"object","properties":{"type":{"const":"resource"},"resource":{"type":"object","properties":{"uri":{"type":"string"}},"required":["uri"]}},"required":["type","resource"]}"#
+/// The JSON Schema of one block of mixed content (`urn:mcp:content-block`): a plain string, a
+/// legacy text block, or one of the four media blocks.
+pub const CONTENT_BLOCK_SCHEMA: str = r#"{"anyOf":[{"type":"string"},{"type":"object","properties":{"type":{"const":"text"},"text":{"type":"string"}},"required":["type","text"]},{"$ref":"urn:mcp:image"},{"$ref":"urn:mcp:audio"},{"$ref":"urn:mcp:resource-link"},{"$ref":"urn:mcp:embedded-resource"}]}"#
+
+/// The schema of a list of mixed content blocks, for a tool whose result mixes text and media.
+pub const CONTENT_LIST_SCHEMA: str = r#"{"type":"array","items":{"$ref":"urn:mcp:content-block"}}"#
+
+/// Schema documents a validation can reference by absolute `$id`, besides the built-in
+/// `urn:mcp:*` ones.
+pub struct Registry {
+    priv docs: Vec<(str, std.json.Value)> = []
+}
+
+/// A registry of the `$id`s that `schemas` (JSON Schema documents as text) declare at their root
+/// or in their `$defs`. Fails when one is not valid JSON, or two bind one `$id` to different
+/// schemas or shadow a built-in identifier.
+pub fn Registry.from_schemas(schemas: Vec<str>) -> Registry fails { SchemaError } {
+    let r: Registry = Registry {}
+    for text in schemas {
+        let doc: std.json.Value = parse_schema(text)?
+        r.collect(doc, 0)?
+    }
+    r
+}
+
+priv fn Registry.collect(mut r: Registry, schema: std.json.Value, depth: u64) fails { SchemaError } {
+    if depth > MAX_SCHEMA_DEPTH { fail SchemaError { message: "a schema nests deeper than $MAX_SCHEMA_DEPTH" } }
+    let .Object { .. } = schema else { return }
+    if member(schema, "$$id") is .Some(id) {
+        let .Some(name) = id.as_str() else { fail SchemaError { message: "$$id must be a string" } }
+        if !name.starts_with("#") {
+            if builtin(name).is_some() { fail SchemaError { message: "$$id `$name` shadows a built-in MCP schema" } }
+            let base: str = without_fragment(name)
+            for d in r.docs {
+                if d.0 == base {
+                    if !json_equal(d.1, schema) { fail SchemaError { message: "$$id `$base` names two different schemas" } }
+                    return
+                }
+            }
+            r.docs.push((base, schema.clone()))
+        }
+    }
+    if member(schema, "$$defs") is .Some(defs) && defs.is_object() {
+        let .Object { values, .. } = defs else { return }
+        for i in 0..std.buf.len(values) { r.collect(std.buf.get(values, i).clone(), depth + 1)? }
+    }
+}
+
+/// Why a schema or a value doesn't check out.
+@derive(Eq, Show)
+pub struct SchemaError {
+    pub message: str
+}
+
+/// `text` parsed as a schema: a JSON object (or `true`/`false` when nested).
+pub fn parse_schema(text: str) -> std.json.Value fails { SchemaError } {
+    try { std.json.Value.parse(text)? } catch { std.json.Bad { .. } => fail SchemaError { message: "a schema is not valid JSON" } }
+}
+
+/// Whether `schema` (JSON text) is a JSON object, as every root `outputSchema`,
+/// `resultSchema` and `inputSchema` must be.
+pub fn is_schema_object(schema: str) -> bool {
+    (try std.json.Value.parse(schema)).ok() is .Some(v) && v.is_object()
+}
+
+/// Checks `value` (JSON text) against `schema` (JSON text), resolving absolute references
+/// through `registry`. Fails with the first rule the value breaks, naming where.
+pub fn validate(value: str, schema: str, registry: Registry) fails { SchemaError } {
+    let v: std.json.Value = try { std.json.Value.parse(value)? } catch { std.json.Bad { .. } => fail SchemaError { message: "the value is not valid JSON" } }
+    let s: std.json.Value = parse_schema(schema)?
+    if !s.is_object() { fail SchemaError { message: "a root schema must be a JSON object" } }
+    let run: Run = Run { registry: registry.clone() }
+    if run.check(v, s, s, "$", 0) is .Some(e) { fail SchemaError { message: e } }
+}
+
+/// One validation's state: the registry and how many steps it has taken.
+priv struct Run {
+    registry: Registry
+    steps: u64 = 0
+}
+
+/// Why `v` at `path` fails `schema`, whose document root is `root`, or `.None` when it passes.
+priv fn Run.check(mut r: Run, v: std.json.Value, schema: std.json.Value, root: std.json.Value, path: str, depth: u64) -> Option<str> {
+    r.steps += 1
+    if r.steps > MAX_SCHEMA_STEPS { return .Some("validation took more than $MAX_SCHEMA_STEPS steps") }
+    if depth > MAX_SCHEMA_DEPTH { return .Some("$path nests deeper than $MAX_SCHEMA_DEPTH") }
+    match schema {
+        .Bool { value } => return if value { .None } else { .Some("$path is not allowed (schema false)") },
+        .Object { .. } => (),
+        _ => return .Some("a schema at $path is neither an object nor a boolean"),
+    }
+    for k in ["unevaluatedProperties", "unevaluatedItems", "dependentSchemas", "$$dynamicRef", "$$anchor", "$$recursiveRef"] {
+        if member(schema, k).is_some() { return .Some("the schema uses `$k`, which this validator doesn't check") }
+    }
+    if member(schema, "$$ref") is .Some(ref_value) {
+        let .Some(target) = ref_value.as_str() else { return .Some("$$ref at $path must be a string") }
+        let .Some((resolved, new_root)) = r.resolve(target, root) else { return .Some("$$ref `$target` at $path doesn't resolve offline") }
+        if r.check(v, resolved, new_root, path, depth + 1) is .Some(e) { return .Some(e) }
+    }
+    if member(schema, "type") is .Some(t) {
+        let ok: bool = match t {
+            .Str { value } => has_type(v, value),
+            .List { items } => {
+                let any: bool = false
+                for i in 0..items.len() {
+                    if (try t.at(i)).ok() is .Some(name) && name.as_str() is .Some(n) && has_type(v, n) { any = true }
+                }
+                any
+            },
+            _ => false,
+        }
+        if !ok { return .Some("$path should be of type ${t.encode()}, not ${kind_name(v)}") }
+    }
+    if member(schema, "const") is .Some(c) && !json_equal(v, c) { return .Some("$path should equal ${c.encode()}") }
+    if member(schema, "enum") is .Some(options) {
+        let found: bool = false
+        for i in 0..options.len() {
+            if (try options.at(i)).ok() is .Some(o) && json_equal(v, o) { found = true }
+        }
+        if !found { return .Some("$path should be one of ${options.encode()}") }
+    }
+    if r.check_composition(v, schema, root, path, depth) is .Some(e) { return .Some(e) }
+    match v {
+        .Object { .. } => r.check_object(v, schema, root, path, depth),
+        .List { .. } => r.check_array(v, schema, root, path, depth),
+        .Str { value } => check_string(value, schema, path),
+        .Number { .. } => check_number(v, schema, path),
+        _ => .None,
+    }
+}
+
+priv fn Run.check_composition(mut r: Run, v: std.json.Value, schema: std.json.Value, root: std.json.Value, path: str, depth: u64) -> Option<str> {
+    if member(schema, "allOf") is .Some(all) {
+        for i in 0..all.len() {
+            let .Some(s) = (try all.at(i)).ok() else { continue }
+            if r.check(v, s, root, path, depth + 1) is .Some(e) { return .Some(e) }
+        }
+    }
+    if member(schema, "anyOf") is .Some(any) {
+        let passed: bool = for i in 0..any.len() {
+            let .Some(s) = (try any.at(i)).ok() else { continue }
+            if r.check(v, s, root, path, depth + 1).is_none() { break true }
+        } else { false }
+        if !passed { return .Some("$path matches none of anyOf") }
+    }
+    if member(schema, "oneOf") is .Some(one) {
+        let passed: u64 = 0
+        for i in 0..one.len() {
+            let .Some(s) = (try one.at(i)).ok() else { continue }
+            if r.check(v, s, root, path, depth + 1).is_none() { passed += 1 }
+        }
+        if passed != 1 { return .Some("$path matches $passed of oneOf, not exactly one") }
+    }
+    if member(schema, "not") is .Some(s) && r.check(v, s, root, path, depth + 1).is_none() { return .Some("$path matches a schema under not") }
+    if member(schema, "if") is .Some(cond) {
+        let branch: Option<std.json.Value> = if r.check(v, cond, root, path, depth + 1).is_none() { member(schema, "then") } else { member(schema, "else") }
+        if branch is .Some(s) && r.check(v, s, root, path, depth + 1) is .Some(e) { return .Some(e) }
+    }
+    .None
+}
+
+priv fn Run.check_object(mut r: Run, v: std.json.Value, schema: std.json.Value, root: std.json.Value, path: str, depth: u64) -> Option<str> {
+    let .Object { keys, values } = v else { return .None }
+    let n: u64 = std.num.min<u64>(std.buf.len(keys), std.buf.len(values))
+    if member(schema, "required") is .Some(req) {
+        for i in 0..req.len() {
+            let .Some(name) = (try req.at(i)).ok() else { continue }
+            let .Some(k) = name.as_str() else { continue }
+            if member(v, k).is_none() { return .Some("$path is missing required property `$k`") }
+        }
+    }
+    if member(schema, "minProperties") is .Some(m) && m.as_u64() is .Some(min) && n < min { return .Some("$path has fewer than $min properties") }
+    if member(schema, "maxProperties") is .Some(m) && m.as_u64() is .Some(max) && n > max { return .Some("$path has more than $max properties") }
+    if member(schema, "dependentRequired") is .Some(dep) && dep.is_object() {
+        let .Object { keys: dk, values: dv } = dep else { return .None }
+        for i in 0..std.buf.len(dk) {
+            let trigger: str = std.buf.get(dk, i).clone()
+            if member(v, trigger).is_none() { continue }
+            let needed: std.json.Value = std.buf.get(dv, i).clone()
+            for j in 0..needed.len() {
+                if (try needed.at(j)).ok() is .Some(x) && x.as_str() is .Some(k) && member(v, k).is_none() {
+                    return .Some("$path has `$trigger` but not `$k`")
+                }
+            }
+        }
+    }
+    let props: Option<std.json.Value> = member(schema, "properties")
+    let patterns: Option<std.json.Value> = member(schema, "patternProperties")
+    let additional: Option<std.json.Value> = member(schema, "additionalProperties")
+    let names: Option<std.json.Value> = member(schema, "propertyNames")
+    for i in 0..n {
+        let key: str = std.buf.get(keys, i).clone()
+        let item: std.json.Value = std.buf.get(values, i).clone()
+        let at: str = "$path.$key"
+        if names is .Some(ns) && r.check(std.json.Value.Str { value: key.clone() }, ns, root, "$path (property name `$key`)", depth + 1) is .Some(e) { return .Some(e) }
+        let matched: bool = false
+        if props is .Some(p) && member(p, key) is .Some(s) {
+            matched = true
+            if r.check(item, s, root, at, depth + 1) is .Some(e) { return .Some(e) }
+        }
+        if patterns is .Some(pp) {
+            let .Object { keys: pk, values: pv } = pp else { return .None }
+            for j in 0..std.buf.len(pk) {
+                let .Some(hit) = pattern_matches(std.buf.get(pk, j), key) else { return .Some("patternProperties at $path has a pattern this validator can't compile") }
+                if !hit { continue }
+                matched = true
+                if r.check(item, std.buf.get(pv, j).clone(), root, at, depth + 1) is .Some(e) { return .Some(e) }
+            }
+        }
+        if !matched && additional is .Some(a) && r.check(item, a, root, at, depth + 1) is .Some(e) { return .Some(e) }
+    }
+    .None
+}
+
+priv fn Run.check_array(mut r: Run, v: std.json.Value, schema: std.json.Value, root: std.json.Value, path: str, depth: u64) -> Option<str> {
+    let n: u64 = v.len()
+    if member(schema, "minItems") is .Some(m) && m.as_u64() is .Some(min) && n < min { return .Some("$path has fewer than $min items") }
+    if member(schema, "maxItems") is .Some(m) && m.as_u64() is .Some(max) && n > max { return .Some("$path has more than $max items") }
+    let prefix: u64 = 0
+    if member(schema, "prefixItems") is .Some(p) {
+        prefix = p.len()
+        for i in 0..std.num.min<u64>(prefix, n) {
+            let .Some(item) = (try v.at(i)).ok() else { continue }
+            let .Some(s) = (try p.at(i)).ok() else { continue }
+            if r.check(item, s, root, "$path[$i]", depth + 1) is .Some(e) { return .Some(e) }
+        }
+    }
+    if member(schema, "items") is .Some(s) {
+        for i in prefix..n {
+            let .Some(item) = (try v.at(i)).ok() else { continue }
+            if r.check(item, s, root, "$path[$i]", depth + 1) is .Some(e) { return .Some(e) }
+        }
+    }
+    if member(schema, "contains") is .Some(s) {
+        let hits: u64 = 0
+        for i in 0..n {
+            let .Some(item) = (try v.at(i)).ok() else { continue }
+            if r.check(item, s, root, "$path[$i]", depth + 1).is_none() { hits += 1 }
+        }
+        let min: u64 = if member(schema, "minContains") is .Some(m) { m.as_u64() ?? 1 } else { 1 }
+        if hits < min { return .Some("$path has $hits items matching contains, fewer than $min") }
+        if member(schema, "maxContains") is .Some(m) && m.as_u64() is .Some(max) && hits > max { return .Some("$path has more than $max items matching contains") }
+    }
+    if member(schema, "uniqueItems") is .Some(u) && u.as_bool() == .Some(true) {
+        for i in 0..n {
+            for j in (i + 1)..n {
+                let .Some(a) = (try v.at(i)).ok() else { continue }
+                let .Some(b) = (try v.at(j)).ok() else { continue }
+                if json_equal(a, b) { return .Some("$path has equal items at $i and $j") }
+            }
+        }
+    }
+    .None
+}
+
+priv fn check_string(s: str, schema: std.json.Value, path: str) -> Option<str> {
+    let chars: u64 = std.text.char_count(s)
+    if member(schema, "minLength") is .Some(m) && m.as_u64() is .Some(min) && chars < min { return .Some("$path is shorter than $min characters") }
+    if member(schema, "maxLength") is .Some(m) && m.as_u64() is .Some(max) && chars > max { return .Some("$path is longer than $max characters") }
+    if member(schema, "pattern") is .Some(p) && p.as_str() is .Some(pattern) {
+        let .Some(hit) = pattern_matches(pattern, s) else { return .Some("the pattern at $path can't be compiled by this validator") }
+        if !hit { return .Some("$path doesn't match pattern `$pattern`") }
+    }
+    .None
+}
+
+priv fn check_number(v: std.json.Value, schema: std.json.Value, path: str) -> Option<str> {
+    let .Some(x) = v.as_f64() else { return .Some("$path is not a finite number") }
+    if member(schema, "minimum") is .Some(m) && m.as_f64() is .Some(min) && x < min { return .Some("$path is less than ${m.encode()}") }
+    if member(schema, "maximum") is .Some(m) && m.as_f64() is .Some(max) && x > max { return .Some("$path is more than ${m.encode()}") }
+    if member(schema, "exclusiveMinimum") is .Some(m) && m.as_f64() is .Some(min) && x <= min { return .Some("$path is not more than ${m.encode()}") }
+    if member(schema, "exclusiveMaximum") is .Some(m) && m.as_f64() is .Some(max) && x >= max { return .Some("$path is not less than ${m.encode()}") }
+    if member(schema, "multipleOf") is .Some(m) && m.as_f64() is .Some(d) && d > 0.0 {
+        let q: f64 = x / d
+        if std.f64.abs(q - std.f64.round(q)) > 1e-9 { return .Some("$path is not a multiple of ${m.encode()}") }
+    }
+    .None
+}
+
+/// Whether `text` matches the ECMA-262-style `pattern` anywhere, or `.None` when the pattern
+/// can't be compiled.
+priv fn pattern_matches(pattern: str, text: str) -> Option<bool> {
+    let m: Result<regex.Matcher, regex.Refused> = try regex.Matcher.compile(pattern, regex.CompileOptions {})
+    match m {
+        .Ok(matcher) => .Some(regex.is_match(matcher, text)),
+        .Err(_) => .None,
+    }
+}
+
+/// The schema and its document root that `target` names, seen from the document `root`.
+priv fn Run.resolve(r: Run, target: str, root: std.json.Value) -> Option<(std.json.Value, std.json.Value)> {
+    if target.starts_with("#") {
+        let .Some(s) = pointer(root, target[1..].clone()) else { return .None }
+        return .Some((s, root.clone()))
+    }
+    let base: str = without_fragment(target)
+    let fragment: str = target[base.len()..].clone()
+    let doc: std.json.Value = if builtin(base) is .Some(text) {
+        (try std.json.Value.parse(text)).ok() ?? return .None
+    } else {
+        let found: Option<std.json.Value> = .None
+        for d in r.registry.docs {
+            if d.0 == base { found = .Some(d.1.clone()) }
+        }
+        found ?? return .None
+    }
+    if fragment.is_empty() || fragment == "#" { return .Some((doc.clone(), doc)) }
+    let .Some(s) = pointer(doc, fragment[1..].clone()) else { return .None }
+    .Some((s, doc))
+}
+
+/// The value at JSON Pointer `ptr` (RFC 6901, without the leading `#`) in `doc`.
+priv fn pointer(doc: std.json.Value, ptr: str) -> Option<std.json.Value> {
+    if ptr.is_empty() { return .Some(doc.clone()) }
+    if !ptr.starts_with("/") { return .None }
+    let at: std.json.Value = doc.clone()
+    for raw in ptr[1..].clone().split("/") {
+        let token: str = raw.replace("~1", "/").replace("~0", "~")
+        let next: Option<std.json.Value> = match at {
+            .Object { .. } => member(at, token),
+            .List { .. } => if (try std.num.parse_u64(token)).ok() is .Some(i) { (try at.at(i)).ok() } else { .None },
+            _ => .None,
+        }
+        let .Some(n) = next else { return .None }
+        at = n
+    }
+    .Some(at)
+}
+
+/// The text of the built-in schema named `id`.
+priv fn builtin(id: str) -> Option<str> {
+    match id {
+        "urn:mcp:image" => .Some(IMAGE_SCHEMA),
+        "urn:mcp:audio" => .Some(AUDIO_SCHEMA),
+        "urn:mcp:resource-link" => .Some(RESOURCE_LINK_SCHEMA),
+        "urn:mcp:embedded-resource" => .Some(EMBEDDED_RESOURCE_SCHEMA),
+        "urn:mcp:content-block" => .Some(CONTENT_BLOCK_SCHEMA),
+        _ => .None,
+    }
+}
+
+priv fn without_fragment(uri: str) -> str {
+    let i: u64 = (try uri.find("#")).ok() ?? uri.len()
+    uri[0..i].clone()
+}
+
+/// Member `key` of the object `v`.
+priv fn member(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    if !v.is_object() { return .None }
+    (try v.get(key)).ok()
+}
+
+priv fn has_type(v: std.json.Value, name: str) -> bool {
+    match name {
+        "null" => v.is_null(),
+        "boolean" => v.is_bool(),
+        "object" => v.is_object(),
+        "array" => v.is_array(),
+        "string" => v.is_str(),
+        "number" => v.is_number(),
+        "integer" => v.as_f64() is .Some(x) && std.f64.is_finite(x) && std.f64.floor(x) == x,
+        _ => false,
+    }
+}
+
+priv fn kind_name(v: std.json.Value) -> str {
+    match v {
+        .Null => "null",
+        .Bool { .. } => "boolean",
+        .Number { .. } => "number",
+        .Str { .. } => "string",
+        .List { .. } => "array",
+        .Object { .. } => "object",
+    }
+}
+
+/// Whether `a` and `b` are equal JSON values: numbers by value, objects regardless of member
+/// order.
+pub fn json_equal(a: std.json.Value, b: std.json.Value) -> bool {
+    match (a, b) {
+        (.Null, .Null) => true,
+        (.Bool { value: x }, .Bool { value: y }) => x == y,
+        (.Number { .. }, .Number { .. }) => a.as_f64() == b.as_f64(),
+        (.Str { value: x }, .Str { value: y }) => x == y,
+        (.List { .. }, .List { .. }) => {
+            if a.len() != b.len() { return false }
+            for i in 0..a.len() {
+                let .Some(x) = (try a.at(i)).ok() else { return false }
+                let .Some(y) = (try b.at(i)).ok() else { return false }
+                if !json_equal(x, y) { return false }
+            }
+            true
+        },
+        (.Object { keys, values }, .Object { .. }) => {
+            if a.len() != b.len() { return false }
+            for i in 0..std.buf.len(keys) {
+                let .Some(other) = member(b, std.buf.get(keys, i)) else { return false }
+                if !json_equal(std.buf.get(values, i).clone(), other) { return false }
+            }
+            true
+        },
+        _ => false,
+    }
+}
+
+/// `v` as canonical JSON (RFC 8785 style): object members sorted by key, no whitespace. Numbers
+/// keep their written form. Version tags hash this so key order and spacing don't change them.
+pub fn canonical_json(v: std.json.Value) -> str {
+    match v {
+        .List { .. } => {
+            let out: str = "["
+            for i in 0..v.len() {
+                if i > 0 { out.push(",") }
+                if (try v.at(i)).ok() is .Some(item) { out.push(canonical_json(item)) }
+            }
+            out.push("]")
+            out
+        },
+        .Object { keys, values } => {
+            let pairs: Vec<(str, std.json.Value)> = []
+            for i in 0..std.num.min<u64>(std.buf.len(keys), std.buf.len(values)) {
+                pairs.push((std.buf.get(keys, i).clone(), std.buf.get(values, i).clone()))
+            }
+            pairs.sort_by_key(|p: (str, std.json.Value)| -> str { p.0.clone() })
+            let out: str = "{"
+            for i in 0..pairs.len() {
+                if i > 0 { out.push(",") }
+                out.push(std.json.encode(pairs[i].0))
+                out.push(":")
+                out.push(canonical_json(pairs[i].1))
+            }
+            out.push("}")
+            out
+        },
+        _ => v.encode(),
+    }
+}

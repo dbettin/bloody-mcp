@@ -1,0 +1,11 @@
+/// `bloody.ext.interceptors`: preview support for the interceptors extension (SEP-2624,
+/// `io.modelcontextprotocol/interceptors`): validators, mutators and sinks that an interceptor
+/// server offers through `interceptors/list` and `interceptor/invoke`, and the chain an invoker
+/// runs them in. The extension is a draft that may still change; add this package only to opt in.
+Package {
+    name: "bloody.ext.interceptors"
+    deps: [
+        Dep { name: "bloody", caps: [.Clock, .Random, .Scheduler] }
+        Dep { name: "jsonrpc", source: .Blood }
+    ]
+}

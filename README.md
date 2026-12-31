@@ -25,7 +25,7 @@
 
 <p align="center">
   <a href="#quick-start"><b>Quick start</b></a> ·
-  <a href="https://vials.blooddocs.dev/gh/dbettin/bloody-mcp/pkg/bloody_mcp.html"><b>API docs</b></a> ·
+  <a href="https://vials.blooddocs.dev/gh/dbettin/bloody-mcp/pkg/bloody.html"><b>API docs</b></a> ·
   <a href="#guides"><b>Guides</b></a> ·
   <a href="#examples"><b>Examples</b></a>
 </p>
@@ -38,10 +38,10 @@ You need Blood 0.0.28 and Clang 16 or later. Create a project and add the SDK:
 
 ```sh
 blood new weather && cd weather
-blood pkg add github:dbettin/bloody-mcp@v0.2.0 --path=pkg/bloody_mcp --name=bloody_mcp \
+blood pkg add github:dbettin/bloody-mcp@v0.2.0 --path=pkg/bloody --name=bloody \
   --caps=.Clock --caps=.Random --caps=.Scheduler
 blood pkg add jsonrpc
-blood pkg add github:dbettin/bloody-mcp@v0.2.0 --path=pkg/bloody_mcp/stdio --name=bloody_mcp.stdio \
+blood pkg add github:dbettin/bloody-mcp@v0.2.0 --path=pkg/bloody/stdio --name=bloody.stdio \
   --caps=.Clock --caps=.Process --caps=.Random --caps=.Scheduler --caps=.Stdio
 ```
 
@@ -50,43 +50,43 @@ Put a server with two tools in `main.blood`:
 ```rust
 namespace weather
 
-@derive(std.Json, bloody_mcp.Args)
+@derive(std.Json, bloody.Args)
 priv struct Forecast {
     /// The city to forecast.
     city: str
 }
 
-@derive(std.Json, bloody_mcp.Args)
+@derive(std.Json, bloody.Args)
 priv struct ToFahrenheit { celsius: i64 }
 
-priv layer Weather: bloody_mcp.Handler {
-    fn info() -> bloody_mcp.ServerInfo {
-        bloody_mcp.ServerInfo.new("weather", "1.0.0").with_tools()
+priv layer Weather: bloody.Handler {
+    fn info() -> bloody.ServerInfo {
+        bloody.ServerInfo.new("weather", "1.0.0").with_tools()
     }
 
-    fn list_tools(_cursor: Option<str>, mut _ctx: bloody_mcp.Context) -> bloody_mcp.Tool.Page fails { jsonrpc.RpcError } {
-        bloody_mcp.Tool.Page {
+    fn list_tools(_cursor: Option<str>, mut _ctx: bloody.Context) -> bloody.Tool.Page fails { jsonrpc.RpcError } {
+        bloody.Tool.Page {
             tools: [
-                bloody_mcp.Tool.from_args<Forecast>("forecast", "Gets the forecast for a city"),
-                bloody_mcp.Tool.from_args<ToFahrenheit>("to_fahrenheit", "Converts from Celsius"),
+                bloody.Tool.from_args<Forecast>("forecast", "Gets the forecast for a city"),
+                bloody.Tool.from_args<ToFahrenheit>("to_fahrenheit", "Converts from Celsius"),
             ],
         }
     }
 
-    fn call_tool(call: bloody_mcp.Tool.Call, mut _ctx: bloody_mcp.Context) -> bloody_mcp.Tool.Result fails { jsonrpc.RpcError } {
+    fn call_tool(call: bloody.Tool.Call, mut _ctx: bloody.Context) -> bloody.Tool.Result fails { jsonrpc.RpcError } {
         match call.name {
-            "forecast" => bloody_mcp.Tool.Result.text("Sunny in ${call.input<Forecast>()?.city}"),
+            "forecast" => bloody.Tool.Result.text("Sunny in ${call.input<Forecast>()?.city}"),
             "to_fahrenheit" => {
                 let args = call.input<ToFahrenheit>()?
-                bloody_mcp.Tool.Result.text("${args.celsius * 9 / 5 + 32} °F")
+                bloody.Tool.Result.text("${args.celsius * 9 / 5 + 32} °F")
             },
-            _ => fail bloody_mcp.unknown_tool(call.name),
+            _ => fail bloody.unknown_tool(call.name),
         }
     }
 }
 
 pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
-    provide { std.tasks.PoolTasks, Weather } { bloody_mcp.stdio.serve()? }
+    provide { std.tasks.PoolTasks, Weather } { bloody.stdio.serve()? }
 }
 ```
 
@@ -102,7 +102,7 @@ To add a tool:
 2. List the tool in `list_tools`.
 3. Handle its name in `call_tool`.
 
-`bloody_mcp.Args` turns the struct into the tool's JSON Schema, and `call.input` checks each call against it. The same `Weather` layer also runs [over HTTP](docs/http.md#serving).
+`bloody.Args` turns the struct into the tool's JSON Schema, and `call.input` checks each call against it. The same `Weather` layer also runs [over HTTP](docs/http.md#serving).
 
 > [!NOTE]
 > The SDK supports the 2026-07-28 spec and no older one. Some clients still open with the old `initialize` request, including the official TypeScript and Rust SDKs until you turn on [their 2026-07-28 mode](docs/testing.md#against-the-official-sdks).
@@ -113,17 +113,17 @@ Each package has a reference page with every type and function, built by [hemope
 
 | Package | What it has |
 |---|---|
-| [`bloody_mcp`](https://vials.blooddocs.dev/gh/dbettin/bloody-mcp/pkg/bloody_mcp.html) | The protocol types, `Handler` for servers and `Client` for clients |
-| [`bloody_mcp.stdio`](https://vials.blooddocs.dev/gh/dbettin/bloody-mcp/pkg/bloody_mcp/stdio.html) | Servers and clients over stdin and stdout |
-| [`bloody_mcp.http`](https://vials.blooddocs.dev/gh/dbettin/bloody-mcp/pkg/bloody_mcp/http.html) | Servers and clients over Streamable HTTP, with OAuth 2.1 |
-| [`bloody_mcp.ext.tasks`](https://vials.blooddocs.dev/gh/dbettin/bloody-mcp/pkg/bloody_mcp/ext/tasks.html) | Tool calls that finish later |
-| [`bloody_mcp.ext.skills`](https://vials.blooddocs.dev/gh/dbettin/bloody-mcp/pkg/bloody_mcp/ext/skills.html) | Skill folders for the client's model |
-| [`bloody_mcp.ext.events`](https://vials.blooddocs.dev/gh/dbettin/bloody-mcp/pkg/bloody_mcp/ext/events.html) | Events by polling, stream or webhook |
-| [`bloody_mcp.ext.apps`](https://vials.blooddocs.dev/gh/dbettin/bloody-mcp/pkg/bloody_mcp/ext/apps.html) | Tools with a user interface |
-| [`bloody_mcp.ext.cards`](https://vials.blooddocs.dev/gh/dbettin/bloody-mcp/pkg/bloody_mcp/ext/cards.html) | Server Cards, which describe a server to clients |
-| [`bloody_mcp.ext.files`](https://vials.blooddocs.dev/gh/dbettin/bloody-mcp/pkg/bloody_mcp/ext/files.html) | Files in tool calls, and downloads |
-| [`bloody_mcp.ext.interceptors`](https://vials.blooddocs.dev/gh/dbettin/bloody-mcp/pkg/bloody_mcp/ext/interceptors.html) | Checks and changes to messages on their way through |
-| [`bloody_mcp.preview`](https://vials.blooddocs.dev/gh/dbettin/bloody-mcp/pkg/bloody_mcp/preview.html) | The draft 2027-03-30 revision, next to the current one |
+| [`bloody`](https://vials.blooddocs.dev/gh/dbettin/bloody-mcp/pkg/bloody.html) | The protocol types, `Handler` for servers and `Client` for clients |
+| [`bloody.stdio`](https://vials.blooddocs.dev/gh/dbettin/bloody-mcp/pkg/bloody/stdio.html) | Servers and clients over stdin and stdout |
+| [`bloody.http`](https://vials.blooddocs.dev/gh/dbettin/bloody-mcp/pkg/bloody/http.html) | Servers and clients over Streamable HTTP, with OAuth 2.1 |
+| [`bloody.ext.tasks`](https://vials.blooddocs.dev/gh/dbettin/bloody-mcp/pkg/bloody/ext/tasks.html) | Tool calls that finish later |
+| [`bloody.ext.skills`](https://vials.blooddocs.dev/gh/dbettin/bloody-mcp/pkg/bloody/ext/skills.html) | Skill folders for the client's model |
+| [`bloody.ext.events`](https://vials.blooddocs.dev/gh/dbettin/bloody-mcp/pkg/bloody/ext/events.html) | Events by polling, stream or webhook |
+| [`bloody.ext.apps`](https://vials.blooddocs.dev/gh/dbettin/bloody-mcp/pkg/bloody/ext/apps.html) | Tools with a user interface |
+| [`bloody.ext.cards`](https://vials.blooddocs.dev/gh/dbettin/bloody-mcp/pkg/bloody/ext/cards.html) | Server Cards, which describe a server to clients |
+| [`bloody.ext.files`](https://vials.blooddocs.dev/gh/dbettin/bloody-mcp/pkg/bloody/ext/files.html) | Files in tool calls, and downloads |
+| [`bloody.ext.interceptors`](https://vials.blooddocs.dev/gh/dbettin/bloody-mcp/pkg/bloody/ext/interceptors.html) | Checks and changes to messages on their way through |
+| [`bloody.preview`](https://vials.blooddocs.dev/gh/dbettin/bloody-mcp/pkg/bloody/preview.html) | The draft 2027-03-30 revision, next to the current one |
 
 ## Guides
 

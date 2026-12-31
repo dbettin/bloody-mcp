@@ -15,13 +15,13 @@ Bloody MCP is Dave Bettin's own project. The Blood language project, Anomaly and
 
 <div class="about-facts">
   <a href="https://modelcontextprotocol.io/specification/2026-07-28"><span>Implements</span><b>2026-07-28</b><small>and no older revision</small></a>
-  <a href="https://voting.modelcontextprotocol.io/p/releases/2027-03-30"><span>Next revision</span><b>2027-03-30</b><small>two changes in bloody_mcp.preview</small></a>
+  <a href="https://voting.modelcontextprotocol.io/p/releases/2027-03-30"><span>Next revision</span><b>2027-03-30</b><small>two changes in bloody.preview</small></a>
   <a href="https://github.com/modelcontextprotocol/conformance"><span>Conformance suite</span><b>0.2.0</b><small>run by CI on every push</small></a>
 </div>
 
 In 2026-07-28 there's no `initialize` handshake. Each request carries its protocol version and the client's capabilities in `_meta`. A request at an older version gets error `-32022`, Unsupported protocol version.
 
-`bloody_mcp.preview` has typed tool results (SEP-3676) and version tags (SEP-3681) from 2027-03-30. [Extensions](extensions.md) lists every other SEP the SDK supports outside the core spec.
+`bloody.preview` has typed tool results (SEP-3676) and version tags (SEP-3681) from 2027-03-30. [Extensions](extensions.md) lists every other SEP the SDK supports outside the core spec.
 
 <p class="about-chips"><a href="https://modelcontextprotocol.io/specification/2026-07-28/changelog">2026-07-28 changelog</a><a href="https://modelcontextprotocol.io/specification/draft/changelog">Draft changelog</a><a href="https://voting.modelcontextprotocol.io">SEP voting</a><a href="https://mcpspecyet.org">MCP spec yet?</a></p>
 

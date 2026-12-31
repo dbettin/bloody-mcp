@@ -11,88 +11,88 @@
 ///     DEMO_THREADS=1 /tmp/demo-server --http 8000      # on one thread instead of one per CPU
 namespace demo_server
 
-@derive(std.Json, bloody_mcp.Args)
+@derive(std.Json, bloody.Args)
 priv struct EchoArgs {
     /// Text to echo back
     text: str
 }
 
-@derive(std.Json, bloody_mcp.Args, Copy)
+@derive(std.Json, bloody.Args, Copy)
 priv struct AddArgs {
     a: i64
     b: i64
 }
 
-@derive(std.Json, bloody_mcp.Args, Copy)
+@derive(std.Json, bloody.Args, Copy)
 priv struct CountdownArgs {
-    @bloody_mcp.Args(minimum: 1, maximum: 50)
+    @bloody.Args(minimum: 1, maximum: 50)
     n: u64
     /// Milliseconds to wait between steps.
-    @bloody_mcp.Args(maximum: 1000)
+    @bloody.Args(maximum: 1000)
     delay_ms: u64 = 0
 }
 
-@derive(std.Json, bloody_mcp.Args, Copy)
+@derive(std.Json, bloody.Args, Copy)
 priv struct Sum {
     sum: i64
 }
 
 priv const EMPTY_SCHEMA: str = r#"{"type":"object"}"#
 
-priv layer Demo: bloody_mcp.Handler needs { std.sys.Clock, std.tasks.Tasks } {
+priv layer Demo: bloody.Handler needs { std.sys.Clock, std.tasks.Tasks } {
     /// Whether the `farewell` tool is on.
     let farewell: std.sync.Mutex<bool> = std.sync.Mutex.new(false)
 
-    fn info() -> bloody_mcp.ServerInfo {
-        let info = bloody_mcp.ServerInfo.new("blood-demo", "0.1.0")
+    fn info() -> bloody.ServerInfo {
+        let info = bloody.ServerInfo.new("blood-demo", "0.1.0")
             .with_tools()
             .with_resources()
             .with_change_notifications()
             .with_prompts()
             .with_instructions("Use `echo` to repeat text and `add` to add two integers.")
-        bloody_mcp.ServerInfo { implementation: bloody_mcp.Implementation { title: .Some("Blood MCP demo"), ..info.implementation.clone() }, ..info }
+        bloody.ServerInfo { implementation: bloody.Implementation { title: .Some("Blood MCP demo"), ..info.implementation.clone() }, ..info }
     }
 
-    fn list_tools(_cursor: Option<str>, mut _ctx: bloody_mcp.Context) -> bloody_mcp.Tool.Page fails { jsonrpc.RpcError } {
-        let result = bloody_mcp.Tool.Page {
+    fn list_tools(_cursor: Option<str>, mut _ctx: bloody.Context) -> bloody.Tool.Page fails { jsonrpc.RpcError } {
+        let result = bloody.Tool.Page {
             tools: [
-                bloody_mcp.Tool.from_args<EchoArgs>("echo", "Echoes the text back"),
-                bloody_mcp.Tool {
-                    annotations: .Some(bloody_mcp.Tool.Annotations { read_only_hint: .Some(true) }),
-                    ..bloody_mcp.Tool.from_args<AddArgs>("add", "Adds two integers").returning<Sum>()
+                bloody.Tool.from_args<EchoArgs>("echo", "Echoes the text back"),
+                bloody.Tool {
+                    annotations: .Some(bloody.Tool.Annotations { read_only_hint: .Some(true) }),
+                    ..bloody.Tool.from_args<AddArgs>("add", "Adds two integers").returning<Sum>()
                 },
-                bloody_mcp.Tool.from_args<CountdownArgs>("countdown", "Counts down from n, reporting progress"),
-                bloody_mcp.Tool.new("flip", "Turns the farewell tool on or off", EMPTY_SCHEMA),
+                bloody.Tool.from_args<CountdownArgs>("countdown", "Counts down from n, reporting progress"),
+                bloody.Tool.new("flip", "Turns the farewell tool on or off", EMPTY_SCHEMA),
             ],
         }
         if (farewell.with { on => on }) {
-            result.tools.push(bloody_mcp.Tool.new("farewell", "Says goodbye", EMPTY_SCHEMA))
+            result.tools.push(bloody.Tool.new("farewell", "Says goodbye", EMPTY_SCHEMA))
         }
         result
     }
 
-    fn call_tool(call: bloody_mcp.Tool.Call, mut ctx: bloody_mcp.Context) -> bloody_mcp.Tool.Result fails { jsonrpc.RpcError } {
+    fn call_tool(call: bloody.Tool.Call, mut ctx: bloody.Context) -> bloody.Tool.Result fails { jsonrpc.RpcError } {
         match call.name {
             "echo" => {
                 let args = call.input<EchoArgs>()?
                 if args.text.is_empty() {
-                    return bloody_mcp.Tool.Result.error("`text` is empty; pass the text to echo")
+                    return bloody.Tool.Result.error("`text` is empty; pass the text to echo")
                 }
-                bloody_mcp.Tool.Result.text(args.text)
+                bloody.Tool.Result.text(args.text)
             },
             "add" => {
                 let args = call.input<AddArgs>()?
-                let sum: i64 = args.a.checked_add(args.b) ?? return bloody_mcp.Tool.Result.error("the sum overflows a 64-bit integer")
-                bloody_mcp.Tool.Result.json(Sum { sum })
+                let sum: i64 = args.a.checked_add(args.b) ?? return bloody.Tool.Result.error("the sum overflows a 64-bit integer")
+                bloody.Tool.Result.json(Sum { sum })
             },
             "countdown" => {
                 let args = call.input<CountdownArgs>()?
                 for i in 1..args.n + 1 {
-                    if ctx.cancelled() { return bloody_mcp.Tool.Result.error("cancelled") }
+                    if ctx.cancelled() { return bloody.Tool.Result.error("cancelled") }
                     ctx.progress(i.to_f64(), .Some(args.n.to_f64()), .Some("step $i/${args.n}"))
                     if args.delay_ms > 0 { std.time.sleep(std.time.millis(args.delay_ms.to_i64())) }
                 }
-                bloody_mcp.Tool.Result.text("counted down from ${args.n}")
+                bloody.Tool.Result.text("counted down from ${args.n}")
             },
             "flip" => {
                 ctx.require_scopes(["demo:write"])?
@@ -101,70 +101,70 @@ priv layer Demo: bloody_mcp.Handler needs { std.sys.Clock, std.tasks.Tasks } {
                     on
                 }
                 ctx.tools_changed()
-                bloody_mcp.Tool.Result.text(if on { "farewell on" } else { "farewell off" })
+                bloody.Tool.Result.text(if on { "farewell on" } else { "farewell off" })
             },
             "farewell" => {
-                if !(farewell.with { on => on }) { fail bloody_mcp.unknown_tool(call.name) }
-                bloody_mcp.Tool.Result.text("goodbye")
+                if !(farewell.with { on => on }) { fail bloody.unknown_tool(call.name) }
+                bloody.Tool.Result.text("goodbye")
             },
-            _ => fail bloody_mcp.unknown_tool(call.name),
+            _ => fail bloody.unknown_tool(call.name),
         }
     }
 
-    fn list_resources(_cursor: Option<str>, mut _ctx: bloody_mcp.Context) -> bloody_mcp.Resource.Page fails { jsonrpc.RpcError } {
-        bloody_mcp.Resource.Page {
+    fn list_resources(_cursor: Option<str>, mut _ctx: bloody.Context) -> bloody.Resource.Page fails { jsonrpc.RpcError } {
+        bloody.Resource.Page {
             resources: [
-                bloody_mcp.Resource { uri: "demo://readme", name: "readme", mime_type: .Some("text/markdown") },
-                bloody_mcp.Resource { uri: "demo://clock", name: "clock", description: .Some("The server's time, updated every second"), mime_type: .Some("text/plain") },
+                bloody.Resource { uri: "demo://readme", name: "readme", mime_type: .Some("text/markdown") },
+                bloody.Resource { uri: "demo://clock", name: "clock", description: .Some("The server's time, updated every second"), mime_type: .Some("text/plain") },
             ],
         }
     }
 
-    fn read_resource(params: bloody_mcp.Resource.Read, mut _ctx: bloody_mcp.Context) -> bloody_mcp.Resource.Result fails { jsonrpc.RpcError } {
+    fn read_resource(params: bloody.Resource.Read, mut _ctx: bloody.Context) -> bloody.Resource.Result fails { jsonrpc.RpcError } {
         if params.uri == "demo://clock" {
             let now: str = std.time.format_rfc3339(std.time.Timestamp { ns: std.time.wall_ns() })
-            return bloody_mcp.Resource.Result { contents: [bloody_mcp.Resource.Contents { uri: "demo://clock", mime_type: .Some("text/plain"), text: .Some(now) }] }
+            return bloody.Resource.Result { contents: [bloody.Resource.Contents { uri: "demo://clock", mime_type: .Some("text/plain"), text: .Some(now) }] }
         }
-        if params.uri != "demo://readme" { fail bloody_mcp.resource_not_found(params.uri) }
-        bloody_mcp.Resource.Result {
-            contents: [bloody_mcp.Resource.Contents { uri: "demo://readme", mime_type: .Some("text/markdown"), text: .Some("# Blood MCP demo\n\nA server written in Blood.\n") }],
+        if params.uri != "demo://readme" { fail bloody.resource_not_found(params.uri) }
+        bloody.Resource.Result {
+            contents: [bloody.Resource.Contents { uri: "demo://readme", mime_type: .Some("text/markdown"), text: .Some("# Blood MCP demo\n\nA server written in Blood.\n") }],
         }
     }
 
     /// Tells clients that listen to `demo://clock` that it changed, once a second.
-    fn watch(w: bloody_mcp.Watch) {
+    fn watch(w: bloody.Watch) {
         while w.sleep(std.time.seconds(1)) { w.announce(.ResourceUpdated("demo://clock")) }
     }
 
-    fn list_prompts(_cursor: Option<str>, mut _ctx: bloody_mcp.Context) -> bloody_mcp.Prompt.Page fails { jsonrpc.RpcError } {
-        bloody_mcp.Prompt.Page {
-            prompts: [bloody_mcp.Prompt {
+    fn list_prompts(_cursor: Option<str>, mut _ctx: bloody.Context) -> bloody.Prompt.Page fails { jsonrpc.RpcError } {
+        bloody.Prompt.Page {
+            prompts: [bloody.Prompt {
                 name: "review",
                 description: .Some("Asks for a code review"),
-                arguments: [bloody_mcp.Prompt.Argument { name: "code", required: .Some(true) }],
+                arguments: [bloody.Prompt.Argument { name: "code", required: .Some(true) }],
             }],
         }
     }
 
-    fn get_prompt(params: bloody_mcp.Prompt.Get, mut _ctx: bloody_mcp.Context) -> bloody_mcp.Prompt.Result fails { jsonrpc.RpcError } {
-        if params.name != "review" { fail bloody_mcp.unknown_prompt(params.name) }
+    fn get_prompt(params: bloody.Prompt.Get, mut _ctx: bloody.Context) -> bloody.Prompt.Result fails { jsonrpc.RpcError } {
+        if params.name != "review" { fail bloody.unknown_prompt(params.name) }
         let .Some(code) = params.arguments.lookup("code") else {
             fail jsonrpc.RpcError.invalid_params("prompt `review` needs the argument `code`")
         }
-        bloody_mcp.Prompt.Result { messages: [bloody_mcp.Prompt.Message.user("Review this code:\n\n$code")] }
+        bloody.Prompt.Result { messages: [bloody.Prompt.Message.user("Review this code:\n\n$code")] }
     }
 }
 
 /// Accepts only `token`, with `scopes`, as if an authorization server had issued it for
 /// `resource`. Set `DEMO_TOKEN` to require it over HTTP and `DEMO_SCOPES` to grant scopes.
-priv layer OneToken(move token: str, move scopes: Vec<str>, move resource: str): bloody_mcp.http.Tokens {
-    fn verify(given: str) -> bloody_mcp.AuthInfo fails { bloody_mcp.http.Tokens.Error } {
-        if !std.crypto.ct_eq(std.bytes.of_str(given), std.bytes.of_str(token)) { fail bloody_mcp.http.Tokens.Error { message: "unknown token" } }
-        bloody_mcp.AuthInfo { token: given.clone(), scopes: scopes.clone(), expires_at: std.i64.MAX, resource: .Some(resource.clone()) }
+priv layer OneToken(move token: str, move scopes: Vec<str>, move resource: str): bloody.http.Tokens {
+    fn verify(given: str) -> bloody.AuthInfo fails { bloody.http.Tokens.Error } {
+        if !std.crypto.ct_eq(std.bytes.of_str(given), std.bytes.of_str(token)) { fail bloody.http.Tokens.Error { message: "unknown token" } }
+        bloody.AuthInfo { token: given.clone(), scopes: scopes.clone(), expires_at: std.i64.MAX, resource: .Some(resource.clone()) }
     }
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, bloody_mcp.http.Hooks } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, bloody.http.Hooks } {
     let args: Vec<str> = std.os.args()
     let http_port: Option<str> = if args.len() == 2 && args[0] == "--http" { .Some(args[1].clone()) } else { .None }
     if args.len() > 0 && http_port.is_none() {
@@ -178,21 +178,21 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Pol
                 std.sys.Stdio.eprintln("demo-server: serving MCP at http://127.0.0.1:$port/mcp")
                 {
                     let threads: u64 = if std.sys.Env.var("DEMO_THREADS") is .Some(n) { std.num.parse_u64(n)? } else { std.tasks.Tasks.width() }
-                    let workers: u64 = if std.sys.Env.var("DEMO_WORKERS") is .Some(n) { std.num.parse_u64(n)? } else { bloody_mcp.http.MAX_WORKERS }
+                    let workers: u64 = if std.sys.Env.var("DEMO_WORKERS") is .Some(n) { std.num.parse_u64(n)? } else { bloody.http.MAX_WORKERS }
                     if std.sys.Env.var("DEMO_TOKEN") is .Some(token) {
                         let resource: str = "http://127.0.0.1:$port/mcp"
-                        let auth = bloody_mcp.http.Auth { resource: resource.clone(), authorization_servers: ["https://auth.example.com"] }
+                        let auth = bloody.http.Auth { resource: resource.clone(), authorization_servers: ["https://auth.example.com"] }
                         let scopes: Vec<str> = []
                         for s in (std.sys.Env.var("DEMO_SCOPES") ?? "").split(" ") {
                             if !s.is_empty() { scopes.push(s.clone()) }
                         }
-                        provide { OneToken(move token, move scopes, move resource) } { bloody_mcp.http.serve_authorized(port, bloody_mcp.http.Options { auth: .Some(auth), threads, workers })? }
+                        provide { OneToken(move token, move scopes, move resource) } { bloody.http.serve_authorized(port, bloody.http.Options { auth: .Some(auth), threads, workers })? }
                     } else {
-                        bloody_mcp.http.serve(port, bloody_mcp.http.Options { threads, workers })?
+                        bloody.http.serve(port, bloody.http.Options { threads, workers })?
                     }
                 }
             } else {
-                bloody_mcp.stdio.serve()?
+                bloody.stdio.serve()?
             }
         }
         .Ok(())

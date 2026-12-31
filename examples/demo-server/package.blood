@@ -3,9 +3,9 @@ Package {
     version: "0.1.0"
     entry: "demo_server.main"
     deps: [
-        Dep { name: "bloody_mcp" }
-        Dep { name: "bloody_mcp.stdio", caps: [.Clock, .Process, .Random, .Scheduler, .Stdio] }
-        Dep { name: "bloody_mcp.http", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "bloody" }
+        Dep { name: "bloody.stdio", caps: [.Clock, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "bloody.http", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "jsonrpc", source: .Blood }
     ]
 }

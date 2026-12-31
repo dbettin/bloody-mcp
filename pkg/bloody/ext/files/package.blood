@@ -1,0 +1,14 @@
+/// `bloody.ext.files`: preview support for the file uploads and downloads extension (SEP-3635,
+/// `io.modelcontextprotocol/files`): file arguments marked with `x-mcp-file`, files sent inline
+/// in the tool call, and download targets a tool lists in its result. Out-of-band uploads are not
+/// implemented yet. The extension is a draft that may still change; add this package only to opt
+/// in.
+Package {
+    name: "bloody.ext.files"
+    deps: [
+        Dep { name: "bloody", caps: [.Clock, .Random, .Scheduler] }
+        Dep { name: "bloody.http", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "jsonrpc", source: .Blood }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

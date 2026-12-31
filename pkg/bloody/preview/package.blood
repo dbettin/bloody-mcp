@@ -1,0 +1,14 @@
+/// `bloody.preview`: preview support for the planned `2027-03-30` protocol revision: unified typed
+/// tool results (SEP-3676) and version tags for primitives (SEP-3681). A server answers requests
+/// at `2027-03-30` with these drafts and keeps answering `2026-07-28` requests as `bloody` does. Both
+/// SEPs are drafts that may still change; add this package only to opt in.
+Package {
+    name: "bloody.preview"
+    deps: [
+        Dep { name: "bloody", caps: [.Clock, .Random, .Scheduler] }
+        Dep { name: "bloody.http", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "jsonrpc", source: .Blood }
+        Dep { name: "regex", source: .Blood }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

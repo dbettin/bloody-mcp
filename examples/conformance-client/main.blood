@@ -12,15 +12,15 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Pol
     }
     let scenario: str = std.sys.Env.var("MCP_CONFORMANCE_SCENARIO") ?? ""
     let context: str = std.sys.Env.var("MCP_CONFORMANCE_CONTEXT") ?? "{}"
-    let info = bloody_mcp.Implementation { name: "blood-conformance-client", version: "0.1.0" }
-    let c = bloody_mcp.http.Client.new(url, info).with_capabilities(r#"{"elicitation":{},"sampling":{},"roots":{}}"#)
+    let info = bloody.Implementation { name: "blood-conformance-client", version: "0.1.0" }
+    let c = bloody.http.Client.new(url, info).with_capabilities(r#"{"elicitation":{},"sampling":{},"roots":{}}"#)
     let ran: Result<(), str> = try {
         if scenario.starts_with("auth/") { c = c.with_oauth(oauth_for(scenario, context)?) }
         if scenario.starts_with("events-client-") {
-            provide { bloody_mcp.http.Plain, std.tasks.PoolTasks } { run_events(url, context)? }
+            provide { bloody.http.Plain, std.tasks.PoolTasks } { run_events(url, context)? }
             return 0
         }
-        provide { bloody_mcp.http.Plain, Answers } { run(mut c, scenario, context)? }
+        provide { bloody.http.Plain, Answers } { run(mut c, scenario, context)? }
         .Ok(())
     } catch {
         jsonrpc.Error { message, code, .. } => .Err("$message (code $code)"),
@@ -35,25 +35,25 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Pol
 }
 
 /// The OAuth setup for an `auth/` scenario, from the credentials in its context.
-priv fn oauth_for(scenario: str, context: str) -> bloody_mcp.http.OAuth needs { std.sys.Random } fails { jsonrpc.Error, std.json.Bad } {
+priv fn oauth_for(scenario: str, context: str) -> bloody.http.OAuth needs { std.sys.Random } fails { jsonrpc.Error, std.json.Bad } {
     let id: str = field(context, "client_id")?
     let secret: str = field(context, "client_secret")?
     match scenario {
-        "auth/client-credentials-basic" => return bloody_mcp.http.OAuth.client_credentials(id, secret).with_any_issuer(),
+        "auth/client-credentials-basic" => return bloody.http.OAuth.client_credentials(id, secret).with_any_issuer(),
         "auth/client-credentials-jwt" => {
-            let key = bloody_mcp.http.SigningKey.from_pem(field(context, "private_key_pem")?)?
-            return bloody_mcp.http.OAuth.client_credentials_jwt(id, key).with_any_issuer()
+            let key = bloody.http.SigningKey.from_pem(field(context, "private_key_pem")?)?
+            return bloody.http.OAuth.client_credentials_jwt(id, key).with_any_issuer()
         },
-        "auth/wif-jwt-bearer" => return bloody_mcp.http.OAuth.jwt_bearer(id, field(context, "valid_jwt")?).with_any_issuer(),
+        "auth/wif-jwt-bearer" => return bloody.http.OAuth.jwt_bearer(id, field(context, "valid_jwt")?).with_any_issuer(),
         "auth/enterprise-managed-authorization" => {
-            let idp = bloody_mcp.http.IdpExchange { token_endpoint: field(context, "idp_token_endpoint")?, client_id: field(context, "idp_client_id")?, id_token: field(context, "idp_id_token")? }
-            return bloody_mcp.http.OAuth.enterprise(id, secret, idp).with_any_issuer()
+            let idp = bloody.http.IdpExchange { token_endpoint: field(context, "idp_token_endpoint")?, client_id: field(context, "idp_client_id")?, id_token: field(context, "idp_id_token")? }
+            return bloody.http.OAuth.enterprise(id, secret, idp).with_any_issuer()
         },
         _ => (),
     }
-    let oauth = bloody_mcp.http.OAuth.new("http://localhost:3000/callback", "blood-conformance-client")
+    let oauth = bloody.http.OAuth.new("http://localhost:3000/callback", "blood-conformance-client")
         .with_client_metadata_url("https://conformance-test.local/client-metadata.json")
-    if scenario.starts_with("auth/dpop") { oauth = oauth.with_dpop(bloody_mcp.http.SigningKey.generate()?) }
+    if scenario.starts_with("auth/dpop") { oauth = oauth.with_dpop(bloody.http.SigningKey.generate()?) }
     if !id.is_empty() { oauth = oauth.with_credentials(field(context, "issuer")?, id, if secret.is_empty() { .None } else { .Some(secret) }) }
     oauth
 }
@@ -64,17 +64,17 @@ priv fn field(context: str, name: str) -> str fails { std.json.Bad } {
 
 /// Accepts every elicitation, answers sampling with fixed text, reports one root, and follows
 /// the test authorization server's redirect, which approves without a user.
-priv layer Answers: bloody_mcp.ClientHandler needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } {
+priv layer Answers: bloody.ClientHandler needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } {
     fn authorize(url: str) -> str fails { jsonrpc.RpcError } {
         try {
-            bloody_mcp.http.authorization_redirect(url)?
+            bloody.http.authorization_redirect(url)?
         } catch {
             jsonrpc.Error { message, .. } => fail jsonrpc.RpcError.internal_error(message),
             _ => fail jsonrpc.RpcError.internal_error("the authorization request failed"),
         }
     }
 
-    fn answer(request: bloody_mcp.InputRequest) -> str fails { jsonrpc.RpcError } {
+    fn answer(request: bloody.InputRequest) -> str fails { jsonrpc.RpcError } {
         match request.method {
             "elicitation/create" => r#"{"action":"accept","content":{"confirmed":true}}"#,
             "sampling/createMessage" => r#"{"role":"assistant","content":{"type":"text","text":"ok"},"model":"conformance"}"#,
@@ -88,9 +88,9 @@ priv layer Answers: bloody_mcp.ClientHandler needs { http.Tls, std.sys.Net, std.
 priv const EVENTS_WEBHOOK_URL: str = "https://conformance-test.local/mcp-events"
 
 /// A client declaring the events extension.
-priv fn events_client(url: str) -> bloody_mcp.http.Client {
-    let info = bloody_mcp.Implementation { name: "blood-conformance-client", version: "0.1.0" }
-    bloody_mcp.http.Client.new(url, info).with_capabilities("{\"extensions\":{\"${bloody_mcp.ext.events.EXTENSION}\":{}}}")
+priv fn events_client(url: str) -> bloody.http.Client {
+    let info = bloody.Implementation { name: "blood-conformance-client", version: "0.1.0" }
+    bloody.http.Client.new(url, info).with_capabilities("{\"extensions\":{\"${bloody.ext.events.EXTENSION}\":{}}}")
 }
 
 /// Subscribes to every event type the server lists, in the first mode each offers, and keeps
@@ -99,14 +99,14 @@ priv fn events_client(url: str) -> bloody_mcp.http.Client {
 priv fn run_events(url: str, context: str) needs { std.sys.Stdio, http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, std.tasks.Tasks } fails { jsonrpc.Error, http.ClientError, std.json.Bad } {
     let duration: i64 = std.json.Cursor.new(context).opt_i64("durationMs")? ?? 5_000
     let until: u64 = std.sys.Clock.now() + (duration * 1_000_000).to_u64()
-    let c: bloody_mcp.http.Client = events_client(url)
-    let found: bloody_mcp.DiscoverResult = provide { bloody_mcp.ClientHandler.Refuse } { c.discover()? }
-    if !bloody_mcp.ext.events.offered(found.capabilities) { return }
-    let types: Vec<bloody_mcp.ext.events.Descriptor> = provide { bloody_mcp.ClientHandler.Refuse } { bloody_mcp.ext.events.list(mut c)? }
-    let relist: bool = bloody_mcp.ext.events.announces_changes(found.capabilities)
+    let c: bloody.http.Client = events_client(url)
+    let found: bloody.DiscoverResult = provide { bloody.ClientHandler.Refuse } { c.discover()? }
+    if !bloody.ext.events.offered(found.capabilities) { return }
+    let types: Vec<bloody.ext.events.Descriptor> = provide { bloody.ClientHandler.Refuse } { bloody.ext.events.list(mut c)? }
+    let relist: bool = bloody.ext.events.announces_changes(found.capabilities)
     scope {
         let listener = fork {
-            provide { bloody_mcp.ClientHandler.Refuse } { if relist { watch_event_types(url, until) } }
+            provide { bloody.ClientHandler.Refuse } { if relist { watch_event_types(url, until) } }
         }
         follow_all(url, types, 0, until)
         listener.join_ok()
@@ -114,11 +114,11 @@ priv fn run_events(url: str, context: str) needs { std.sys.Stdio, http.Tls, std.
 }
 
 /// Runs [[follow]] for `types[i..]`, each on its own task.
-priv fn follow_all(url: str, types: Vec<bloody_mcp.ext.events.Descriptor>, i: u64, until: u64) needs { std.sys.Stdio, http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, std.tasks.Tasks } {
+priv fn follow_all(url: str, types: Vec<bloody.ext.events.Descriptor>, i: u64, until: u64) needs { std.sys.Stdio, http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, std.tasks.Tasks } {
     if i >= types.len() { return }
     scope {
         let task = fork {
-            provide { bloody_mcp.ClientHandler.Refuse } { follow(url, types[i], until) }
+            provide { bloody.ClientHandler.Refuse } { follow(url, types[i], until) }
         }
         follow_all(url, types, i + 1, until)
         task.join_ok()
@@ -126,12 +126,12 @@ priv fn follow_all(url: str, types: Vec<bloody_mcp.ext.events.Descriptor>, i: u6
 }
 
 /// Re-lists event types on each `notifications/events/list_changed` until `until`.
-priv fn watch_event_types(url: str, until: u64) needs { std.sys.Stdio, http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, bloody_mcp.ClientHandler, std.tasks.Tasks } {
-    let c: bloody_mcp.http.Client = events_client(url)
+priv fn watch_event_types(url: str, until: u64) needs { std.sys.Stdio, http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, bloody.ClientHandler, std.tasks.Tasks } {
+    let c: bloody.http.Client = events_client(url)
     let changed: bool = false
-    let params: str = std.json.encode(bloody_mcp.ListenParams { notifications: bloody_mcp.Subscription.Filter { events_list_changed: .Some(true) } })
+    let params: str = std.json.encode(bloody.ListenParams { notifications: bloody.Subscription.Filter { events_list_changed: .Some(true) } })
     while std.sys.Clock.now() < until {
-        let ran: Result<bloody_mcp.http.StreamEnd, jsonrpc.Error> = try {
+        let ran: Result<bloody.http.StreamEnd, jsonrpc.Error> = try {
             .Ok(c.stream("subscriptions/listen", params, left(until)) { n =>
                 if n.method == "notifications/events/list_changed" { changed = true }
                 if changed || std.sys.Clock.now() >= until { .None } else { .Some(left(until)) }
@@ -146,27 +146,27 @@ priv fn watch_event_types(url: str, until: u64) needs { std.sys.Stdio, http.Tls,
         }
         if changed {
             changed = false
-            let listed: Result<Vec<bloody_mcp.ext.events.Descriptor>, str> = try { .Ok(bloody_mcp.ext.events.list(mut c)?) } catch { jsonrpc.Error { message, .. } => .Err("events/list failed: $message"), http.ClientError.Request { kind, .. } => .Err("events/list failed: $kind"), http.ClientError.Response { status, .. } => .Err("events/list failed: HTTP $status") }
+            let listed: Result<Vec<bloody.ext.events.Descriptor>, str> = try { .Ok(bloody.ext.events.list(mut c)?) } catch { jsonrpc.Error { message, .. } => .Err("events/list failed: $message"), http.ClientError.Request { kind, .. } => .Err("events/list failed: $kind"), http.ClientError.Response { status, .. } => .Err("events/list failed: HTTP $status") }
             if listed is .Err(why) { std.sys.Stdio.eprintln(why) }
         }
     }
 }
 
 /// Runs one subscription to `t` until `until`: poll, push or webhook, as its descriptor offers.
-priv fn follow(url: str, t: bloody_mcp.ext.events.Descriptor, until: u64) needs { std.sys.Stdio, http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, bloody_mcp.ClientHandler, std.tasks.Tasks } {
-    let c: bloody_mcp.http.Client = events_client(url)
+priv fn follow(url: str, t: bloody.ext.events.Descriptor, until: u64) needs { std.sys.Stdio, http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, bloody.ClientHandler, std.tasks.Tasks } {
+    let c: bloody.http.Client = events_client(url)
     let mode: str = t.delivery.get_cloned(0) ?? "poll"
     let ran: Result<(), str> = try {
         match mode {
             "push" => {
-                let s = bloody_mcp.ext.events.Streamer { name: t.name.clone() }
+                let s = bloody.ext.events.Streamer { name: t.name.clone() }
                 while std.sys.Clock.now() < until {
                     let _ = s.stream(mut c) { _ => std.sys.Clock.now() < until }?
                     pause(std.time.millis(100), until)
                 }
             },
             "webhook" => {
-                let w = bloody_mcp.ext.events.WebhookSubscription { name: t.name.clone(), url: EVENTS_WEBHOOK_URL, secret: bloody_mcp.ext.events.new_webhook_secret(), ttl: .Some(std.time.seconds(60)) }
+                let w = bloody.ext.events.WebhookSubscription { name: t.name.clone(), url: EVENTS_WEBHOOK_URL, secret: bloody.ext.events.new_webhook_secret(), ttl: .Some(std.time.seconds(60)) }
                 while std.sys.Clock.now() < until {
                     let .Some(wait) = w.subscribe(mut c)? else { break }
                     pause(wait, until)
@@ -174,9 +174,9 @@ priv fn follow(url: str, t: bloody_mcp.ext.events.Descriptor, until: u64) needs 
                 w.unsubscribe(mut c)?
             },
             _ => {
-                let p = bloody_mcp.ext.events.Poller { name: t.name.clone() }
+                let p = bloody.ext.events.Poller { name: t.name.clone() }
                 while std.sys.Clock.now() < until {
-                    let step: bloody_mcp.ext.events.PollStep = p.poll(mut c)?
+                    let step: bloody.ext.events.PollStep = p.poll(mut c)?
                     pause(step.wait, until)
                 }
             },
@@ -201,12 +201,12 @@ priv fn pause(d: std.time.Duration, until: u64) needs { std.sys.Clock } {
 }
 
 /// Every skill the server lists, following the cursor.
-priv fn list_skills(mut c: bloody_mcp.http.Client) -> Vec<bloody_mcp.ext.skills.Entry> needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, bloody_mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
-    let out: Vec<bloody_mcp.ext.skills.Entry> = []
+priv fn list_skills(mut c: bloody.http.Client) -> Vec<bloody.ext.skills.Entry> needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, bloody.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
+    let out: Vec<bloody.ext.skills.Entry> = []
     let cursor: Option<str> = .None
     for _ in 0..100 {
         let params: str = if cursor is .Some(at) { "{\"cursor\":${std.json.encode(at)}}" } else { "{}" }
-        let page: bloody_mcp.ext.skills.ListResult = c.request<bloody_mcp.ext.skills.ListResult>("skills/list", params)?
+        let page: bloody.ext.skills.ListResult = c.request<bloody.ext.skills.ListResult>("skills/list", params)?
         for e in page.skills { out.push(e.clone()) }
         if page.next_cursor is .None { break }
         cursor = page.next_cursor
@@ -214,14 +214,14 @@ priv fn list_skills(mut c: bloody_mcp.http.Client) -> Vec<bloody_mcp.ext.skills.
     out
 }
 
-priv fn run(mut c: bloody_mcp.http.Client, scenario: str, context: str) needs { std.sys.Stdio, http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, bloody_mcp.ClientHandler } fails { jsonrpc.Error, http.ClientError, std.json.Bad } {
+priv fn run(mut c: bloody.http.Client, scenario: str, context: str) needs { std.sys.Stdio, http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, bloody.ClientHandler } fails { jsonrpc.Error, http.ClientError, std.json.Bad } {
     match scenario {
         "sep-2640-client-no-prefetch" => {
             let _ = list_skills(mut c)?
         },
         "sep-2640-client-verify-digest" | "sep-2640-client-verify-size" | "sep-2640-client-verify-frontmatter" => {
             for entry in list_skills(mut c)? {
-                let main: bloody_mcp.Resource.Result = c.read_resource(entry.uri)?
+                let main: bloody.Resource.Result = c.read_resource(entry.uri)?
                 let .Some(contents) = main.contents.get_cloned(0) else { continue }
                 if (try entry.verify(entry.uri, contents)) is .Err(why) {
                     std.sys.Stdio.eprintln("not loading ${entry.uri}: $why")
@@ -229,7 +229,7 @@ priv fn run(mut c: bloody_mcp.http.Client, scenario: str, context: str) needs { 
                 }
                 for uri in entry.files() {
                     if uri == entry.uri { continue }
-                    let file: bloody_mcp.Resource.Result = c.read_resource(uri)?
+                    let file: bloody.Resource.Result = c.read_resource(uri)?
                     if file.contents.get_cloned(0) is .Some(f) && (try entry.verify(uri, f)) is .Err(why) {
                         std.sys.Stdio.eprintln("not using $uri: $why")
                     }
@@ -244,7 +244,7 @@ priv fn run(mut c: bloody_mcp.http.Client, scenario: str, context: str) needs { 
             let _ = c.list_tools()?
         },
         "json-schema-2020-12-preservation" => {
-            let tools: bloody_mcp.Tool.Page = c.list_tools()?
+            let tools: bloody.Tool.Page = c.list_tools()?
             for t in tools.tools {
                 if t.name == "json_schema_2020_12_tool" {
                     let _ = c.call_tool("json_schema_echo", "{\"schema\":${t.input_schema}}")?
@@ -258,11 +258,11 @@ priv fn run(mut c: bloody_mcp.http.Client, scenario: str, context: str) needs { 
             }
         },
         "http-standard-headers" => {
-            let tools: bloody_mcp.Tool.Page = c.list_tools()?
+            let tools: bloody.Tool.Page = c.list_tools()?
             if tools.tools.get_cloned(0) is .Some(t) { let _ = c.call_tool(t.name, "{}")? }
-            let resources: bloody_mcp.Resource.Page = c.list_resources()?
+            let resources: bloody.Resource.Page = c.list_resources()?
             if resources.resources.get_cloned(0) is .Some(r) { let _ = c.read_resource(r.uri)? }
-            let prompts: bloody_mcp.Prompt.Page = c.list_prompts()?
+            let prompts: bloody.Prompt.Page = c.list_prompts()?
             if prompts.prompts.get_cloned(0) is .Some(p) { let _ = c.get_prompt(p.name)? }
         },
         "http-custom-headers" => {
@@ -275,7 +275,7 @@ priv fn run(mut c: bloody_mcp.http.Client, scenario: str, context: str) needs { 
             }
         },
         "http-invalid-tool-headers" => {
-            let tools: bloody_mcp.Tool.Page = c.list_tools()?
+            let tools: bloody.Tool.Page = c.list_tools()?
             for t in tools.tools {
                 let _ = c.call_tool(t.name, r#"{"region":"us-west1"}"#)?
             }
@@ -284,7 +284,7 @@ priv fn run(mut c: bloody_mcp.http.Client, scenario: str, context: str) needs { 
             let _ = c.list_tools()?
             let _ = c.call_tool("test-tool", "{}")?
         } else {
-            let tools: bloody_mcp.Tool.Page = c.list_tools()?
+            let tools: bloody.Tool.Page = c.list_tools()?
             if tools.tools.get_cloned(0) is .Some(t) { let _ = c.call_tool(t.name, r#"{"a":2,"b":3}"#)? }
         },
     }

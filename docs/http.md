@@ -1,20 +1,20 @@
 # HTTP and authorization
 
-`bloody_mcp.http` implements the 2026-07-28 Streamable HTTP transport. The protocol is stateless: each JSON-RPC message is its own `POST`, and there are no sessions or `Mcp-Session-Id`.
+`bloody.http` implements the 2026-07-28 Streamable HTTP transport. The protocol is stateless: each JSON-RPC message is its own `POST`, and there are no sessions or `Mcp-Session-Id`.
 
 ## Serving
 
 This serves the README's [`Weather` handler](../README.md#quick-start) at `http://127.0.0.1:8000/mcp`:
 
 ```rust
-pub fn main() needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, bloody_mcp.http.Hooks } fails { std.sys.IoError } {
-    provide { std.tasks.PoolTasks, Weather } { bloody_mcp.http.serve(8000)? }
+pub fn main() needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, bloody.http.Hooks } fails { std.sys.IoError } {
+    provide { std.tasks.PoolTasks, Weather } { bloody.http.serve(8000)? }
 }
 ```
 
-The function that calls `serve` lists `bloody_mcp.http.Hooks` in its `needs`. The program root fills it with `Hooks.None` unless an extension, such as events, provides its own.
+The function that calls `serve` lists `bloody.http.Hooks` in its `needs`. The program root fills it with `Hooks.None` unless an extension, such as events, provides its own.
 
-`serve` listens on loopback and answers `POST /mcp`. Pass `bloody_mcp.http.Options` to change it:
+`serve` listens on loopback and answers `POST /mcp`. Pass `bloody.http.Options` to change it:
 
 | Field | Default | Meaning |
 |---|---|---|
@@ -24,12 +24,12 @@ The function that calls `serve` lists `bloody_mcp.http.Hooks` in its `needs`. Th
 | `allowed_origins` | none | Browser origins allowed besides loopback ones. Any other `Origin` gets `403`, which blocks DNS rebinding. The endpoint sends no CORS headers, so a page on another origin needs a proxy that adds them. |
 | `auth` | none | Require bearer tokens (below). |
 | `threads` | 1 | Threads that accept connections (below). |
-| `workers` | 16 | Requests each server thread runs at once on worker tasks, up to `bloody_mcp.http.MAX_WORKERS`. `0` runs handlers on the server thread (below). |
+| `workers` | 16 | Requests each server thread runs at once on worker tasks, up to `bloody.http.MAX_WORKERS`. `0` runs handlers on the server thread (below). |
 
 A server for other machines sets both `address` and `allowed_hosts`:
 
 ```rust
-bloody_mcp.http.serve(8000, bloody_mcp.http.Options { address: "0.0.0.0", allowed_hosts: ["mcp.example.com"] })?
+bloody.http.serve(8000, bloody.http.Options { address: "0.0.0.0", allowed_hosts: ["mcp.example.com"] })?
 ```
 
 The HTTP client is stricter about where it connects: it allows plain `http://` and private addresses only for a loopback URL ([Clients](clients.md#over-http)).
@@ -50,7 +50,7 @@ It suits servers whose handlers return quickly.
 To use every core, set `threads`:
 
 ```rust
-provide { std.tasks.PoolTasks, Notes } { bloody_mcp.http.serve(8000, bloody_mcp.http.Options { threads: std.tasks.Tasks.width() })? }
+provide { std.tasks.PoolTasks, Notes } { bloody.http.serve(8000, bloody.http.Options { threads: std.tasks.Tasks.width() })? }
 ```
 
 Each thread accepts its own connections on the same port (`SO_REUSEPORT`). All of them call the same handler, so a handler layer may keep state only in `std.sync` types such as `Mutex`.
@@ -59,17 +59,17 @@ A change notification reaches listen streams on the same thread at once. It reac
 
 ### In your own server
 
-To serve MCP next to your own pages, provide the `bloody_mcp.http.Endpoint` layer in your `http` server and send it the requests for its path. With `workers: 0` it runs handlers on the server thread, so it needs no worker lane and leaves yours free for other routes:
+To serve MCP next to your own pages, provide the `bloody.http.Endpoint` layer in your `http` server and send it the requests for its path. With `workers: 0` it runs handlers on the server thread, so it needs no worker lane and leaves yours free for other routes:
 
 ```rust
 provide {
     Notes,
-    bloody_mcp.http.Hooks.None,
-    bloody_mcp.http.Tokens.None,
-    bloody_mcp.http.Fanout.None,
-    bloody_mcp.http.Listeners.Local,
-    bloody_mcp.http.Runner.Pool,
-    bloody_mcp.http.Endpoint(bloody_mcp.http.Options { workers: 0, allowed_hosts: ["mcp.example.com"] }),
+    bloody.http.Hooks.None,
+    bloody.http.Tokens.None,
+    bloody.http.Fanout.None,
+    bloody.http.Listeners.Local,
+    bloody.http.Runner.Pool,
+    bloody.http.Endpoint(bloody.http.Options { workers: 0, allowed_hosts: ["mcp.example.com"] }),
     http.WorkerLane.None,
     http.PipeLane.None,
     http.Ticker.None,
@@ -82,14 +82,14 @@ The function needs `http.SseHub`; provide `http.SseHub.Memory(http.SseHubConfig 
 
 To run handlers on workers instead:
 
-1. Provide `bloody_mcp.http.Lane(options)` as the `http.WorkerLane`.
-2. Fork `bloody_mcp.http.run_requests(options)` in the same scope as the server.
-3. Provide `bloody_mcp.http.HangUps` around the `http.serve_exchange` call. Without it, a client that hangs up doesn't cancel its request.
-4. Call `bloody_mcp.http.stop_requests()` when the server returns, so the workers end.
+1. Provide `bloody.http.Lane(options)` as the `http.WorkerLane`.
+2. Fork `bloody.http.run_requests(options)` in the same scope as the server.
+3. Provide `bloody.http.HangUps` around the `http.serve_exchange` call. Without it, a client that hangs up doesn't cancel its request.
+4. Call `bloody.http.stop_requests()` when the server returns, so the workers end.
 
-`Handler.watch` runs only if you also fork `bloody_mcp.watch_changes`.
+`Handler.watch` runs only if you also fork `bloody.watch_changes`.
 
-`bloody_mcp.http.answer` answers a single request body without a server, which is how the tests drive it.
+`bloody.http.answer` answers a single request body without a server, which is how the tests drive it.
 
 ## What the endpoint checks
 
@@ -118,14 +118,14 @@ Header values must be printable ASCII. Anything else arrives base64-encoded as `
 
 | Limit | Value | What happens past it |
 |---|---|---|
-| `bloody_mcp.stdio.MAX_LINE_BYTES`, one stdio line, both sides | 16 MiB | the connection ends with an `Invalid` I/O error |
-| `bloody_mcp.http.MAX_JSON_BODY`, a JSON response the HTTP client reads | 16 MiB | the request fails with `PayloadTooLarge` |
+| `bloody.stdio.MAX_LINE_BYTES`, one stdio line, both sides | 16 MiB | the connection ends with an `Invalid` I/O error |
+| `bloody.http.MAX_JSON_BODY`, a JSON response the HTTP client reads | 16 MiB | the request fails with `PayloadTooLarge` |
 | A response from an authorization server | 1 MiB | authorization fails |
-| `bloody_mcp.MAX_ARGUMENTS`, arguments to `prompts/get` or `completion/complete` | 256 | `-32602` Invalid params |
-| `bloody_mcp.MAX_INPUT_ROUNDS`, `input_required` rounds per request | 10 | the client gives up |
+| `bloody.MAX_ARGUMENTS`, arguments to `prompts/get` or `completion/complete` | 256 | `-32602` Invalid params |
+| `bloody.MAX_INPUT_ROUNDS`, `input_required` rounds per request | 10 | the client gives up |
 | Requests waiting for a worker, per server thread | 64 requests or 64 MiB | `503` with `Retry-After` |
-| `bloody_mcp.MAX_RESOURCE_SUBSCRIPTIONS`, resource URIs in one `subscriptions/listen` | 256 | `-32602` Invalid params |
-| `bloody_mcp.STATE_TTL`, how long sealed `requestState` stays valid | 10 minutes | `-32602` Invalid params |
+| `bloody.MAX_RESOURCE_SUBSCRIPTIONS`, resource URIs in one `subscriptions/listen` | 256 | `-32602` Invalid params |
+| `bloody.STATE_TTL`, how long sealed `requestState` stays valid | 10 minutes | `-32602` Invalid params |
 
 ## Responses
 
@@ -147,14 +147,14 @@ The SDK checks access tokens. It doesn't issue them, so you also need an OAuth a
 Set `auth` and call `serve_authorized` to require an OAuth access token on every request:
 
 ```rust
-let auth = bloody_mcp.http.Auth {
+let auth = bloody.http.Auth {
     resource: "https://notes.example.com/mcp",
     authorization_servers: ["https://auth.example.com"],
     scopes_supported: ["notes:read", "notes:write"],
     required_scopes: ["notes:read"],
 }
 provide { std.tasks.PoolTasks, Notes, CheckTokens } {
-    bloody_mcp.http.serve_authorized(8000, bloody_mcp.http.Options { auth: .Some(auth) })?
+    bloody.http.serve_authorized(8000, bloody.http.Options { auth: .Some(auth) })?
 }
 ```
 
@@ -176,13 +176,13 @@ scope_hierarchy: [("notes:admin", ["notes:read", "notes:write"])],
 
 When the token behind a `subscriptions/listen` stream expires, the client gets the final response to that request and no more notifications.
 
-Tokens are checked by the `bloody_mcp.http.Tokens` service. Implement it to introspect the token at your authorization server or to verify a signed JWT:
+Tokens are checked by the `bloody.http.Tokens` service. Implement it to introspect the token at your authorization server or to verify a signed JWT:
 
 ```rust
-priv layer CheckTokens: bloody_mcp.http.Tokens {
-    fn verify(token: str) -> bloody_mcp.AuthInfo fails { bloody_mcp.http.Tokens.Error } {
+priv layer CheckTokens: bloody.http.Tokens {
+    fn verify(token: str) -> bloody.AuthInfo fails { bloody.http.Tokens.Error } {
         // look the token up
-        bloody_mcp.AuthInfo {
+        bloody.AuthInfo {
             token: token.clone(),
             client_id: "my-app",
             subject: "user-42",
@@ -194,18 +194,18 @@ priv layer CheckTokens: bloody_mcp.http.Tokens {
 }
 ```
 
-The default layer, `bloody_mcp.http.Tokens.None`, refuses every token. A handler reads the verified token with `ctx.auth_info()`.
+The default layer, `bloody.http.Tokens.None`, refuses every token. A handler reads the verified token with `ctx.auth_info()`.
 
-If your authorization server issues JWT access tokens (RFC 9068), `bloody_mcp.http.Tokens.Jwt` checks them against the keys it publishes:
+If your authorization server issues JWT access tokens (RFC 9068), `bloody.http.Tokens.Jwt` checks them against the keys it publishes:
 
 ```rust
-let trust = bloody_mcp.http.Trust {
+let trust = bloody.http.Trust {
     issuer: "https://auth.example.com",
     audience: "https://notes.example.com/mcp",
-    keys: bloody_mcp.http.KeySet.fetch("https://auth.example.com/.well-known/jwks.json")?,
+    keys: bloody.http.KeySet.fetch("https://auth.example.com/.well-known/jwks.json")?,
 }
-provide { std.tasks.PoolTasks, Notes, bloody_mcp.http.Tokens.Jwt(trust) } {
-    bloody_mcp.http.serve_authorized(8000, bloody_mcp.http.Options { auth: .Some(auth) })?
+provide { std.tasks.PoolTasks, Notes, bloody.http.Tokens.Jwt(trust) } {
+    bloody.http.serve_authorized(8000, bloody.http.Options { auth: .Some(auth) })?
 }
 ```
 
@@ -235,17 +235,17 @@ It accepts ES256, ES384, RS256 to RS512 and PS256 to PS512 signatures. It refuse
 If a read fails, it keeps the keys it has. Tell it where to read them in a `KeySource` layer:
 
 ```rust
-priv layer Published: bloody_mcp.http.KeySource needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots } {
-    fn read() -> bloody_mcp.http.KeySet fails { jsonrpc.Error, http.ClientError } {
+priv layer Published: bloody.http.KeySource needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots } {
+    fn read() -> bloody.http.KeySet fails { jsonrpc.Error, http.ClientError } {
         provide { http.tls.Live, http.DnsLookup } {
-            bloody_mcp.http.KeySet.fetch("https://auth.example.com/.well-known/jwks.json", std.time.seconds(5))?
+            bloody.http.KeySet.fetch("https://auth.example.com/.well-known/jwks.json", std.time.seconds(5))?
         }
     }
 }
 
 provide { std.tasks.PoolTasks, Notes, Published } {
-    provide { bloody_mcp.http.Tokens.RotatingJwt(trust) } {
-        bloody_mcp.http.serve_authorized(8000, bloody_mcp.http.Options { auth: .Some(auth) })?
+    provide { bloody.http.Tokens.RotatingJwt(trust) } {
+        bloody.http.serve_authorized(8000, bloody.http.Options { auth: .Some(auth) })?
     }
 }
 ```

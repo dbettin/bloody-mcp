@@ -3,8 +3,8 @@ Package {
     version: "0.1.0"
     entry: "stdio_client.main"
     deps: [
-        Dep { name: "bloody_mcp" }
-        Dep { name: "bloody_mcp.stdio", caps: [.Clock, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "bloody" }
+        Dep { name: "bloody.stdio", caps: [.Clock, .Process, .Random, .Scheduler, .Stdio] }
         Dep { name: "jsonrpc", source: .Blood }
     ]
 }

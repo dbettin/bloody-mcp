@@ -1,0 +1,64 @@
+/// The `2027-03-30` revision on Streamable HTTP: the `Mcp-Version-Tag` header (SEP-3681).
+///
+/// Put [[VersionTags]] above `bloody.http.Endpoint`. At `2027-03-30` it refuses a request whose
+/// `Mcp-Version-Tag` header is malformed, appears without the `_meta` tag, or differs from it,
+/// with `400` and HeaderMismatch (`-32020`), and sends a version tag refusal (`-32030`) with
+/// `409 Conflict`. Requests at earlier revisions pass through unchanged.
+namespace bloody.preview
+
+/// The header that mirrors a request's version tag.
+pub const VERSION_TAG_HEADER: str = "Mcp-Version-Tag"
+
+/// Why the `Mcp-Version-Tag` header `header` doesn't match the request body `body`, or `.None`
+/// when it does or the request isn't at `2027-03-30`.
+pub fn version_tag_header_mismatch(body: [u8], header: Option<str>) -> Option<str> {
+    let .Some(head) = bloody.peek_request(body) else { return .None }
+    if head.version != .Some(PROTOCOL_VERSION) { return .None }
+    let params: str = try { std.text.from_utf8_lossy(std.json.Cursor.new(body).field("params")?.raw()?) } catch { std.json.Bad { .. } => "{}" }
+    let pinned: Option<str> = try { pinned_tag(params)? } catch { jsonrpc.RpcError { .. } => return .Some("Header mismatch: the body's $META_VERSION_TAG is not a valid version tag") }
+    match (header, pinned) {
+        (.None, .None) => .None,
+        (.Some(_), .None) => .Some("Header mismatch: $VERSION_TAG_HEADER header has no $META_VERSION_TAG in the body"),
+        (.None, .Some(_)) => .Some("Header mismatch: missing $VERSION_TAG_HEADER header"),
+        (.Some(h), .Some(t)) => {
+            if !is_version_tag(h) { return .Some("Header mismatch: $VERSION_TAG_HEADER header value is not a single valid version tag") }
+            if h != t { return .Some("Header mismatch: $VERSION_TAG_HEADER header value '$h' does not match body value '$t'") }
+            .None
+        },
+    }
+}
+
+/// Checks `Mcp-Version-Tag` on `POST`s to the MCP endpoint at `path` (`/mcp` by default), and
+/// answers version tag refusals with `409`, above the `http.Exchange` below.
+pub layer VersionTags(path: str): http.Exchange needs { http.Exchange } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.Exchange.routes(mut b)?
+    }
+
+    fn check_head(meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
+        http.Exchange.check_head(meta, req)
+    }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
+        if std.text.from_utf8_lossy(req.path()) != path || !(req.method() is http.Method.Post) { return http.Exchange.handle(meta, mut req, body) }
+        let payload: [u8] = req.body_bytes()
+        if version_tag_header_mismatch(payload, req.header(VERSION_TAG_HEADER)) is .Some(message) {
+            let id: jsonrpc.Id = if bloody.peek_request(payload) is .Some(head) && head.id is .Some(i) { i } else { jsonrpc.Id.Null }
+            let out: std.bytes.Bytes = std.bytes.Bytes.new()
+            jsonrpc.encode_error_into(id, jsonrpc.RpcError.new(bloody.ERR_HEADER_MISMATCH, message), mut out)
+            return http.Outcome.Reply(http.Response.text(400, out.to_str() ?? "").with_header("Content-Type", "application/json"))
+        }
+        match http.Exchange.handle(meta, mut req, body) {
+            http.Outcome.Reply(res) => http.Outcome.Reply(conflict_status(res)),
+            other => other,
+        }
+    }
+    ..
+}
+
+/// `res` with status `409` when it carries a version tag refusal, as SEP-3681 asks of HTTP.
+priv fn conflict_status(move res: http.Response) -> http.Response {
+    let http.Body.Text(text) = res.body else { return res }
+    let code: Option<i64> = try { std.json.Cursor.new(text).field("error")?.opt_i64("code")? } catch { std.json.Bad { .. } => .None }
+    if code == .Some(ERR_VERSION_TAG_MISMATCH.to_i64()) { http.Response { status: 409, ..res } } else { res }
+}

@@ -2,36 +2,36 @@
 
 ## Unit tests
 
-`bloody_mcp.handle` answers one JSON-RPC message, so a server can be tested without a transport:
+`bloody.handle` answers one JSON-RPC message, so a server can be tested without a transport:
 
 ```rust
 test "add sums its arguments" {
     let request: str = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"add","arguments":{"a":40,"b":2},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
     provide { Notes } {
         let out = std.bytes.Bytes.new()
-        let _ = bloody_mcp.handle(std.bytes.of_str(request), mut out)
+        let _ = bloody.handle(std.bytes.of_str(request), mut out)
         assert out.to_str()?.contains("\"text\":\"42\"")
     }
 }
 ```
 
-For HTTP, `bloody_mcp.http.answer(body, headers, options)` returns the status, content type and body the endpoint would send.
+For HTTP, `bloody.http.answer(body, headers, options)` returns the status, content type and body the endpoint would send.
 
-For a client, implement `bloody_mcp.Transport` (`send` and `receive`) over a list of canned replies. `pkg/bloody_mcp/client_tests.blood` does this.
+For a client, implement `bloody.Transport` (`send` and `receive`) over a list of canned replies. `pkg/bloody/client_tests.blood` does this.
 
-`bloody_mcp.audit_tools(tools)` lists what breaks the spec's rules for a tool list:
+`bloody.audit_tools(tools)` lists what breaks the spec's rules for a tool list:
 
 - bad or repeated names
 - schemas or `meta` that aren't JSON objects
 
-`bloody_mcp.http.audit_tools` also checks `x-mcp-header` annotations. A server without `bloody_mcp.http` uses `bloody_mcp.audit_tools`. Put one in a test over your handler's tools:
+`bloody.http.audit_tools` also checks `x-mcp-header` annotations. A server without `bloody.http` uses `bloody.audit_tools`. Put one in a test over your handler's tools:
 
 ```rust
 test "our tools pass the audit" {
     provide { Notes } {
-        let ctx = bloody_mcp.Context.new()
+        let ctx = bloody.Context.new()
         defer ctx.close()
-        assert bloody_mcp.http.audit_tools(bloody_mcp.Handler.list_tools(.None, mut ctx)?.tools).is_empty()
+        assert bloody.http.audit_tools(bloody.Handler.list_tools(.None, mut ctx)?.tools).is_empty()
     }
 }
 ```

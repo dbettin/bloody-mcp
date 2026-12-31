@@ -86,39 +86,39 @@ This one uses Bloody MCP:
 ```rust
 namespace greet
 
-@derive(std.Json, bloody_mcp.Args)
+@derive(std.Json, bloody.Args)
 priv struct GreetArgs {
     /// Who to greet.
     name: str
     times: u8
 }
 
-priv layer Greet: bloody_mcp.Handler {
-    fn info() -> bloody_mcp.ServerInfo {
-        bloody_mcp.ServerInfo.new("greet", "0.1.0").with_tools()
+priv layer Greet: bloody.Handler {
+    fn info() -> bloody.ServerInfo {
+        bloody.ServerInfo.new("greet", "0.1.0").with_tools()
     }
 
     fn list_tools(
         _cursor: Option<str>,
-        mut _ctx: bloody_mcp.Context,
-    ) -> bloody_mcp.Tool.Page fails { jsonrpc.RpcError } {
-        bloody_mcp.Tool.Page {
-            tools: [bloody_mcp.Tool.from_args<GreetArgs>("greet", "Say hello.")],
+        mut _ctx: bloody.Context,
+    ) -> bloody.Tool.Page fails { jsonrpc.RpcError } {
+        bloody.Tool.Page {
+            tools: [bloody.Tool.from_args<GreetArgs>("greet", "Say hello.")],
         }
     }
 
     fn call_tool(
-        call: bloody_mcp.Tool.Call,
-        mut _ctx: bloody_mcp.Context,
-    ) -> bloody_mcp.Tool.Result fails { jsonrpc.RpcError } {
-        if call.name != "greet" { fail bloody_mcp.unknown_tool(call.name) }
+        call: bloody.Tool.Call,
+        mut _ctx: bloody.Context,
+    ) -> bloody.Tool.Result fails { jsonrpc.RpcError } {
+        if call.name != "greet" { fail bloody.unknown_tool(call.name) }
         let args = call.input<GreetArgs>()?
-        bloody_mcp.Tool.Result.text("Hello, ${args.name}! x${args.times}")
+        bloody.Tool.Result.text("Hello, ${args.name}! x${args.times}")
     }
 }
 
 pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
-    provide { std.tasks.PoolTasks, Greet } { bloody_mcp.stdio.serve()? }
+    provide { std.tasks.PoolTasks, Greet } { bloody.stdio.serve()? }
 }
 ```
 
@@ -133,7 +133,7 @@ Both servers got the same calls. ERROR marks a tool error, which the model reads
 | An extra argument, `x` | ERROR ``field `x`: expected a known field, found Token.Str at byte 24`` | Ignores `x` and greets Ada |
 | `initialize` for 2025-11-25 | Starts a session | Refuses with `-32022` |
 
-Both turn the `///` comment into the argument's description. Blood's schema also gives the range of a `u8`, 0 to 255. Bloody MCP's gives only the minimum unless you add `@bloody_mcp.Args(maximum: 255)`.
+Both turn the `///` comment into the argument's description. Blood's schema also gives the range of a `u8`, 0 to 255. Bloody MCP's gives only the minimum unless you add `@bloody.Args(maximum: 255)`.
 
 ## Feature by feature
 
@@ -141,7 +141,7 @@ Both turn the `///` comment into the argument's description. Blood's schema also
 |---|---|---|
 | Spec versions, server | 2025-06-18, 2025-11-25 and 2026-07-28 | 2026-07-28 |
 | Spec versions, client | Those, plus 2024-11-05 and 2025-03-26 | 2026-07-28 |
-| Next revision | No | Two changes from 2027-03-30, in `bloody_mcp.preview` |
+| Next revision | No | Two changes from 2027-03-30, in `bloody.preview` |
 | Transports | stdio and Streamable HTTP | stdio and Streamable HTTP |
 | Writing a server | `mcp.Session` returns events and your loop replies | You write a `Handler` layer, and other layers can wrap it |
 | Several requests at once | Your loop gets one event at a time and can reply later, in any order | Runs on `std.tasks` |

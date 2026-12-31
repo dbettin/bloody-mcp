@@ -1,0 +1,12 @@
+/// `bloody.ext.cards`: preview support for Server Cards (SEP-2127, extension
+/// `io.modelcontextprotocol/server-card`). It serves a server's card at `<MCP URL>/server-card`
+/// and an AI Catalog at `/.well-known/ai-catalog.json`, and fetches both on the client side. The
+/// extension may still change; add this package only to opt in.
+Package {
+    name: "bloody.ext.cards"
+    deps: [
+        Dep { name: "bloody", caps: [.Clock, .Random, .Scheduler] }
+        Dep { name: "jsonrpc", source: .Blood }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

@@ -1,0 +1,735 @@
+/// Model Context Protocol wire types, following the 2026-07-28 schema
+/// (`schema/2026-07-28/schema.ts` in modelcontextprotocol/modelcontextprotocol).
+///
+/// Every type derives `std.Json` with the spec's camelCase keys. Optional members are `Option`
+/// or `omit_empty`, so they are left out of the JSON when unset. Members that hold arbitrary
+/// JSON (schemas, tool arguments, structured content) are `raw: true` strings: they carry one
+/// complete JSON value as text, written unquoted.
+///
+/// The dispatcher adds the `resultType` member every modern result carries and names the server
+/// in its `_meta`, next to anything a handler puts in `meta`.
+namespace bloody
+
+/// The protocol revision this SDK speaks: the stateless revision, with no `initialize`
+/// handshake. Every request carries its version in `_meta`. Earlier revisions are not supported.
+pub const LATEST_PROTOCOL_VERSION: str = "2026-07-28"
+
+/// `_meta` key carrying a request's protocol version.
+pub const META_PROTOCOL_VERSION: str = "io.modelcontextprotocol/protocolVersion"
+/// `_meta` key carrying a request's client capabilities.
+pub const META_CLIENT_CAPABILITIES: str = "io.modelcontextprotocol/clientCapabilities"
+/// `_meta` key carrying the client's identity.
+pub const META_CLIENT_INFO: str = "io.modelcontextprotocol/clientInfo"
+/// `_meta` key carrying the server's identity on results.
+pub const META_SERVER_INFO: str = "io.modelcontextprotocol/serverInfo"
+
+/// The header mirrors of request fields on Streamable HTTP don't match the body.
+pub const ERR_HEADER_MISMATCH: i32 = -32020
+/// The server needs a client capability the request did not declare.
+pub const ERR_MISSING_REQUIRED_CLIENT_CAPABILITY: i32 = -32021
+/// The server does not support the request's protocol version.
+pub const ERR_UNSUPPORTED_PROTOCOL_VERSION: i32 = -32022
+
+// ---------------------------------------------------------------------------------------------
+// Identity and capabilities
+// ---------------------------------------------------------------------------------------------
+
+/// An image a client can show for a server, tool, resource or prompt.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct Icon {
+    /// An `https:` or `data:` URI.
+    pub src: str
+    @std.Json(omit_empty: true)
+    pub mime_type: Option<str> = .None
+    /// Sizes it suits, such as `48x48`, or `any`.
+    @std.Json(omit_empty: true)
+    pub sizes: Vec<str> = []
+    /// The background it is drawn for.
+    @std.Json(omit_empty: true)
+    pub theme: Option<Icon.Theme> = .None
+}
+
+/// The background an [[Icon]] is drawn for.
+@derive(std.Json, Copy, Eq, Show)
+@std.Json(rename_all: "lowercase")
+pub enum Icon.Theme {
+    Light
+    Dark
+}
+
+/// Identifies an MCP client or server (`Implementation` in the schema).
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct Implementation {
+    pub name: str
+    pub version: str
+    @std.Json(omit_empty: true)
+    pub title: Option<str> = .None
+    @std.Json(omit_empty: true)
+    pub description: Option<str> = .None
+    @std.Json(omit_empty: true)
+    pub website_url: Option<str> = .None
+    @std.Json(omit_empty: true)
+    pub icons: Vec<Icon> = []
+}
+
+/// Whether the server tells subscribed clients when a list changes.
+@derive(std.Json, Copy, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct ListChanged {
+    @std.Json(omit_empty: true)
+    pub list_changed: Option<bool> = .None
+}
+
+/// The `resources` server capability.
+@derive(std.Json, Copy, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct ResourcesCapability {
+    @std.Json(omit_empty: true)
+    pub subscribe: Option<bool> = .None
+    @std.Json(omit_empty: true)
+    pub list_changed: Option<bool> = .None
+}
+
+/// What a server offers. A present member (even `{}`) means the server supports that feature.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct ServerCapabilities {
+    @std.Json(omit_empty: true)
+    pub tools: Option<ListChanged> = .None
+    @std.Json(omit_empty: true)
+    pub resources: Option<ResourcesCapability> = .None
+    @std.Json(omit_empty: true)
+    pub prompts: Option<ListChanged> = .None
+    /// Any JSON object, written as-is; empty means absent.
+    @std.Json(raw: true, omit_empty: true)
+    pub completions: str = ""
+    /// `{}` when the server sends log messages (deprecated in 2026-07-28); empty means absent.
+    @std.Json(raw: true, omit_empty: true)
+    pub logging: str = ""
+    /// Any JSON object of extension identifiers to settings; empty means absent.
+    @std.Json(raw: true, omit_empty: true)
+    pub extensions: str = ""
+    /// Any JSON object of non-standard capabilities; empty means absent.
+    @std.Json(raw: true, omit_empty: true)
+    pub experimental: str = ""
+}
+
+/// What a server reports about itself in `server/discover`.
+pub struct ServerInfo {
+    pub implementation: Implementation
+    pub capabilities: ServerCapabilities = ServerCapabilities {}
+    /// Guidance for the model on how to use this server, such as text for a system prompt.
+    pub instructions: Option<str> = .None
+}
+
+/// A server called `name` at `version` that offers nothing yet: add what it has with the
+/// `with_*` functions.
+pub fn ServerInfo.new(name: str, version: str) -> ServerInfo {
+    ServerInfo { implementation: Implementation { name: name.clone(), version: version.clone() } }
+}
+
+/// The server, offering tools.
+pub fn ServerInfo.with_tools(move s: ServerInfo) -> ServerInfo {
+    ServerInfo { capabilities: ServerCapabilities { tools: .Some(ListChanged {}), ..s.capabilities.clone() }, ..s }
+}
+
+/// The server, offering resources.
+pub fn ServerInfo.with_resources(move s: ServerInfo) -> ServerInfo {
+    ServerInfo { capabilities: ServerCapabilities { resources: .Some(ResourcesCapability {}), ..s.capabilities.clone() }, ..s }
+}
+
+/// The server, offering prompts.
+pub fn ServerInfo.with_prompts(move s: ServerInfo) -> ServerInfo {
+    ServerInfo { capabilities: ServerCapabilities { prompts: .Some(ListChanged {}), ..s.capabilities.clone() }, ..s }
+}
+
+/// The server, completing prompt and resource template arguments with [[Handler.complete]].
+pub fn ServerInfo.with_completions(move s: ServerInfo) -> ServerInfo {
+    ServerInfo { capabilities: ServerCapabilities { completions: "{}", ..s.capabilities.clone() }, ..s }
+}
+
+/// The server, offering the extension `id` with `settings` (a JSON object), next to those it
+/// already offers. Answer the extension's methods in [[Handler.extension_request]].
+pub fn ServerInfo.with_extension(move s: ServerInfo, id: str, settings: str = "{}") -> ServerInfo {
+    let entry: str = "${std.json.encode(id)}:$settings"
+    let others: str = s.capabilities.extensions.trim().clone()
+    let extensions: str = if others.is_empty() || others == "{}" { "{$entry}" } else { "{$entry,${others[1..]}" }
+    ServerInfo { capabilities: ServerCapabilities { extensions, ..s.capabilities.clone() }, ..s }
+}
+
+/// The server, promising to tell listening clients when the tools, prompts and resources it
+/// offers so far change. Without it, clients don't hear of `ctx.tools_changed()`,
+/// [[Watch.announce]] and the like.
+pub fn ServerInfo.with_change_notifications(move s: ServerInfo) -> ServerInfo {
+    let c: ServerCapabilities = s.capabilities.clone()
+    let listed: ListChanged = ListChanged { list_changed: .Some(true) }
+    let capabilities: ServerCapabilities = ServerCapabilities {
+        tools: if c.tools.is_some() { .Some(listed) } else { .None },
+        prompts: if c.prompts.is_some() { .Some(listed) } else { .None },
+        resources: if c.resources.is_some() { .Some(ResourcesCapability { subscribe: .Some(true), list_changed: .Some(true) }) } else { .None },
+        ..c
+    }
+    ServerInfo { capabilities, ..s }
+}
+
+/// The server, with guidance for the model on how to use it.
+pub fn ServerInfo.with_instructions(move s: ServerInfo, text: str) -> ServerInfo {
+    ServerInfo { instructions: .Some(text.clone()), ..s }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Content
+// ---------------------------------------------------------------------------------------------
+
+/// Who a prompt message comes from.
+@derive(std.Json, Copy, Eq, Show)
+@std.Json(rename_all: "lowercase")
+pub enum Role {
+    User
+    Assistant
+}
+
+/// Hints about how a client should use a piece of content.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct Annotations {
+    @std.Json(omit_empty: true)
+    pub audience: Vec<Role> = []
+    @std.Json(omit_empty: true)
+    pub priority: Option<f64> = .None
+    @std.Json(omit_empty: true)
+    pub last_modified: Option<str> = .None
+}
+
+/// The contents of a resource: `text` for text, `blob` (base64) for binary data.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct Resource.Contents {
+    pub uri: str
+    @std.Json(omit_empty: true)
+    pub mime_type: Option<str> = .None
+    @std.Json(omit_empty: true)
+    pub text: Option<str> = .None
+    @std.Json(omit_empty: true)
+    pub blob: Option<str> = .None
+    /// `_meta` as a JSON object, written as-is; empty means absent.
+    @std.Json(rename: "_meta", raw: true, omit_empty: true)
+    pub meta: str = ""
+}
+
+/// Text contents of the resource at `uri`.
+pub fn Resource.Contents.text(move uri: str, move text: str) -> Resource.Contents {
+    Resource.Contents { uri, mime_type: .Some("text/plain"), text: .Some(text) }
+}
+
+/// One block of content in a tool result or prompt message (`ContentBlock` in the schema).
+@derive(std.Json, Eq, Show)
+@std.Json(tag: "type", rename_all: "snake_case")
+pub enum Content {
+    Text {
+        text: str
+        @std.Json(omit_empty: true)
+        annotations: Option<Annotations> = .None
+        @std.Json(rename: "_meta", raw: true, omit_empty: true)
+        meta: str = ""
+    }
+    Image {
+        /// Base64-encoded image data.
+        data: str
+        @std.Json(rename: "mimeType")
+        mime_type: str
+        @std.Json(omit_empty: true)
+        annotations: Option<Annotations> = .None
+        @std.Json(rename: "_meta", raw: true, omit_empty: true)
+        meta: str = ""
+    }
+    Audio {
+        /// Base64-encoded audio data.
+        data: str
+        @std.Json(rename: "mimeType")
+        mime_type: str
+        @std.Json(omit_empty: true)
+        annotations: Option<Annotations> = .None
+        @std.Json(rename: "_meta", raw: true, omit_empty: true)
+        meta: str = ""
+    }
+    ResourceLink {
+        uri: str
+        name: str
+        @std.Json(omit_empty: true)
+        title: Option<str> = .None
+        @std.Json(omit_empty: true)
+        description: Option<str> = .None
+        @std.Json(rename: "mimeType", omit_empty: true)
+        mime_type: Option<str> = .None
+        @std.Json(omit_empty: true)
+        annotations: Option<Annotations> = .None
+        @std.Json(rename: "_meta", raw: true, omit_empty: true)
+        meta: str = ""
+        @std.Json(omit_empty: true)
+        size: Option<u64> = .None
+        @std.Json(omit_empty: true)
+        icons: Vec<Icon> = []
+    }
+    Resource {
+        resource: Resource.Contents
+        @std.Json(omit_empty: true)
+        annotations: Option<Annotations> = .None
+        @std.Json(rename: "_meta", raw: true, omit_empty: true)
+        meta: str = ""
+    }
+}
+
+/// A text content block.
+pub fn Content.text(move text: str) -> Content {
+    Content.Text { text }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Tools
+// ---------------------------------------------------------------------------------------------
+
+/// Hints about a tool's behavior. Clients must not trust them from untrusted servers.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct Tool.Annotations {
+    @std.Json(omit_empty: true)
+    pub title: Option<str> = .None
+    @std.Json(omit_empty: true)
+    pub read_only_hint: Option<bool> = .None
+    @std.Json(omit_empty: true)
+    pub destructive_hint: Option<bool> = .None
+    @std.Json(omit_empty: true)
+    pub idempotent_hint: Option<bool> = .None
+    @std.Json(omit_empty: true)
+    pub open_world_hint: Option<bool> = .None
+}
+
+/// A tool the client can call.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct Tool {
+    pub name: str
+    @std.Json(omit_empty: true)
+    pub title: Option<str> = .None
+    @std.Json(omit_empty: true)
+    pub description: Option<str> = .None
+    /// JSON Schema (2020-12) for the arguments; its root must have `"type": "object"`.
+    @std.Json(raw: true)
+    pub input_schema: str = "{\"type\":\"object\"}"
+    /// JSON Schema for `structuredContent` in the result; empty means absent.
+    @std.Json(raw: true, omit_empty: true)
+    pub output_schema: str = ""
+    @std.Json(omit_empty: true)
+    pub annotations: Option<Tool.Annotations> = .None
+    /// `_meta` as a JSON object, written as-is; empty means absent.
+    @std.Json(rename: "_meta", raw: true, omit_empty: true)
+    pub meta: str = ""
+    @std.Json(omit_empty: true)
+    pub icons: Vec<Icon> = []
+}
+
+/// A tool named `name` described by `description`, taking arguments that match `input_schema`.
+pub fn Tool.new(name: str, description: str, input_schema: str) -> Tool {
+    Tool { name: name.clone(), description: .Some(description.clone()), input_schema: input_schema.clone() }
+}
+
+/// The parameters of `tools/call`.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct Tool.Call {
+    pub name: str
+    /// The arguments object; empty means none were sent.
+    @std.Json(raw: true, omit_empty: true)
+    pub arguments: str = ""
+}
+
+/// The result of `tools/call`. A tool that fails reports it here with `is_error: .Some(true)`,
+/// so the model sees the error, rather than as a protocol error.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct Tool.Result {
+    /// `_meta` as a JSON object, written as-is; empty means absent.
+    @std.Json(rename: "_meta", raw: true, omit_empty: true)
+    pub meta: str = ""
+    pub content: Vec<Content> = []
+    /// Any JSON value matching the tool's `output_schema`; empty means absent.
+    @std.Json(raw: true, omit_empty: true)
+    pub structured_content: str = ""
+    @std.Json(omit_empty: true)
+    pub is_error: Option<bool> = .None
+}
+
+/// A successful result holding one text block.
+pub fn Tool.Result.text(move text: str) -> Tool.Result {
+    Tool.Result { content: [Content.Text { text }] }
+}
+
+/// A failed result holding one text block that explains the failure to the model.
+pub fn Tool.Result.error(move text: str) -> Tool.Result {
+    Tool.Result { content: [Content.Text { text }], is_error: .Some(true) }
+}
+
+/// A successful result whose structured content is `value`, also given as JSON text for
+/// clients that read only `content`.
+pub fn Tool.Result.json<T: std.Json>(value: T) -> Tool.Result {
+    let text: str = std.json.encode<T>(value)
+    Tool.Result { content: [Content.Text { text: text.clone() }], structured_content: text }
+}
+
+/// The result's text blocks, one per line.
+pub fn Tool.Result.text_content(r: Tool.Result) -> str {
+    let out: str = ""
+    let first: bool = true
+    for c in r.content {
+        if c is .Text { text, .. } {
+            out = if first { text.clone() } else { "$out\n$text" }
+            first = false
+        }
+    }
+    out
+}
+
+/// Who may reuse a cached result.
+@derive(std.Json, Copy, Eq, Show)
+@std.Json(rename_all: "lowercase")
+pub enum CacheScope {
+    /// Only the client that asked.
+    Private
+    /// Any client, through shared caches too.
+    Public
+}
+
+/// The result of `tools/list`.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct Tool.Page {
+    /// `_meta` as a JSON object, written as-is; empty means absent.
+    @std.Json(rename: "_meta", raw: true, omit_empty: true)
+    pub meta: str = ""
+    pub tools: Vec<Tool> = []
+    @std.Json(omit_empty: true)
+    pub next_cursor: Option<str> = .None
+    /// How long, in milliseconds, a client may cache this result.
+    pub ttl_ms: u64 = 0
+    pub cache_scope: CacheScope = .Private
+}
+
+// ---------------------------------------------------------------------------------------------
+// Resources
+// ---------------------------------------------------------------------------------------------
+
+/// A resource the server can read.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct Resource {
+    pub uri: str
+    pub name: str
+    @std.Json(omit_empty: true)
+    pub title: Option<str> = .None
+    @std.Json(omit_empty: true)
+    pub description: Option<str> = .None
+    @std.Json(omit_empty: true)
+    pub mime_type: Option<str> = .None
+    @std.Json(omit_empty: true)
+    pub size: Option<u64> = .None
+    @std.Json(omit_empty: true)
+    pub annotations: Option<Annotations> = .None
+    /// `_meta` as a JSON object, written as-is; empty means absent.
+    @std.Json(rename: "_meta", raw: true, omit_empty: true)
+    pub meta: str = ""
+    @std.Json(omit_empty: true)
+    pub icons: Vec<Icon> = []
+}
+
+/// A family of resources named by an RFC 6570 URI template.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct Resource.Template {
+    pub uri_template: str
+    pub name: str
+    @std.Json(omit_empty: true)
+    pub title: Option<str> = .None
+    @std.Json(omit_empty: true)
+    pub description: Option<str> = .None
+    @std.Json(omit_empty: true)
+    pub mime_type: Option<str> = .None
+    @std.Json(omit_empty: true)
+    pub annotations: Option<Annotations> = .None
+    @std.Json(omit_empty: true)
+    pub icons: Vec<Icon> = []
+    /// `_meta` as a JSON object, written as-is; empty means absent.
+    @std.Json(rename: "_meta", raw: true, omit_empty: true)
+    pub meta: str = ""
+}
+
+/// The result of `resources/list`.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct Resource.Page {
+    /// `_meta` as a JSON object, written as-is; empty means absent.
+    @std.Json(rename: "_meta", raw: true, omit_empty: true)
+    pub meta: str = ""
+    pub resources: Vec<Resource> = []
+    @std.Json(omit_empty: true)
+    pub next_cursor: Option<str> = .None
+    pub ttl_ms: u64 = 0
+    pub cache_scope: CacheScope = .Private
+}
+
+/// The result of `resources/templates/list`.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct Resource.Template.Page {
+    /// `_meta` as a JSON object, written as-is; empty means absent.
+    @std.Json(rename: "_meta", raw: true, omit_empty: true)
+    pub meta: str = ""
+    pub resource_templates: Vec<Resource.Template> = []
+    @std.Json(omit_empty: true)
+    pub next_cursor: Option<str> = .None
+    pub ttl_ms: u64 = 0
+    pub cache_scope: CacheScope = .Private
+}
+
+/// The parameters of `resources/read`.
+@derive(std.Json, Eq, Show)
+pub struct Resource.Read {
+    pub uri: str
+}
+
+/// The result of `resources/read`.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct Resource.Result {
+    /// `_meta` as a JSON object, written as-is; empty means absent.
+    @std.Json(rename: "_meta", raw: true, omit_empty: true)
+    pub meta: str = ""
+    pub contents: Vec<Resource.Contents> = []
+    pub ttl_ms: u64 = 0
+    pub cache_scope: CacheScope = .Private
+}
+
+// ---------------------------------------------------------------------------------------------
+// Prompts
+// ---------------------------------------------------------------------------------------------
+
+/// An argument a prompt template accepts.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct Prompt.Argument {
+    pub name: str
+    @std.Json(omit_empty: true)
+    pub title: Option<str> = .None
+    @std.Json(omit_empty: true)
+    pub description: Option<str> = .None
+    @std.Json(omit_empty: true)
+    pub required: Option<bool> = .None
+}
+
+/// A prompt or prompt template the server offers.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct Prompt {
+    pub name: str
+    @std.Json(omit_empty: true)
+    pub title: Option<str> = .None
+    @std.Json(omit_empty: true)
+    pub description: Option<str> = .None
+    @std.Json(omit_empty: true)
+    pub arguments: Vec<Prompt.Argument> = []
+    @std.Json(omit_empty: true)
+    pub icons: Vec<Icon> = []
+    /// `_meta` as a JSON object, written as-is; empty means absent.
+    @std.Json(rename: "_meta", raw: true, omit_empty: true)
+    pub meta: str = ""
+}
+
+/// The parameters of `prompts/get`.
+@derive(std.Json, Eq, Show)
+pub struct Prompt.Get {
+    pub name: str
+    @std.Json(omit_empty: true)
+    pub arguments: Map<str, str> = Map.new()
+}
+
+/// One message of a prompt.
+@derive(std.Json, Eq, Show)
+pub struct Prompt.Message {
+    pub role: Role
+    pub content: Content
+}
+
+/// A user message holding one text block.
+pub fn Prompt.Message.user(move text: str) -> Prompt.Message {
+    Prompt.Message { role: .User, content: Content.Text { text } }
+}
+
+/// The result of `prompts/get`.
+@derive(std.Json, Eq, Show)
+pub struct Prompt.Result {
+    /// `_meta` as a JSON object, written as-is; empty means absent.
+    @std.Json(rename: "_meta", raw: true, omit_empty: true)
+    pub meta: str = ""
+    @std.Json(omit_empty: true)
+    pub description: Option<str> = .None
+    pub messages: Vec<Prompt.Message> = []
+}
+
+/// The result of `prompts/list`.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct Prompt.Page {
+    /// `_meta` as a JSON object, written as-is; empty means absent.
+    @std.Json(rename: "_meta", raw: true, omit_empty: true)
+    pub meta: str = ""
+    pub prompts: Vec<Prompt> = []
+    @std.Json(omit_empty: true)
+    pub next_cursor: Option<str> = .None
+    pub ttl_ms: u64 = 0
+    pub cache_scope: CacheScope = .Private
+}
+
+// ---------------------------------------------------------------------------------------------
+// Lifecycle
+// ---------------------------------------------------------------------------------------------
+
+/// The parameters of a paginated list request.
+@derive(std.Json, Eq, Show)
+pub struct ListParams {
+    @std.Json(omit_empty: true)
+    pub cursor: Option<str> = .None
+}
+
+/// The result of `server/discover`.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct DiscoverResult {
+    /// `_meta` as a JSON object, written as-is; empty means absent.
+    @std.Json(rename: "_meta", raw: true, omit_empty: true)
+    pub meta: str = ""
+    pub supported_versions: Vec<str> = []
+    pub capabilities: ServerCapabilities = ServerCapabilities {}
+    @std.Json(omit_empty: true)
+    pub instructions: Option<str> = .None
+    pub ttl_ms: u64 = 0
+    pub cache_scope: CacheScope = .Private
+}
+
+/// The `data` of an Unsupported protocol version error (`-32022`).
+@derive(std.Json, Eq, Show)
+pub struct UnsupportedVersionData {
+    pub supported: Vec<str>
+    /// The version the request named; absent when it named none.
+    @std.Json(omit_empty: true)
+    pub requested: Option<str> = .None
+}
+
+// ---------------------------------------------------------------------------------------------
+// Notifications
+// ---------------------------------------------------------------------------------------------
+
+/// The notifications a client asks for on a `subscriptions/listen` stream. The server sends only
+/// the kinds asked for here.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct Subscription.Filter {
+    @std.Json(omit_empty: true)
+    pub tools_list_changed: Option<bool> = .None
+    @std.Json(omit_empty: true)
+    pub prompts_list_changed: Option<bool> = .None
+    @std.Json(omit_empty: true)
+    pub resources_list_changed: Option<bool> = .None
+    /// URIs of resources to hear `notifications/resources/updated` for.
+    @std.Json(omit_empty: true)
+    pub resource_subscriptions: Vec<str> = []
+    /// `notifications/events/list_changed`, from the events extension.
+    @std.Json(omit_empty: true)
+    pub events_list_changed: Option<bool> = .None
+}
+
+/// The parameters of `subscriptions/listen`.
+@derive(std.Json, Eq, Show)
+pub struct ListenParams {
+    pub notifications: Subscription.Filter
+}
+
+/// The parameters of `notifications/progress`: how far a request has got.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct Progress {
+    /// The token the request asked with, as JSON text (a number or a string).
+    @std.Json(raw: true)
+    pub progress_token: str
+    pub progress: f64
+    @std.Json(omit_empty: true)
+    pub total: Option<f64> = .None
+    @std.Json(omit_empty: true)
+    pub message: Option<str> = .None
+}
+
+/// The progress `n` reports, or `.None` when `n` isn't a well-formed `notifications/progress`.
+pub fn Progress.from_notification(n: jsonrpc.Notification) -> Option<Progress> {
+    if n.method != "notifications/progress" { return .None }
+    (try n.decode_params<Progress>()).ok()
+}
+
+// ---------------------------------------------------------------------------------------------
+// Completion
+// ---------------------------------------------------------------------------------------------
+
+/// What a completion is for.
+@derive(std.Json, Eq, Show)
+@std.Json(tag: "type")
+pub enum Completion.Ref {
+    /// The prompt called `name`.
+    @std.Json(rename: "ref/prompt")
+    Prompt { name: str }
+    /// The resource template `uri`.
+    @std.Json(rename: "ref/resource")
+    Resource { uri: str }
+}
+
+/// The argument being completed and what the user has typed so far.
+@derive(std.Json, Eq, Show)
+pub struct Completion.Argument {
+    pub name: str
+    pub value: str
+}
+
+/// Arguments the user already filled in, for context.
+@derive(std.Json, Eq, Show)
+pub struct Completion.Context {
+    pub arguments: Map<str, str> = Map.new()
+}
+
+/// The parameters of `completion/complete`.
+@derive(std.Json, Eq, Show)
+pub struct Completion.Request {
+    @std.Json(rename: "ref")
+    pub reference: Completion.Ref
+    pub argument: Completion.Argument
+    @std.Json(omit_empty: true)
+    pub context: Option<Completion.Context> = .None
+}
+
+/// Suggested values, at most 100.
+@derive(std.Json, Eq, Show)
+@std.Json(rename_all: "camelCase")
+pub struct Completion {
+    pub values: Vec<str> = []
+    @std.Json(omit_empty: true)
+    pub total: Option<u64> = .None
+    @std.Json(omit_empty: true)
+    pub has_more: Option<bool> = .None
+}
+
+/// The result of `completion/complete`.
+@derive(std.Json, Eq, Show)
+pub struct Completion.Result {
+    /// `_meta` as a JSON object, written as-is; empty means absent.
+    @std.Json(rename: "_meta", raw: true, omit_empty: true)
+    pub meta: str = ""
+    pub completion: Completion = Completion {}
+}

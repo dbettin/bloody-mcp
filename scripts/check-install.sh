@@ -54,11 +54,11 @@ EOF
 done < add.sh
 
 # The README's server, with its stdio main and then the HTTP main in docs/http.md.
-for transport in "bloody_mcp.stdio.serve(" "bloody_mcp.http.serve("; do
+for transport in "bloody.stdio.serve(" "bloody.http.serve("; do
   python3 - "$transport" "$root/README.md" "$root/docs/http.md" > main.blood <<'EOF'
 import re, sys
 blocks = [b for f in sys.argv[2:] for b in re.findall(r"```rust\n(.*?)```", open(f).read(), re.S)]
-server = next(b for b in blocks if "pub fn main" in b and "bloody_mcp.stdio.serve(" in b)
+server = next(b for b in blocks if "pub fn main" in b and "bloody.stdio.serve(" in b)
 main = next(b for b in blocks if "pub fn main" in b and sys.argv[1] in b)
 server = re.sub(r"^namespace \w+\n", "", server)
 print("namespace app\n\n" + server[:server.index("pub fn main")] + main[main.index("pub fn main"):])
