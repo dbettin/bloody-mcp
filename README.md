@@ -150,5 +150,5 @@ Hemo-chan, at the top, is a character from [Blood's website](https://github.com/
 ---
 
 <p align="center">
-  <sub>Made by <a href="https://github.com/dbettin">Dave Bettin</a>. A community project, not affiliated with the Blood language project.</sub>
+  <sub>Made by <a href="https://github.com/dbettin">Dave Bettin</a>. Not affiliated with the Blood language project.</sub>
 </p>

@@ -9,7 +9,7 @@
 </div>
 </div>
 
-Bloody MCP is a community project. The Blood language project, Anomaly and the Model Context Protocol project didn't make it and don't endorse it.
+Bloody MCP is Dave Bettin's own project. The Blood language project, Anomaly and the Model Context Protocol project didn't make it and don't endorse it.
 
 ## The spec
 

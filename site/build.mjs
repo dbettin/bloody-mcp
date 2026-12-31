@@ -137,14 +137,14 @@ function layout(current, title, toc, body) {
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<header><a class="brand" href="index.html">${drop}Bloody<small>MCP</small></a><span class="unofficial" title="Not affiliated with the Blood language project">unofficial</span><span class="spec">spec <b>2026-07-28</b></span><a class="gh" href="https://github.com/dbettin/bloody-mcp">github</a></header>
+<header><a class="brand" href="index.html">${drop}Bloody<small>MCP</small></a><span class="spec">spec <b>2026-07-28</b></span><a class="gh" href="https://github.com/dbettin/bloody-mcp">github</a></header>
 <div class="page">
 <nav>${nav}${contents}</nav>
 <main><h1>${escape(title)}</h1>
 ${body}
 </main>
 </div>
-<footer><p class="site-note"><strong>Unofficial.</strong> This SDK and its docs are a community project. They are not affiliated with, endorsed by or maintained by the Blood language project or Anomaly. For the official site, see <a href="https://blood-lang.org">blood-lang.org</a> and <a href="https://github.com/anomalyco/blood">github.com/anomalyco/blood</a>.</p><p>Fonts: Anton and IBM Plex Mono, SIL Open Font License.</p></footer>
+<footer><p class="site-note">Bloody MCP is Dave Bettin's project. It is not affiliated with, endorsed by or maintained by the Blood language project or Anomaly. For the official site, see <a href="https://blood-lang.org">blood-lang.org</a> and <a href="https://github.com/anomalyco/blood">github.com/anomalyco/blood</a>.</p><p>Fonts: Anton and IBM Plex Mono, SIL Open Font License.</p></footer>
 <script src="highlight.js"></script>
 </body>
 </html>
