@@ -15,9 +15,16 @@ test "add sums its arguments" {
 }
 ```
 
-For HTTP, `bloody_mcp.http.answer(body, headers, options)` returns the status, content type and body the endpoint would send. For a client, implement `bloody_mcp.Transport` (`send` and `receive`) over a list of canned replies; `pkg/bloody_mcp/client_tests.blood` does this.
+For HTTP, `bloody_mcp.http.answer(body, headers, options)` returns the status, content type and body the endpoint would send.
 
-`bloody_mcp.audit_tools(tools)` lists what breaks the spec's rules for a tool list: bad or repeated names, and schemas or `meta` that aren't JSON objects. `bloody_mcp.http.audit_tools` also checks `x-mcp-header` annotations; a server without `bloody_mcp.http` uses `bloody_mcp.audit_tools`. Put one in a test over your handler's tools:
+For a client, implement `bloody_mcp.Transport` (`send` and `receive`) over a list of canned replies. `pkg/bloody_mcp/client_tests.blood` does this.
+
+`bloody_mcp.audit_tools(tools)` lists what breaks the spec's rules for a tool list:
+
+- bad or repeated names
+- schemas or `meta` that aren't JSON objects
+
+`bloody_mcp.http.audit_tools` also checks `x-mcp-header` annotations. A server without `bloody_mcp.http` uses `bloody_mcp.audit_tools`. Put one in a test over your handler's tools:
 
 ```rust
 test "our tools pass the audit" {
@@ -49,20 +56,51 @@ At 2026-07-28 the server passes all 120 checks. The client passes all 33 client 
 - `tools_call`, `request-metadata`, `sep-2322-client-request-state`, `http-standard-headers`, `http-custom-headers`, `http-invalid-tool-headers`, `json-schema-ref-no-deref` and `json-schema-2020-12-preservation`;
 - the 25 `auth/*` scenarios: metadata discovery, client ID metadata documents, scopes and step-up, the three token endpoint auth methods, pre-registration, `offline_access`, switching authorization servers, and refusing a mismatched resource, issuer or `iss`.
 
-The extension scenarios aren't part of 2026-07-28, so CI runs them one by one after the core suite. All of them pass: 13 server scenarios for tasks and skills, and 10 client scenarios for skills, client credentials, workload identity, enterprise-managed authorization and DPoP.
+The extension scenarios aren't part of 2026-07-28, so CI runs them one by one after the core suite. All of them pass:
 
-The events scenarios exist only in an unreleased build of the suite (conformance pull request #541). Build that branch and run `events-discovery`, `events-poll`, `events-push`, `events-webhook`, `events-webhook-delivery` and the four `events-client-*` scenarios the same way; all nine pass.
+- 13 server scenarios for tasks and skills
+- 10 client scenarios for skills, client credentials, workload identity, enterprise-managed authorization and DPoP
+
+The events scenarios exist only in an unreleased build of the suite (conformance pull request #541). Build that branch and run these scenarios the same way:
+
+- `events-discovery`, `events-poll`, `events-push`, `events-webhook` and `events-webhook-delivery`
+- the four `events-client-*` scenarios
+
+All nine pass.
 
 ## Against the official SDKs
 
-`bash interop/run.sh` tests interop with the official TypeScript SDK (`@modelcontextprotocol/client` and `@modelcontextprotocol/server` 2.6.0, pinned in `interop/package.json`), and CI runs it after the conformance suite. It builds the Blood binaries, installs the SDK with `npm ci` and runs `node --test` in both directions. It needs `blood` and Node 22 on `PATH`.
+`bash interop/run.sh` tests interop with the official TypeScript SDK (`@modelcontextprotocol/client` and `@modelcontextprotocol/server` 2.6.0, pinned in `interop/package.json`). CI runs it after the conformance suite. It needs `blood` and Node 22 on `PATH`.
 
-In one direction the TypeScript client, in `auto` mode and pinned to 2026-07-28, runs against the demo server over stdio and HTTP: discover, tools, a tool error, resources, prompts, progress and `subscriptions/listen`. Its `SkillsClient` also runs against the conformance server. In the other, `stdio_client` and `http_client` run against `interop/ts-server.mjs`, a TypeScript server with tools, a resource, a prompt and a tool that asks for elicitation.
+The script:
+
+1. Builds the Blood binaries.
+2. Installs the SDK with `npm ci`.
+3. Runs `node --test` in both directions.
+
+The tests pair these clients and servers:
+
+- The TypeScript client, in `auto` mode and pinned to 2026-07-28, runs against the demo server over stdio and HTTP. It covers discover, tools, a tool error, resources, prompts, progress and `subscriptions/listen`.
+- The TypeScript client's `SkillsClient` runs against the conformance server.
+- `stdio_client` and `http_client` run against `interop/ts-server.mjs`. That TypeScript server has tools, a resource, a prompt and a tool that requests elicitation.
 
 The TypeScript client starts with `initialize` unless told otherwise, so set `versionNegotiation: { mode: 'auto' }`. In rmcp (3.17.0), which works with the demo server too, set `ClientLifecycleMode::Discover`.
 
 ## Installing
 
-`bash scripts/check-http.sh` runs the demo server on one thread and checks that a slow tool call doesn't hold up other requests, that progress arrives while a tool runs, that hanging up cancels a call, and that a checked header sent twice is refused. CI runs it.
+`bash scripts/check-http.sh` runs the demo server on one thread and checks that:
 
-`bash scripts/check-install.sh` makes a new project, runs the `blood pkg add` commands from the README and [Installation](installation.md) against the current commit, and checks the README's server over stdio and HTTP, and an HTTP client, in it. Inside this repository's workspace Blood doesn't check the capabilities packages grant each other, so this is the test that catches a missing one. CI runs it.
+- a slow tool call doesn't hold up other requests
+- progress arrives while a tool runs
+- hanging up cancels a call
+- a checked header sent twice is refused
+
+CI runs it.
+
+`bash scripts/check-install.sh` runs these steps:
+
+1. Makes a new project.
+2. Runs the `blood pkg add` commands from the README and [Installation](installation.md) against the current commit.
+3. Checks the README's server over stdio and HTTP, and an HTTP client, in that project.
+
+Inside this repository's workspace Blood doesn't check the capabilities packages grant each other, so this is the test that catches a missing one. CI runs it.

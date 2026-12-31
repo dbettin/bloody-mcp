@@ -12,7 +12,7 @@ pub fn main() needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, 
 }
 ```
 
-The function that calls `serve` lists `bloody_mcp.http.Hooks` in its `needs`; the program root fills it with `Hooks.None` unless an extension, such as events, provides its own.
+The function that calls `serve` lists `bloody_mcp.http.Hooks` in its `needs`. The program root fills it with `Hooks.None` unless an extension, such as events, provides its own.
 
 `serve` listens on loopback and answers `POST /mcp`. Pass `bloody_mcp.http.Options` to change it:
 
@@ -34,9 +34,18 @@ bloody_mcp.http.serve(8000, bloody_mcp.http.Options { address: "0.0.0.0", allowe
 
 The HTTP client is stricter about where it connects: it allows plain `http://` and private addresses only for a loopback URL ([Clients](clients.md#over-http)).
 
-By default `serve` accepts connections on one thread and runs requests on up to 16 worker tasks, so the caller provides `std.tasks.PoolTasks`. A slow handler holds up only its own request, and a client that closes the connection cancels its request: `ctx.cancelled()` turns true.
+By default `serve` accepts connections on one thread and runs requests on up to 16 worker tasks, so the caller provides `std.tasks.PoolTasks`.
 
-With `workers: 0`, handlers run on the server thread instead. That serves about twice as many requests per second on several threads ([Benchmarks](benchmarks.md)), but a slow handler holds up every request on its thread, progress arrives only with the answer, and hanging up doesn't cancel. It suits servers whose handlers answer quickly.
+- A slow handler holds up only its own request.
+- A client that closes the connection cancels its request: `ctx.cancelled()` turns true.
+
+With `workers: 0`, handlers run on the server thread instead. That serves about twice as many requests per second on several threads ([Benchmarks](benchmarks.md)). On the server thread:
+
+- A slow handler holds up every request on its thread.
+- Progress arrives only with the result.
+- Hanging up doesn't cancel.
+
+It suits servers whose handlers return quickly.
 
 To use every core, set `threads`:
 
@@ -44,7 +53,9 @@ To use every core, set `threads`:
 provide { std.tasks.PoolTasks, Notes } { bloody_mcp.http.serve(8000, bloody_mcp.http.Options { threads: std.tasks.Tasks.width() })? }
 ```
 
-Each thread accepts its own connections on the same port (`SO_REUSEPORT`), and all of them call the same handler, so a handler layer may keep state only in `std.sync` types such as `Mutex`. A change notification reaches listen streams on the same thread at once and those on other threads within 20 ms.
+Each thread accepts its own connections on the same port (`SO_REUSEPORT`). All of them call the same handler, so a handler layer may keep state only in `std.sync` types such as `Mutex`.
+
+A change notification reaches listen streams on the same thread at once. It reaches those on other threads within 20 ms.
 
 ### In your own server
 
@@ -69,7 +80,14 @@ provide {
 
 The function needs `http.SseHub`; provide `http.SseHub.Memory(http.SseHubConfig {})` at the program root. List every public host name in `allowed_hosts`, or requests to it get `403`.
 
-To run handlers on workers instead, provide `bloody_mcp.http.Lane(options)` as the `http.WorkerLane` and fork `bloody_mcp.http.run_requests(options)` in the same scope as the server. Provide `bloody_mcp.http.HangUps` around the `http.serve_exchange` call, or a client that hangs up doesn't cancel its request. Call `bloody_mcp.http.stop_requests()` when the server returns, so the workers end. `Handler.watch` runs only if you also fork `bloody_mcp.watch_changes`.
+To run handlers on workers instead:
+
+1. Provide `bloody_mcp.http.Lane(options)` as the `http.WorkerLane`.
+2. Fork `bloody_mcp.http.run_requests(options)` in the same scope as the server.
+3. Provide `bloody_mcp.http.HangUps` around the `http.serve_exchange` call. Without it, a client that hangs up doesn't cancel its request.
+4. Call `bloody_mcp.http.stop_requests()` when the server returns, so the workers end.
+
+`Handler.watch` runs only if you also fork `bloody_mcp.watch_changes`.
 
 `bloody_mcp.http.answer` answers a single request body without a server, which is how the tests drive it.
 
@@ -94,7 +112,7 @@ curl http://127.0.0.1:8000/mcp \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"add","arguments":{"a":2,"b":3},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}'
 ```
 
-Header values must be printable ASCII; anything else arrives base64-encoded as `=?base64?…?=`. Integer arguments match their header by value (`42` and `42.0`); strings and booleans must match exactly.
+Header values must be printable ASCII. Anything else arrives base64-encoded as `=?base64?…?=`. Integer arguments match their header by value (`42` and `42.0`). Strings and booleans must match exactly.
 
 ## Limits
 
@@ -111,7 +129,16 @@ Header values must be printable ASCII; anything else arrives base64-encoded as `
 
 ## Responses
 
-A request is answered with one JSON object. When the client accepts `text/event-stream` and the handler reports progress or log messages before it finishes, the answer becomes an SSE stream that carries them as they happen and ends with the result. Closing that stream cancels the request. `subscriptions/listen` opens an SSE stream that stays open until the client closes it or the access token that opened it expires. A stream with nothing to send gets an SSE comment every 15 seconds, so proxies don't close it.
+The response to a request is one JSON object. It becomes an SSE stream when both of these hold:
+
+- The client accepts `text/event-stream`.
+- The handler reports progress or log messages before it finishes.
+
+The stream carries those messages as they happen and ends with the result. Closing that stream cancels the request.
+
+`subscriptions/listen` opens an SSE stream that stays open until the client closes it or the access token that opened it expires.
+
+A stream with nothing to send gets an SSE comment every 15 seconds, so proxies don't close it.
 
 ## Authorization
 
@@ -182,9 +209,30 @@ provide { std.tasks.PoolTasks, Notes, bloody_mcp.http.Tokens.Jwt(trust) } {
 }
 ```
 
-It accepts ES256, ES384, RS256 to RS512 and PS256 to PS512 signatures, and refuses `none`, shared-secret algorithms and a key used with an algorithm it wasn't published for. `iss` must equal `issuer` and `aud` must hold `audience`. `exp` is required, and `exp`, `nbf` and `iat` allow `leeway` of clock skew (60 seconds by default). Scopes come from `scope` or `scp`, the client from `client_id` or `azp`, and the subject from `sub`. `KeySet.parse` reads a JWK Set you already have.
+It accepts ES256, ES384, RS256 to RS512 and PS256 to PS512 signatures. It refuses:
 
-`Tokens.Jwt` keeps the keys it starts with. When the authorization server rotates its keys, use `Tokens.RotatingJwt(trust)` instead. It reads them again every 10 minutes, and when a token names a key it doesn't have, but never more than once every 30 seconds. If a read fails it keeps the keys it has. Tell it where to read them in a `KeySource` layer:
+- `none`
+- shared-secret algorithms
+- a key used with an algorithm it wasn't published for
+
+| Claim | Rule |
+|---|---|
+| `iss` | Must equal `issuer`. |
+| `aud` | Must hold `audience`. |
+| `exp` | Required. |
+| `exp`, `nbf`, `iat` | Allow `leeway` of clock skew, 60 seconds by default. |
+| `scope` or `scp` | Gives the scopes. |
+| `client_id` or `azp` | Gives the client. |
+| `sub` | Gives the subject. |
+
+`KeySet.parse` reads a JWK Set you already have.
+
+`Tokens.Jwt` keeps the keys it starts with. When the authorization server rotates its keys, use `Tokens.RotatingJwt(trust)` instead. It reads them again:
+
+- every 10 minutes
+- when a token names a key it doesn't have, but never more than once every 30 seconds
+
+If a read fails, it keeps the keys it has. Tell it where to read them in a `KeySource` layer:
 
 ```rust
 priv layer Published: bloody_mcp.http.KeySource needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots } {
@@ -213,7 +261,11 @@ A tool that needs more than the endpoint's `required_scopes` asks for them itsel
 },
 ```
 
-When the token lacks one, the endpoint answers `403` with an `insufficient_scope` challenge. Its `scope` lists the endpoint's required scopes, the token's current scopes and the missing ones, so a client that asks for a new token keeps the access it had. The Blood OAuth client handles this and retries once. Check scopes before the tool reports progress: once progress has gone out on an SSE stream, the client gets the error in the stream instead of a `403`. Over stdio, where there is no token, `require_scopes` always passes.
+When the token lacks one, the endpoint responds with `403` and an `insufficient_scope` challenge. Its `scope` lists the endpoint's required scopes, the token's current scopes and the missing ones. A client that requests a new token with them keeps the access it had. The Blood OAuth client handles this and retries once.
+
+Check scopes before the tool reports progress. Once progress has gone out on an SSE stream, the client gets the error in the stream instead of a `403`.
+
+Over stdio, where there is no token, `require_scopes` always passes.
 
 Set `subject` to the user the token stands for, such as the JWT's `sub` claim. Tasks and event subscriptions belong to the client and subject, so they survive a token refresh. Without a subject they belong to the exact token, and a refreshed token can't see them.
 

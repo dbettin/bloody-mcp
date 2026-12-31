@@ -47,7 +47,7 @@ blood pkg add github:dbettin/bloody-mcp@v0.2.0 --path=pkg/bloody_mcp/http --name
 
 ## Extensions
 
-Each extension is its own package, so add only the ones you use. Events, cards and files work over HTTP and need `bloody_mcp.http`; the others need only `bloody_mcp`:
+Each extension is its own package, so add only the ones you use. Events, cards and files work over HTTP and need `bloody_mcp.http`. The others need only `bloody_mcp`:
 
 ```sh
 blood pkg add github:dbettin/bloody-mcp@v0.2.0 --path=pkg/bloody_mcp/ext/tasks --name=bloody_mcp.ext.tasks \

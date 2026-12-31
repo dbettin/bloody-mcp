@@ -8,10 +8,14 @@ pub const META_SUBSCRIPTION_ID: str = "io.modelcontextprotocol/subscriptionId"
 pub const META_LOG_LEVEL: str = "io.modelcontextprotocol/logLevel"
 
 /// What a tool call can send back while it runs. [[handle_with]] fills it in for each request.
+///
 /// A transport that attached an outbox with [[Context.live]] gets progress and log messages as
-/// they happen; otherwise they wait in [[Context.notifications]] and go out ahead of the result.
-/// Its changes go to every listen stream that asked for them. Whoever makes a `Context` closes
-/// it with [[Context.close]].
+/// they happen. Otherwise these messages wait in [[Context.notifications]] and go out ahead of
+/// the result.
+///
+/// Its changes go to every listen stream that asked for them.
+///
+/// Whoever makes a `Context` closes it with [[Context.close]].
 pub linear struct Context {
     /// The request's `_meta.progressToken` as JSON text; empty when the client didn't ask.
     priv progress_token: str = ""
@@ -204,10 +208,14 @@ pub fn Context.require(c: Context, capability: str) fails { jsonrpc.RpcError } {
     if !c.client_has(capability) { fail missing_client_capability(capability) }
 }
 
-/// Fails unless the request's token carries every scope in `scopes`. Over Streamable HTTP the
-/// endpoint then answers `403` with an `insufficient_scope` challenge naming the scopes, so the
-/// client can get a token with more access and retry. Call it before reporting progress: once
-/// progress has gone out on an SSE stream, the client gets this error in the stream instead.
+/// Fails unless the request's token carries every scope in `scopes`.
+///
+/// Over Streamable HTTP, the endpoint then responds with `403` and an `insufficient_scope`
+/// challenge naming the scopes. The client can get a token with more access and retry.
+///
+/// Call it before reporting progress. Once progress has gone out on an SSE stream, the client
+/// gets this error in the stream instead.
+///
 /// A request without a token, such as one over stdio, passes.
 pub fn Context.require_scopes(mut c: Context, scopes: Vec<str>) fails { jsonrpc.RpcError } {
     let .Some(info) = c.auth else { return }

@@ -1,10 +1,17 @@
 /// Checks a server's tool list against the spec's rules for names and schemas.
 namespace bloody_mcp
 
-/// What is wrong with `tools`, one line per problem, empty when nothing is: names that are not
-/// 1 to 128 of `A-Z a-z 0-9 _ - .` or that repeat, an `input_schema` that is not a JSON object
-/// with `"type": "object"`, and an `output_schema` or `meta` that is set but not a JSON object.
-/// Run it in a test over the handler's tools. `bloody_mcp.http.audit_tools` also checks `x-mcp-header`.
+/// What is wrong with `tools`, one line per problem, empty when nothing is.
+///
+/// It finds these problems:
+///
+/// - a name that is not 1 to 128 of `A-Z a-z 0-9 _ - .`.
+/// - a name that repeats.
+/// - an `input_schema` that is not a JSON object with `"type": "object"`.
+/// - an `output_schema` or `meta` that is set but not a JSON object.
+///
+/// Run it in a test over the handler's tools. `bloody_mcp.http.audit_tools` also checks
+/// `x-mcp-header`.
 pub fn audit_tools(tools: Vec<Tool>) -> Vec<str> {
     let problems: Vec<str> = []
     let seen: Vec<str> = []

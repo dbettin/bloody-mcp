@@ -2,12 +2,18 @@
 /// rewrite its payload, and sinks that react to it without blocking or changing it.
 ///
 /// An interceptor server implements [[Interceptors]] and serves it with [[Server]] above its
-/// `bloody_mcp.Handler`. An invoker (a client, server or gateway) discovers interceptors with
-/// `interceptors/list`, builds a [[Chain]] with its own [[Chain.Override]]s, and runs it for each
-/// lifecycle event: [[Chain.start]] hands back each `interceptor/invoke` to send, in the order
-/// the execution model requires, and [[Chain.Run.finish]] says whether the operation may proceed and
-/// with which payload. Sinks are left out of that decision: [[Chain.Report.sinks]] lists their
-/// invocations, which the invoker sends once the operation has gone ahead, ignoring how they end.
+/// `bloody_mcp.Handler`.
+///
+/// An invoker (a client, server or gateway) uses interceptors in these steps:
+///
+/// 1. It discovers interceptors with `interceptors/list`.
+/// 2. It builds a [[Chain]] with its own [[Chain.Override]]s.
+/// 3. It runs the chain for each lifecycle event. [[Chain.start]] hands back each
+///    `interceptor/invoke` to send, in the order the execution model requires.
+/// 4. [[Chain.Run.finish]] reports whether the operation may proceed and with which payload.
+///
+/// Sinks are left out of that decision. [[Chain.Report.sinks]] lists their invocations. The
+/// invoker sends them once the operation has gone ahead and ignores how they end.
 ///
 /// A server that applies its own interceptors needs none of that: put [[Enforce]] above its
 /// `bloody_mcp.Handler`.
@@ -316,9 +322,17 @@ pub layer Server: bloody_mcp.Handler needs { bloody_mcp.Handler, Interceptors } 
 }
 
 /// Applies [[Interceptors]] to every request and result of the `bloody_mcp.Handler` below, at any
-/// protocol version. Requests are validated and then mutated, results are mutated and then
-/// validated, and a blocked one is answered with the chain's error. What an
-/// interceptor in audit mode would have done goes to `std.Log`. A request's payload is its `method` and `params`; a result's is the result.
+/// protocol version.
+///
+/// - Requests are validated and then mutated.
+/// - Results are mutated and then validated.
+///
+/// A blocked request or result fails with the chain's error.
+///
+/// A request's payload is its `method` and `params`. A result's payload is the result.
+///
+/// What an interceptor in audit mode would have done goes to `std.Log`.
+///
 /// Clients can't see the interceptors unless [[Server]] offers them too.
 ///
 /// ```blood

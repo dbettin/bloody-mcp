@@ -59,16 +59,20 @@ Each server offers the same `add` tool, and [oha](https://github.com/hatoo/oha) 
 
 </div>
 
-Each number is the median of three runs, and `range` is the lowest and highest of them. `ready ms` is the time from starting the process to its first answer. Memory is the server's resident set before the load and its peak during it.
+Each number is the median of three runs.
+
+- `range` is the lowest and highest of them.
+- `ready ms` is the time from starting the process to its first response.
+- Memory is the server's resident set before the load and its peak during it.
 
 ## What the numbers say
 
-- **Bloody MCP answered 1.7 times as many requests as rmcp** over 32 connections, and 1.25 times as many over one. It runs one server thread per vCPU and hands each request to a worker task. rmcp runs on Tokio's thread pool across the same four vCPUs.
-- **With `workers: 0`, it answered 3.2 times as many as rmcp.** Handlers run on the server threads and skip the hand-off to a worker task. That suits tools that answer quickly: a slow handler holds up its thread, progress arrives only with the answer, and hanging up doesn't cancel ([HTTP](http.md#serving)).
-- **With one server thread**, handlers still run on worker tasks across the vCPUs, and Bloody MCP answered 1.2 times as many requests as rmcp.
-- **Bloody MCP stayed under 5 MB under load.** rmcp peaked at 11.1 MB and the TypeScript server at 291.5 MB.
-- **The TypeScript server builds a new `McpServer` for every request**, as `createMcpHandler` does, and validates arguments with Zod. That accounts for most of its time, and for its 234 ms start.
-- **The default Bloody MCP server varied the most between runs**, from 52,196 to 67,678 requests a second. The other servers stayed within 13% of their median.
+- Bloody MCP answered 1.7 times as many requests as rmcp over 32 connections, and 1.25 times as many over one. It runs one server thread per vCPU and hands each request to a worker task. rmcp runs on Tokio's thread pool across the same four vCPUs.
+- With `workers: 0`, it answered 3.2 times as many as rmcp. Handlers run on the server threads and skip the hand-off to a worker task. That suits tools that answer quickly: a slow handler holds up its thread, progress arrives only with the answer, and hanging up doesn't cancel ([HTTP](http.md#serving)).
+- With one server thread, handlers still run on worker tasks across the vCPUs, and Bloody MCP answered 1.2 times as many requests as rmcp.
+- Bloody MCP stayed under 5 MB under load. rmcp peaked at 11.1 MB and the TypeScript server at 291.5 MB.
+- The TypeScript server builds a new `McpServer` for every request, as `createMcpHandler` does, and validates arguments with Zod. That accounts for most of its time, and for its 234 ms start.
+- The default Bloody MCP server varied the most between runs, from 52,196 to 67,678 requests a second. The other servers stayed within 13% of their median.
 
 ## How they were run
 

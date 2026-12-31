@@ -1,17 +1,23 @@
 /// File uploads and downloads (SEP-3635): files go to and come from tools outside model context.
 ///
-/// **Uploads.** A tool marks a file argument with [[file_schema]]. A client sends a small file
-/// inline in the call ([[FileInput.inline]]), and the server checks it with [[receive]] before
-/// the tool uses the bytes: the declared size against the decoded bytes, `maxSize`, `accept`, the
-/// request's total against `maxInlineBytes`, and the digest when the tool requires one.
-/// Out-of-band uploads (an `input_required` result naming upload targets, then a retry) are not
-/// implemented: a server built on this package advertises no `upload` setting, so clients send
-/// every file inline, and [[receive]] refuses a non-empty file that comes without its bytes.
+/// For an upload, a tool marks a file argument with [[file_schema]]. A client sends a small file
+/// inline in the call ([[FileInput.inline]]). The server checks it with [[receive]] before the
+/// tool uses the bytes. [[receive]] checks these:
 ///
-/// **Downloads.** A tool lists files the client can fetch with [[offer_downloads]], only to a
-/// client that declared `download`. A client reads them with [[downloads]], which applies every
-/// rule the extension sets for a target, and fetches one with [[fetch]], which checks its size
-/// and digest.
+/// - the declared size against the decoded bytes.
+/// - `maxSize`.
+/// - `accept`.
+/// - the request's total against `maxInlineBytes`.
+/// - the digest, when the tool requires one.
+///
+/// Out-of-band uploads (an `input_required` result naming upload targets, then a retry) are not
+/// implemented. A server built on this package advertises no `upload` setting. Clients therefore
+/// send every file inline. [[receive]] refuses a non-empty file that comes without its bytes.
+///
+/// For a download, a tool lists files the client can fetch with [[offer_downloads]]. It lists
+/// them only to a client that declared `download`. A client reads them with [[downloads]], which
+/// applies every rule the extension sets for a target. The client fetches one with [[fetch]],
+/// which checks its size and digest.
 namespace bloody_mcp.ext.files
 
 /// The extension identifier.
@@ -179,10 +185,15 @@ pub struct ReceivedFile {
 
 /// Checks the files in a `tools/call`'s `arguments` (a JSON object as text) against the file
 /// arguments of `input_schema`, with at most `max_inline_bytes` of inline data in all (what the
-/// server advertised). Returns the files with their bytes, or why the call must fail with
-/// `isError` before the tool runs: a duplicate `id`, a size, type or digest that doesn't check
-/// out, inline data over the limit or undecodable, or a file sent without its bytes, which this
-/// server can't take out of band.
+/// server advertised).
+///
+/// Returns the files with their bytes, or why the call must fail with `isError` before the tool
+/// runs. The call fails for any of these:
+///
+/// - a duplicate `id`.
+/// - a size, type or digest that doesn't check out.
+/// - inline data over the limit or undecodable.
+/// - a file sent without its bytes. This server can't take a file out of band.
 pub fn receive(arguments: str, input_schema: str, max_inline_bytes: u64) -> Vec<ReceivedFile> fails { Error } {
     let declared: Vec<FileArgument> = file_arguments(input_schema)
     let args: std.json.Value = (try std.json.Value.parse(if arguments.is_empty() { "{}" } else { arguments.clone() })).ok() ?? fail refuse("the arguments are not a JSON object")
@@ -481,11 +492,15 @@ pub fn safe_name(t: DownloadTarget) -> str {
     if base.is_empty() || base == "." || base == ".." { "file" } else { base }
 }
 
-/// Fetches the file `t` names, checked for a client at `at`. `credential` is the
-/// `Authorization` value the client sends to the MCP address, attached only to an `include`
-/// target. Refuses redirects, `401` and `403` alike, and stops reading once the bytes pass the
-/// declared size; then checks the size and digest. Non-global addresses are refused unless the
-/// URL names a loopback host.
+/// Fetches the file `t` names, checked for a client at `at`.
+///
+/// `credential` is the `Authorization` value the client sends to the MCP address. It is
+/// attached only to an `include` target.
+///
+/// Refuses redirects, `401` and `403` alike. Stops reading once the bytes pass the declared
+/// size, then checks the size and digest.
+///
+/// Non-global addresses are refused unless the URL names a loopback host.
 pub fn fetch(t: DownloadTarget, at: Where, credential: Option<str> = .None) -> Vec<u8> needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } fails { Error, http.ClientError } {
     check_target(t, at)?
     let url: str = match at {

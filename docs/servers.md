@@ -1,6 +1,8 @@
 # Servers
 
-A server is a layer that implements the `bloody_mcp.Handler` service. Each method answers one MCP request. Lists you don't override are empty, calls and reads fail as unknown, and a feature's methods are only reachable when `info()` offers it with one of the `with_*` functions.
+A server is a layer that implements the `bloody_mcp.Handler` service. Each method handles one MCP request.
+
+Lists you don't override are empty, and calls and reads fail as unknown. A feature's methods are only reachable when `info()` offers it with one of the `with_*` functions.
 
 ```rust
 priv layer Notes: bloody_mcp.Handler {
@@ -14,7 +16,9 @@ priv layer Notes: bloody_mcp.Handler {
 }
 ```
 
-Run it with `provide { std.tasks.PoolTasks, Notes } { bloody_mcp.stdio.serve()? }`, or `bloody_mcp.http.serve(port)` for HTTP. Both run requests at once on `std.tasks`, so answers can come back in a different order than the requests. A layer can declare `needs`, such as `std.sys.Fs` or your own database service, and tests can swap those out with `provide`.
+Run it with `provide { std.tasks.PoolTasks, Notes } { bloody_mcp.stdio.serve()? }`, or `bloody_mcp.http.serve(port)` for HTTP. Both run requests at once on `std.tasks`, so responses can come back in a different order than the requests.
+
+A layer can declare `needs`, such as `std.sys.Fs` or your own database service. Tests can swap those out with `provide`.
 
 There is no `initialize` handshake. Every request names its protocol version and the client's capabilities in `_meta`, and a request without them is refused. To try a stdio server by hand, send it one line:
 
@@ -90,7 +94,12 @@ priv struct SearchArgs {
 }
 ```
 
-`call.input<T>()` decodes the arguments and checks their bounds. When they don't fit, the call is answered with a tool error that names the field, such as ``Invalid arguments for tool `search`: `limit` must be at most 100``, so the model can fix the call and try again. A wrong enum value is answered with the allowed ones, and an integer may arrive as `1.0`. Reject arguments your own checks find wrong the same way with `fail bloody_mcp.invalid_arguments(call.name, "...")`.
+`call.input<T>()` decodes the arguments and checks their bounds. When they don't fit, the call returns a tool error that names the field, such as ``Invalid arguments for tool `search`: `limit` must be at most 100``. The model can then fix the call and try again.
+
+- A wrong enum value gets an error that lists the allowed ones.
+- An integer may arrive as `1.0`.
+
+Reject arguments your own checks find wrong the same way with `fail bloody_mcp.invalid_arguments(call.name, "...")`.
 
 For a tool that returns `structuredContent`, declare its schema with `returning` and answer with `bloody_mcp.Tool.Result.json`:
 
@@ -168,13 +177,17 @@ for i in 1..steps + 1 {
 }
 ```
 
-Over stdio the client cancels with `notifications/cancelled`. Over HTTP it closes the connection: a request that reports progress is answered with an SSE stream that carries the progress as it happens, then the result. A request that finishes without reporting progress is answered with plain JSON.
+Over stdio the client cancels with `notifications/cancelled`. Over HTTP it closes the connection.
+
+Over HTTP, a request that reports progress gets an SSE stream that carries the progress as it happens, then the result. A request that finishes without reporting progress gets plain JSON.
 
 Code that makes its own `bloody_mcp.Context`, such as a test calling `bloody_mcp.handle_with`, closes it with `ctx.close()` when done.
 
 ## Changes outside a request
 
-Override `watch` to announce changes that don't come from a request, such as a file the server serves changing on disk. The layer declares `needs { std.tasks.Tasks }` for `w.sleep`. The server runs `watch` alongside itself and waits for it when it stops, so return once `w.stopping()` is true. `w.sleep(duration)` waits and returns `false` when the server is stopping:
+Override `watch` to announce changes that don't come from a request, such as a file the server serves changing on disk. The layer declares `needs { std.tasks.Tasks }` for `w.sleep`.
+
+The server runs `watch` alongside itself and waits for it when it stops. Return once `w.stopping()` is true. `w.sleep(duration)` waits and returns `false` when the server is stopping:
 
 ```rust
 fn watch(w: bloody_mcp.Watch) {
@@ -205,7 +218,9 @@ The client is told which notifications it will get. Check resources here wheneve
 
 ## Asking the client for input
 
-In 2026-07-28 a server can't send requests to the client. Instead it returns an `input_required` result listing what it needs, and the client calls again with the answers. The SDK handles the wire format; a handler checks for an answer and asks if there is none.
+In 2026-07-28 a server can't send requests to the client. Instead it returns an `input_required` result listing what it needs. The client calls again with the answers.
+
+The SDK handles the wire format. A handler checks for an answer and requests input if there is none.
 
 ```rust
 "delete_all" => {
@@ -227,7 +242,12 @@ In 2026-07-28 a server can't send requests to the client. Instead it returns an 
 - `bloody_mcp.InputRequest.sample(prompt, max_tokens)` asks the client's model (`sampling`).
 - `bloody_mcp.InputRequest.list_roots()` asks for the client's roots (`roots`).
 
-Between rounds the server keeps no memory. Use `ctx.keep_state(s)` to send state the client echoes back, and read it with `ctx.state()`. The client can change it, so sign anything you rely on with an `bloody_mcp.StateKey`. The second argument binds the state to one request, such as the tool and the user, so it can't be replayed on another; sealed state also expires after `bloody_mcp.STATE_TTL` (10 minutes).
+Between rounds the server keeps no memory. Use `ctx.keep_state(s)` to send state the client echoes back, and read it with `ctx.state()`.
+
+The client can change the state, so sign anything you rely on with an `bloody_mcp.StateKey`:
+
+- The second argument binds the state to one request, such as the tool and the user. It can't be replayed on another.
+- Sealed state expires after `bloody_mcp.STATE_TTL` (10 minutes).
 
 ```rust
 let key = bloody_mcp.StateKey.random()?
@@ -286,6 +306,11 @@ priv layer LogFailures: bloody_mcp.Handler needs { bloody_mcp.Handler, std.Log }
 }
 ```
 
-Put access checks in `on_request`, not in `call_tool`: a request at the preview revision runs its tool without going through `Handler.call_tool`. Two things don't pass through `on_request` and `on_result`. `subscriptions/listen` goes to `listen`, and progress and log messages go straight to the client.
+Put access checks in `on_request`, not in `call_tool`. A request at the preview revision runs its tool without going through `Handler.call_tool`.
+
+These don't pass through `on_request` and `on_result`:
+
+- `subscriptions/listen`, which goes to `listen`
+- progress and log messages, which go straight to the client
 
 To offer these checks to other programs over MCP, see [Interceptors](extensions.md#interceptors).

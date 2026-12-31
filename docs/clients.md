@@ -40,7 +40,9 @@ A JSON-RPC error from the server fails with `jsonrpc.Error`, whose `code` and `m
 let c = bloody_mcp.http.Client.new(url, info).with_timeout(.Some(std.time.seconds(30)))
 ```
 
-`bloody_mcp.Client` waits 120 seconds for each message. When that runs out it sends `notifications/cancelled` and fails with a `TimedOut` I/O error, and you can keep using the client. `bloody_mcp.http.Client` waits 120 seconds for a response to start and 60 seconds between pieces of a streamed one, then closes the connection, which cancels the request.
+`bloody_mcp.Client` waits 120 seconds for each message. When that runs out, it sends `notifications/cancelled` and fails with a `TimedOut` I/O error. You can keep using the client.
+
+`bloody_mcp.http.Client` waits 120 seconds for a response to start and 60 seconds between pieces of a streamed one. Then it closes the connection, which cancels the request.
 
 ## Over HTTP
 
@@ -51,7 +53,16 @@ provide { bloody_mcp.http.Plain, bloody_mcp.ClientHandler.Refuse } {
 }
 ```
 
-`bloody_mcp.http.Plain` provides plain-HTTP connections and DNS (`http.TlsNone` and `http.DnsLookup`). `Client.new` allows `http://` only for loopback hosts. For `https://`, add Blood's TLS package with `blood pkg add http.tls --caps Clock,Fs,Net,Process,Random,Scheduler` and provide `http.tls.Live` and `http.DnsLookup` instead of `bloody_mcp.http.Plain`; `http.tls.Live` also needs `std.sys.TlsRoots`. `with_config(http.StreamConfig { allow_http: true, allow_private_ips: true })` allows plain HTTP on a private network.
+`bloody_mcp.http.Plain` provides plain-HTTP connections and DNS (`http.TlsNone` and `http.DnsLookup`). `Client.new` allows `http://` only for loopback hosts.
+
+For `https://`:
+
+1. Add Blood's TLS package with `blood pkg add http.tls --caps Clock,Fs,Net,Process,Random,Scheduler`.
+2. Provide `http.tls.Live` and `http.DnsLookup` instead of `bloody_mcp.http.Plain`.
+
+`http.tls.Live` also needs `std.sys.TlsRoots`.
+
+`with_config(http.StreamConfig { allow_http: true, allow_private_ips: true })` allows plain HTTP on a private network.
 
 The HTTP client also:
 
@@ -78,9 +89,23 @@ When a server requires authorization, give the client an `bloody_mcp.http.OAuth`
 4. sends the user to sign in with PKCE, checking `state` and `iss` on the way back;
 5. exchanges the code for a token and sends the request again.
 
-When it already has a refresh token from the same authorization server, it tries that first and signs in only if the refresh fails. A `403` asking for more scopes always signs in again, since a refresh can't widen them. If the new token still isn't enough, the same request signs in again only for scopes it hasn't asked for yet, and at most three times in all.
+When it already has a refresh token from the same authorization server, it tries that first. It signs in only if the refresh fails.
 
-Scopes come from the challenge, joined with those the client asked for before, or else from the server's metadata. `offline_access` is added when the authorization server supports it. When the server lists several authorization servers, the client uses the one its credentials are for, or the one it already has a token from, or else the first. If the server moves to another authorization server, the client drops its old registration and token and starts again there.
+A `403` for more scopes works differently:
+
+- The client always signs in again, since a refresh can't widen scopes.
+- If the new token still isn't enough, the same request signs in again, but only for scopes it hasn't requested yet.
+- The same request signs in at most three times in all.
+
+Scopes come from the challenge, joined with those the client requested before. Without them, scopes come from the server's metadata. `offline_access` is added when the authorization server supports it.
+
+When the server lists several authorization servers, the client picks one in this order:
+
+1. the one its credentials are for
+2. the one it already has a token from
+3. the first one
+
+If the server moves to another authorization server, the client drops its old registration and token. It starts again there.
 
 ```rust
 let oauth = bloody_mcp.http.OAuth.new("http://localhost:8765/callback", "notes-app")
@@ -109,15 +134,35 @@ let oauth = bloody_mcp.http.OAuth.new("http://localhost:8765/callback", "notes-a
 let document: str = oauth.client_metadata()?
 ```
 
-A client that can keep a private key, such as a web app, can prove who it is by signing. Add `with_client_key(key)` before calling `client_metadata`. The document then holds the public key, and the client signs its token requests with `private_key_jwt`. Load the key with `SigningKey.from_pem` so that it stays the same between runs. An authorization server that doesn't list `private_key_jwt` can't use such a document, and the client registers itself there instead. `with_client_key` also works with `with_credentials` when there is no secret.
+A client that can keep a private key, such as a web app, can prove who it is by signing. Add `with_client_key(key)` before calling `client_metadata`. Load the key with `SigningKey.from_pem` so that it stays the same between runs.
+
+With a key:
+
+- The document holds the public key.
+- The client signs its token requests with `private_key_jwt`.
+- An authorization server that doesn't list `private_key_jwt` can't use the document. The client registers itself there instead.
+
+`with_client_key` also works with `with_credentials` when there is no secret.
 
 ### Security checks
 
-The client refuses an authorization server that doesn't support PKCE with `S256`, or whose endpoints aren't HTTPS (plain `http://` is allowed only for `localhost`, `127.0.0.1` and `[::1]`). OAuth requests always use these rules, even when the MCP connection itself allows cleartext. It also refuses a token whose type is neither `Bearer` nor, with [DPoP](extensions.md#dpop), `DPoP`.
+The client refuses:
+
+- an authorization server that doesn't support PKCE with `S256`
+- an authorization server whose endpoints aren't HTTPS, except plain `http://` on `localhost`, `127.0.0.1` and `[::1]`
+- a token whose type is neither `Bearer` nor, with [DPoP](extensions.md#dpop), `DPoP`
+
+OAuth requests always use these rules, even when the MCP connection itself allows cleartext.
 
 ### Signing in
 
-Signing in is the app's job. Implement `authorize` in your `bloody_mcp.ClientHandler` layer: send the user to the URL, usually in a browser, wait for the redirect to `redirect_uri`, and return the full redirect URL. In this sketch, `wait_for_callback` stands for your own code.
+Signing in is the app's job. Implement `authorize` in your `bloody_mcp.ClientHandler` layer. It should:
+
+1. Send the user to the URL, usually in a browser.
+2. Wait for the redirect to `redirect_uri`.
+3. Return the full redirect URL.
+
+In this sketch, `wait_for_callback` stands for your own code.
 
 ```rust
 priv layer Browser: bloody_mcp.ClientHandler {
@@ -151,7 +196,9 @@ let saved: str = (try std.sys.Fs.read_text(path)).ok() ?? ""
 let oauth = bloody_mcp.http.OAuth.new("http://localhost:8765/callback", "notes-app").with_saved(saved)
 ```
 
-The text holds the access and refresh tokens and the client's registration, so keep it where you'd keep a password, such as a file only the user can read. It leaves out credentials you passed in. The client uses it only for the MCP server URL, authorization server and client ID it was saved for; otherwise, or when it can't be read, the user signs in again.
+The text holds the access and refresh tokens and the client's registration. Keep it where you'd keep a password, such as a file only the user can read. It leaves out credentials you passed in.
+
+The client uses the text only for the MCP server URL, authorization server and client ID it was saved for. For any other, or when the text can't be read, the user signs in again.
 
 ## Progress and notifications
 

@@ -96,7 +96,13 @@ Build it, then add `weather` to your agent as a stdio server:
 blood build weather.main -o weather
 ```
 
-To add a tool, write a struct for its arguments, list it, and handle its name in `call_tool`. `bloody_mcp.Args` turns the struct into the tool's JSON Schema, and `call.input` checks each call against it. The same `Weather` layer also runs [over HTTP](docs/http.md#serving).
+To add a tool:
+
+1. Write a struct for its arguments.
+2. List the tool in `list_tools`.
+3. Handle its name in `call_tool`.
+
+`bloody_mcp.Args` turns the struct into the tool's JSON Schema, and `call.input` checks each call against it. The same `Weather` layer also runs [over HTTP](docs/http.md#serving).
 
 > [!NOTE]
 > The SDK supports the 2026-07-28 spec and no older one. Some clients still open with the old `initialize` request, including the official TypeScript and Rust SDKs until you turn on [their 2026-07-28 mode](docs/testing.md#against-the-official-sdks).

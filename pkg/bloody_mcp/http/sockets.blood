@@ -1,10 +1,14 @@
 /// Closing the connection of a client that hangs up, so its request is cancelled.
 namespace bloody_mcp.http
 
-/// `std.sys.Net` with a closed connection reported as a failed read. The `http` package keeps a
-/// connection open after a plain end of input while a worker runs its request, so without this a
-/// client that hangs up holds its worker until the handler returns. [[serve]] uses it; provide it
-/// around your own `http` server when you run requests with [[Lane]].
+/// `std.sys.Net` with a closed connection reported as a failed read.
+///
+/// The `http` package keeps a connection open after a plain end of input while a worker runs its
+/// request. Without this layer, a client that hangs up holds its worker until the handler
+/// returns.
+///
+/// [[serve]] uses it. Provide it around your own `http` server when you run requests with
+/// [[Lane]].
 pub layer HangUps: std.sys.Net needs { std.sys.Net } {
     fn recv_upto(fd: std.os.Fd, mut into: std.bytes.Bytes, max_bytes: u64) -> u64 fails { std.sys.IoError } {
         let n: u64 = std.sys.Net.recv_upto(fd, mut into, max_bytes)?

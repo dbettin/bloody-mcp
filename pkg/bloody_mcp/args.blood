@@ -7,11 +7,22 @@ namespace bloody_mcp
 /// fieldless enum.
 ///
 /// A struct is an object with one property per field, named as the field is (so leave out
-/// `@std.Json(rename..)`). Fields are required unless they are `Option` or have a default; a
-/// field's doc comment is its `description` and a literal default its `default`. `str` is a
-/// string, `bool` a boolean, signed integers integers, unsigned ones integers from 0, `f32` and
-/// `f64` numbers, `Vec<T>` an array, `std.json.Value` any value, and a field whose type derives
-/// `bloody_mcp.Args` that type's schema. A fieldless enum is a string, one of its variant names.
+/// `@std.Json(rename..)`). Fields are required unless they are `Option` or have a default. A
+/// field's doc comment is its `description`. A literal default is its `default`.
+///
+/// A field's type sets its schema:
+///
+/// - `str`: a string.
+/// - `bool`: a boolean.
+/// - signed integers: integers.
+/// - unsigned integers: integers from 0.
+/// - `f32` and `f64`: numbers.
+/// - `Vec<T>`: an array.
+/// - `std.json.Value`: any value.
+/// - a type that derives `bloody_mcp.Args`: that type's schema.
+///
+/// A fieldless enum is a string, one of its variant names.
+///
 /// [[ArgsAttrs]] lists what `@bloody_mcp.Args(..)` may set on a field.
 @deriver(bloody_mcp.derive_args, attrs: bloody_mcp.ArgsAttrs, uses: [std.text.concat, std.Option, bloody_mcp.with_members, bloody_mcp.either])
 pub trait Args {

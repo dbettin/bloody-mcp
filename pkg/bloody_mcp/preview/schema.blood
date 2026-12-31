@@ -1,16 +1,28 @@
 /// A bounded JSON Schema 2020-12 validator for typed tool results (SEP-3676), which a client
 /// runs on every result and a server runs before sending one.
 ///
-/// It resolves `$ref` offline only: to `#` pointers in the same document, to an absolute `$id`
-/// declared in the documents it was given, and to the five built-in `urn:mcp:*` identifiers. Any
-/// other reference fails validation, as the SEP requires. It checks `type`, `enum`, `const`,
-/// `properties`, `required`, `additionalProperties`, `patternProperties`, `propertyNames`,
-/// `minProperties`, `maxProperties`, `dependentRequired`, `items`, `prefixItems`, `contains`,
-/// `minItems`, `maxItems`, `uniqueItems`, `minLength`, `maxLength`, `pattern`, the numeric
-/// bounds, `multipleOf`, `allOf`, `anyOf`, `oneOf`, `not`, and `if`/`then`/`else`. Annotations such
-/// as `title` and `format` are ignored. A schema that uses `unevaluatedProperties`,
-/// `unevaluatedItems`, `dependentSchemas`, `$dynamicRef` or `$anchor` fails validation rather than
-/// passing values it can't check.
+/// It resolves `$ref` offline only, to these targets:
+///
+/// - `#` pointers in the same document.
+/// - an absolute `$id` declared in the documents it was given.
+/// - the five built-in `urn:mcp:*` identifiers.
+///
+/// Any other reference fails validation, as the SEP requires.
+///
+/// It checks these keywords:
+///
+/// - any value: `type`, `enum`, `const`.
+/// - objects: `properties`, `required`, `additionalProperties`, `patternProperties`,
+///   `propertyNames`, `minProperties`, `maxProperties`, `dependentRequired`.
+/// - arrays: `items`, `prefixItems`, `contains`, `minItems`, `maxItems`, `uniqueItems`.
+/// - strings: `minLength`, `maxLength`, `pattern`.
+/// - numbers: the numeric bounds, `multipleOf`.
+/// - combinations: `allOf`, `anyOf`, `oneOf`, `not`, `if`/`then`/`else`.
+///
+/// It ignores annotations such as `title` and `format`.
+///
+/// A schema that uses `unevaluatedProperties`, `unevaluatedItems`, `dependentSchemas`,
+/// `$dynamicRef` or `$anchor` fails validation rather than passing values it can't check.
 namespace bloody_mcp.preview
 
 /// The deepest a value or schema may nest.

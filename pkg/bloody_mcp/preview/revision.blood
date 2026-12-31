@@ -8,11 +8,19 @@
 /// provide { Weather, WeatherTools, bloody_mcp.preview.Revision(bloody_mcp.preview.Options {}) } { bloody_mcp.stdio.serve()? }
 /// ```
 ///
-/// A request at `2027-03-30` gets `tools/list` with a required `outputSchema` and a `versionTag`
-/// on every tool, prompt, resource and template, and `tools/call` results as `result` plus
-/// `resultSchema`. A request at `2026-07-28` gets the same tools in that revision's form:
-/// `content` with the value as text, and `structuredContent` when the value is an object. Every
-/// transport that serves `bloody_mcp.Handler`, stdio and Streamable HTTP alike, serves both.
+/// A request at `2027-03-30` gets this form:
+///
+/// - `tools/list` with a required `outputSchema`.
+/// - a `versionTag` on every tool, prompt, resource and template.
+/// - `tools/call` results as `result` plus `resultSchema`.
+///
+/// A request at `2026-07-28` gets the same tools in that revision's form:
+///
+/// - `content` with the value as text.
+/// - `structuredContent` when the value is an object.
+///
+/// Every transport that serves `bloody_mcp.Handler`, stdio and Streamable HTTP alike, serves
+/// both.
 namespace bloody_mcp.preview
 
 /// The revision these drafts target.
