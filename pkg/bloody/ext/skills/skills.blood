@@ -249,7 +249,7 @@ priv fn frontmatter_json(text: str) -> Option<str> {
     let rest: str = text[body_at..].clone()
     let end: u64 = if rest.starts_with("---") { 0 } else { (rest.find("\n---") ?? return .None) + 1 }
     let yaml_text: str = rest[0..end].clone()
-    let doc: yaml.Doc = (try yaml.parse(yaml_text)).ok()?
+    let doc: yaml.Doc = (try yaml.Doc.parse(yaml_text)).ok()?
     let root: yaml.NodeId = doc.root_id()?
     if doc.kind(root) != yaml.NodeKind.Map { return .None }
     let out: str = ""
