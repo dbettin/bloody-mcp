@@ -7,7 +7,7 @@
   </a>
 </p>
 
-<h1 align="center">A Bloody MCP SDK</h1>
+<h1 align="center"><img src="docs/assets/logo.svg" height="44" alt=""> A Bloody MCP SDK</h1>
 
 <p align="center">
   Build <a href="https://modelcontextprotocol.io">Model Context Protocol</a> servers and clients in <a href="https://github.com/anomalyco/blood">Blood</a>.
@@ -150,5 +150,5 @@ Hemo-chan, at the top, is a character from [Blood's website](https://github.com/
 ---
 
 <p align="center">
-  <sub>Made by <a href="https://github.com/dbettin">Dave Bettin</a>. A community project, not affiliated with the Blood language project.</sub>
+  <sub>Made by <a href="https://github.com/dbettin">Dave Bettin</a>. Not affiliated with the Blood language project.<br>Model Context Protocol® and MCP™ and the MCP logo are trademarks of LF Projects, LLC. Bloody MCP is not affiliated with or endorsed by LF Projects.</sub>
 </p>
