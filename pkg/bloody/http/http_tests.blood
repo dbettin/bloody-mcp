@@ -205,7 +205,14 @@ test "protected resource metadata lives under the resource path" {
     assert metadata_path(a) == "/.well-known/oauth-protected-resource/mcp"
     assert metadata_url(a) == "https://api.example.com/.well-known/oauth-protected-resource/mcp"
     assert metadata_path(Auth { resource: "https://api.example.com/", authorization_servers: [] }) == "/.well-known/oauth-protected-resource"
+    assert metadata_url(Auth { resource: "https://API.example.com:443/mcp/", authorization_servers: [] }) == "https://api.example.com/.well-known/oauth-protected-resource/mcp"
     assert resource_metadata(a) == r#"{"resource":"https://api.example.com/mcp","authorization_servers":["https://auth.example.com"],"scopes_supported":["read","write"],"bearer_methods_supported":["header"]}"#
+}
+
+test "two resource URLs are the same despite case, a default port, a fragment and a trailing slash" {
+    assert same_resource("https://api.example.com/mcp", "HTTPS://API.example.com:443/mcp/#x")
+    assert !same_resource("https://api.example.com/mcp", "https://api.example.com:8443/mcp")
+    assert !same_resource("https://api.example.com/mcp", "https://api.example.com/mcp?tenant=a")
 }
 
 test "a bearer token is checked for its resource, expiry and scopes" {

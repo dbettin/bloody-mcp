@@ -3,15 +3,15 @@ namespace bloody.stdio
 /// A stream with CRLF endings, blank lines, multi-byte UTF-8 and no final newline.
 priv const STREAM: str = "{\"a\":1}\n\r\n{\"é\":\"日本\"}\r\n\n{\"b\":\"x😀\"}\n{\"tail\":true}"
 
-/// The lines of [[STREAM]] and what is left after them, by hand.
+/// The lines of [[STREAM]] and what is left after them, by hand: no `\r` and no blank lines.
 priv fn stream_lines() -> Vec<str> {
-    ["{\"a\":1}", "\r", "{\"é\":\"日本\"}\r", "", "{\"b\":\"x😀\"}", "rest:{\"tail\":true}"]
+    ["{\"a\":1}", "{\"é\":\"日本\"}", "{\"b\":\"x😀\"}", "rest:{\"tail\":true}"]
 }
 
 /// What `Lines` makes of `stream` arriving in pieces cut at `cuts`, in order.
 priv fn read_in_pieces(stream: str, cuts: Vec<u64>) -> Vec<str> fails { std.sys.IoError } {
     let bytes: [u8] = std.bytes.of_str(stream)
-    let lines: Lines = Lines {}
+    let lines: Lines = new_lines()?
     let out: Vec<str> = []
     let from: u64 = 0
     let ends: Vec<u64> = cuts.clone()
@@ -19,7 +19,7 @@ priv fn read_in_pieces(stream: str, cuts: Vec<u64>) -> Vec<str> fails { std.sys.
     for to in ends {
         add_piece(mut lines, bytes[from..to])
         from = to
-        while next_line(mut lines)? is .Some(line) { out.push(std.text.from_utf8(line) ?? "<not UTF-8>") }
+        while next_line(mut lines) is .Some(line) { out.push(std.text.from_utf8(line) ?? "<not UTF-8>") }
     }
     out.push("rest:${std.text.from_utf8(rest_of(mut lines)) ?? "<not UTF-8>"}")
     out

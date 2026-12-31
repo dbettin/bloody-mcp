@@ -79,14 +79,17 @@ test "serve answers each line and skips notifications and blank lines" {
     }
 }
 
-test "serve ends the connection on a line over MAX_LINE_BYTES" {
+test "serve drops a line over MAX_LINE_BYTES and answers the next one" {
     provide { Adder, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
-        let long: std.bytes.Bytes = std.bytes.Bytes.new()
-        long.push_byte(' ')
-        while long.len() <= MAX_LINE_BYTES { long.push_bytes(long.clone().view_of()) }
-        std.sys.Stdio.Capture.feed_text(long.to_str() ?? "")
-        let ended: Option<std.sys.IoKind> = try { serve()?; .None } catch { std.sys.IoError { kind, .. } => .Some(kind) }
-        assert ended == .Some(.Invalid)
+        let input: std.bytes.Bytes = std.bytes.Bytes.new()
+        input.push_byte('x')
+        while input.len() <= MAX_LINE_BYTES { input.push_bytes(input.clone().view_of()) }
+        input.push_byte('\n')
+        input.push_str(req("1", "tools/call", r#""name":"add","arguments":{"a":1,"b":2}"#))
+        input.push_byte('\n')
+        std.sys.Stdio.Capture.feed_text(input.to_str() ?? "")
+        serve()?
+        assert std.sys.Stdio.Capture.stdout_text()?.contains(r#""content":[{"type":"text","text":"3"}]"#)
     }
 }
 

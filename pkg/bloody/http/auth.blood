@@ -189,37 +189,22 @@ priv fn quoted(value: str) -> str {
 }
 
 /// Whether two resource URLs name the same resource, ignoring the case of the scheme and host,
-/// a fragment and a trailing slash.
+/// a default port, a fragment and a trailing slash.
 priv fn same_resource(a: str, b: str) -> bool {
     comparable(a) == comparable(b)
 }
 
 priv fn comparable(url: str) -> str {
-    let s: str = url[0..std.text.find_byte_from(url, 0, { b => b == '#' }) ?? url.len()].clone()
-    if s.ends_with("/") { s = s[0..s.len() - 1].clone() }
-    let (origin, _): (str, str) = url_parts(s)
-    "${std.text.ascii_lower_str(origin)}${s[origin.len()..]}"
+    let u: std.url.Url = std.url.parse(url) catch { std.Malformed { .. } => return url.clone() }
+    let path: str = if u.path.ends_with("/") { u.path[0..u.path.len() - 1].clone() } else { u.path.clone() }
+    let query: str = if u.query is .Some(q) { "?$q" } else { "" }
+    "${u.origin()}$path$query"
 }
 
-/// The origin (`https://host:port`) and path (at least `/`, without a trailing slash, query or
-/// fragment) of `url`.
+/// The origin (`https://host:port`, with the default port dropped) and path (at least `/`,
+/// without a trailing slash, query or fragment) of `url`; `("", "/")` when it isn't a URL.
 priv fn url_parts(url: str) -> (str, str) {
-    let colon: u64 = std.text.find_byte_from(url, 0, { b => b == ':' }) ?? url.len()
-    let after: u64 = if std.text.matches_at(url, colon, "://") { colon + 3 } else { 0 }
-    let rest: str = url[after..]
-    let end: u64 = rest.len()
-    for i in 0..rest.len() {
-        let b: u8 = rest.byte(i)
-        if b == '?' || b == '#' {
-            end = i
-            break
-        }
-    }
-    let rest2: str = rest[0..end]
-    let (host, path): (str, str) = match std.text.find_byte_from(rest2, 0, { b => b == '/' }) {
-        .Some(i) => (rest2[0..i].clone(), rest2[i..].clone()),
-        .None => (rest2.clone(), "/"),
-    }
-    let trimmed: str = if path.len() > 1 && path.ends_with("/") { path[0..path.len() - 1].clone() } else { path.clone() }
-    ("${url[0..after]}$host", trimmed)
+    let u: std.url.Url = std.url.parse(url) catch { std.Malformed { .. } => return ("", "/") }
+    let path: str = if u.path.len() > 1 && u.path.ends_with("/") { u.path[0..u.path.len() - 1].clone() } else if u.path.is_empty() { "/" } else { u.path.clone() }
+    (u.origin(), path)
 }

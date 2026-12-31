@@ -126,20 +126,9 @@ pub fn post_webhook(url: str, headers: Vec<(str, str)>, body: str, trusted: bool
 
 /// The origin of an absolute `http` or `https` URL, such as `https://example.com:8443`.
 priv fn origin_of(url: str) -> Option<str> {
-    let scheme: u64 = if url.starts_with("https://") { 8 } else if url.starts_with("http://") { 7 } else { return .None }
-    let rest: str = url[scheme..].clone()
-    let end: u64 = rest.len()
-    for i in 0..rest.len() {
-        let b: u8 = rest.byte(i)
-        if b == '/' || b == '?' || b == '#' {
-            end = i
-            break
-        }
-    }
-    if end == 0 { return .None }
-    let host: str = rest[0..end].clone()
-    if host.contains("@") || host.contains(" ") { return .None }
-    .Some(std.text.ascii_lower_str("${url[0..scheme]}$host"))
+    let u: std.url.Url = (try std.url.parse(url)).ok() ?? return .None
+    if (u.scheme != "http" && u.scheme != "https") || u.host.is_empty() || !u.userinfo.is_empty() { return .None }
+    .Some(u.origin())
 }
 
 priv fn subscribe(params: str, principal: str) -> str needs { Store, Source, std.sys.Clock, std.sys.Random } fails { jsonrpc.RpcError } {

@@ -4,7 +4,7 @@ namespace bloody.stdio
 /// line. The server's stderr goes to this process's stderr.
 pub linear struct ChildProcess {
     priv child: std.sys.IoChild
-    priv lines: Lines = Lines {}
+    priv lines: Lines
     priv chunk: std.bytes.Bytes = std.bytes.Bytes.new()
 }
 
@@ -17,7 +17,8 @@ pub fn ChildProcess.spawn(cmd: std.sys.Command) -> ChildProcess needs { std.sys.
         own_group: true,
         reset_sigpipe: true,
     }
-    ChildProcess { child: std.sys.spawn_io(cmd, options)? }
+    let lines: Lines = new_lines()?
+    ChildProcess { child: std.sys.spawn_io(cmd, options)?, lines }
 }
 
 /// Closes the server's stdin, which asks it to exit, and waits up to `grace` for it before
@@ -43,7 +44,7 @@ impl bloody.Transport for ChildProcess {
 
     fn receive(mut t: ChildProcess, timeout: Option<std.time.Duration>) -> Option<str> fails { std.sys.IoError } {
         loop {
-            if next_line(mut t.lines)? is .Some(bytes) {
+            if next_line(mut t.lines) is .Some(bytes) {
                 let line: str = std.text.from_utf8(bytes) ?? ""
                 if line.trim().is_empty() { continue }
                 return .Some(line)

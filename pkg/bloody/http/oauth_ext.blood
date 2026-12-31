@@ -117,7 +117,7 @@ priv const JWT_BEARER: str = "urn:ietf:params:oauth:grant-type:jwt-bearer"
 /// Trades the user's ID token for an ID-JAG naming the authorization server `audience` and the
 /// MCP server `resource` (RFC 8693 token exchange).
 priv fn id_jag(idp: IdpExchange, audience: str, resource: str, scope: str) -> str needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } fails { jsonrpc.Error, http.ClientError } {
-    if !idp.token_endpoint.starts_with("https://") && !is_loopback_url(idp.token_endpoint) {
+    if !idp.token_endpoint.starts_with("https://") && !bloody.is_loopback_url(idp.token_endpoint) {
         fail failed("the identity provider's token endpoint `${idp.token_endpoint}` isn't HTTPS")
     }
     let body: str = ""

@@ -119,19 +119,21 @@ pub fn OAuth.client_metadata(o: OAuth) -> str fails { jsonrpc.Error } {
 /// Fails unless `url` can be a client ID: HTTPS with a path, and no fragment, user info or dot
 /// segments.
 priv fn check_metadata_url(url: str) fails { jsonrpc.Error } {
-    let (origin, path): (str, str) = url_parts(url)
-    let dots: bool = path.split("/").any { p =>
+    // `std.url.parse` resolves dot segments, so look for them in the text as written.
+    let dots: bool = url.split("/").any { p =>
         let plain: str = std.text.ascii_lower_str(p).replace("%2e", ".")
         plain == "." || plain == ".."
     }
-    if !origin.starts_with("https://") || origin.len() == 8 || path == "/" || dots || origin.contains("@") || url.contains("#") {
+    let u: Option<std.url.Url> = (try std.url.parse(url)).ok()
+    let fine: bool = u is .Some(v) && v.scheme == "https" && !v.host.is_empty() && v.path != "/" && v.userinfo.is_empty() && v.fragment.is_none()
+    if !fine || dots {
         fail failed("the client metadata URL `$url` must be HTTPS with a path, and have no fragment, user info or dot segments")
     }
 }
 
 /// Fails unless the user can be sent back to `uri`: HTTPS or a loopback host.
 priv fn check_redirect(uri: str) fails { jsonrpc.Error } {
-    if !(uri.starts_with("https://") || is_loopback_url(uri)) || uri.contains("#") {
+    if !(uri.starts_with("https://") || bloody.is_loopback_url(uri)) || uri.contains("#") {
         fail failed("the redirect URI `$uri` must be HTTPS or on localhost, without a fragment")
     }
 }
@@ -274,7 +276,7 @@ priv fn check_server(o: OAuth, issuer: str, as_doc: ServerDoc) fails { jsonrpc.E
         fail failed("the authorization server doesn't support PKCE with S256")
     }
     for endpoint in [as_doc.authorization_endpoint.clone(), as_doc.token_endpoint.clone(), (as_doc.registration_endpoint ?? "https://").clone()] {
-        if !endpoint.starts_with("https://") && !(o.local_server && is_loopback_url(endpoint)) {
+        if !endpoint.starts_with("https://") && !(o.local_server && bloody.is_loopback_url(endpoint)) {
             fail failed("the authorization server endpoint `$endpoint` isn't HTTPS")
         }
     }
@@ -313,7 +315,7 @@ priv fn OAuth.get_token(
     }
 
     if o.grant is .AuthorizationCode { check_redirect(o.redirect_uri)? }
-    o.local_server = is_loopback_url(server_url)
+    o.local_server = bloody.is_loopback_url(server_url)
     let prm: ResourceDoc = resource_doc(server_url, challenge_param(header, "resource_metadata"), o.local_server)?
     if !resource_allowed(server_url, prm.resource) {
         fail failed("the server's metadata names resource `${prm.resource}`, not `$server_url`")
@@ -384,7 +386,8 @@ priv fn OAuth.get_token(
         o.registration = .Some(client.clone())
     }
 
-    let verifier: str = random_text(32)?
+    let pkce: mcp.oauth.Pkce = mcp.oauth.Pkce.from_entropy(random_32()?)
+    let verifier: str = pkce.verifier.clone()
     let state: str = random_text(16)?
     let url: str = as_doc.authorization_endpoint.clone()
     let q: str = ""
@@ -392,8 +395,8 @@ priv fn OAuth.get_token(
     form_field(mut q, "client_id", client.client_id)
     form_field(mut q, "redirect_uri", o.redirect_uri)
     form_field(mut q, "state", state)
-    form_field(mut q, "code_challenge", std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(verifier)), .UrlNoPad))
-    form_field(mut q, "code_challenge_method", "S256")
+    form_field(mut q, "code_challenge", pkce.challenge)
+    form_field(mut q, "code_challenge_method", pkce.method)
     form_field(mut q, "resource", prm.resource)
     if !scope.is_empty() { form_field(mut q, "scope", scope) }
     url.push(if std.text.find_byte_from(url, 0, { b => b == '?' }).is_some() { "&" } else { "?" })
@@ -568,7 +571,7 @@ priv struct Fetched {
 /// only when `local` says loopback is expected, so a remote server can't send the client to
 /// services on its own machine.
 priv fn fetch(url: str, move req: http.ClientRequest, local: bool, total_ms: u64 = 60_000) -> Fetched needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } fails { http.ClientError } {
-    let loopback: bool = local && is_loopback_url(url)
+    let loopback: bool = local && bloody.is_loopback_url(url)
     let config: http.StreamConfig = http.StreamConfig { allow_http: loopback, allow_private_ips: loopback, max_body_bytes: .Some(1 << 20) }
     let s: http.HttpStream = http.HttpStream.open(req.with_timeout(http.ClientTimeout { connect_ms: 10_000, headers_ms: 30_000, total_ms, idle_ms: 30_000 }), config)?
     defer http.HttpStream.close(move s)
@@ -621,6 +624,18 @@ priv fn random_text(n: u64) -> str needs { std.sys.Random } fails { jsonrpc.Erro
         std.os.Errno { .. } => fail failed("no random bytes are available"),
     }
     std.enc.base64_str(bytes, .UrlNoPad)
+}
+
+/// 32 random bytes, for a PKCE verifier.
+priv fn random_32() -> [u8; 32] needs { std.sys.Random } fails { jsonrpc.Error } {
+    let bytes: Vec<u8> = try {
+        std.sys.Random.bytes(32)?
+    } catch {
+        std.os.Errno { .. } => fail failed("no random bytes are available"),
+    }
+    let out: [u8; 32] = [0; 32]
+    for i in 0..32 { out[i] = bytes[i] }
+    out
 }
 
 /// Appends `key=value`, form-encoded, to `out`, with `&` before it when `out` isn't empty.
@@ -698,7 +713,7 @@ priv fn trim_slash(s: str) -> str {
 
 /// `web` for an HTTPS redirect to a non-loopback host, `native` for loopback.
 priv fn application_type(redirect_uri: str) -> str {
-    if redirect_uri.starts_with("https://") && !is_loopback_url(redirect_uri) { "web" } else { "native" }
+    if redirect_uri.starts_with("https://") && !bloody.is_loopback_url(redirect_uri) { "web" } else { "native" }
 }
 
 priv fn words(s: str) -> Vec<str> {

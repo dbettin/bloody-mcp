@@ -8,29 +8,16 @@ pub struct SigningKey {
 }
 
 /// The key in `pem`, a PKCS #8 `PRIVATE KEY` or SEC 1 `EC PRIVATE KEY` block for P-256.
+/// `tls.ServerKey` parses it and checks the scalar.
 pub fn SigningKey.from_pem(pem: str) -> SigningKey fails { jsonrpc.Error } {
-    let body: str = ""
-    for line in pem.split("\n") {
-        let l: str = line.trim()
-        if l.is_empty() || l.starts_with("-----") { continue }
-        body.push(l)
+    let key: tls.ServerKey = tls.ServerKey.from_pem(std.bytes.of_str(pem)) catch {
+        tls.ServerConfigError.BadPem => fail failed("the key is not valid PEM"),
+        _ => fail failed("the key is not a P-256 private key"),
     }
-    let der: Vec<u8> = (try std.enc.base64_decode_vec(std.bytes.of_str(body), .Standard)).ok() ?? fail failed("the key is not valid PEM")
-    // ECPrivateKey (RFC 5915): INTEGER 1, then the 32-byte scalar as an OCTET STRING.
-    let marker: [u8; 5] = [0x02, 0x01, 0x01, 0x04, 0x20]
-    if der.len() < 37 { fail failed("the key is not a P-256 private key") }
-    for i in 0..der.len() - 36 {
-        let hit: bool = true
-        for j in 0..5 {
-            if der[i + j] != marker[j] { hit = false }
-        }
-        if !hit { continue }
-        let d: Vec<u8> = []
-        for j in 0..32 { d.push(der[i + 5 + j]) }
-        if !tls.p256_scalar_valid(scalar(d)) { fail failed("the key is not a P-256 private key") }
-        return SigningKey { d }
-    }
-    fail failed("the key is not a P-256 private key")
+    let secret: tls.Secret32 = key.into_p256_secret() catch { _ => fail failed("the key is not a P-256 private key") }
+    let d: Vec<u8> = secret.expose().to_vec()
+    secret.wipe()
+    SigningKey { d }
 }
 
 /// A new random key.

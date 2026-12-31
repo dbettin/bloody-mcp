@@ -567,15 +567,5 @@ priv fn origin_allowed(origin: str, options: Options) -> bool {
     for allowed in options.allowed_origins {
         if allowed == origin { return true }
     }
-    let rest: str = if origin.starts_with("http://") {
-        origin[7..]
-    } else if origin.starts_with("https://") {
-        origin[8..]
-    } else {
-        return false
-    }
-    for host in ["localhost", "127.0.0.1", "[::1]"] {
-        if rest == host || rest.starts_with("$host:") { return true }
-    }
-    false
+    bloody.is_loopback_url(origin)
 }
