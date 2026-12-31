@@ -110,7 +110,7 @@ main p.bm-headline { margin: 0; max-width: 680px; font-size: 21px; line-height: 
   .bm-setup td:first-child { font-weight: 600; }
 }
 .bm-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 22px 0 24px; }
-.bm-card { padding: 20px 20px 8px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg-2); }
+.bm-card { display: flex; flex-direction: column; padding: 20px 20px 8px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg-2); }
 .bm-card-ours { border-color: color-mix(in srgb, var(--red) 55%, transparent); background: radial-gradient(120% 100% at 100% 0, color-mix(in srgb, var(--red) 14%, transparent), transparent 65%), var(--bg-2); }
 main .bm-card p { margin: 0; }
 main .bm-card p.bm-card-name { color: var(--ink-2); font-size: 13px; letter-spacing: .08em; text-transform: uppercase; }
@@ -119,7 +119,7 @@ main .bm-card p.bm-card-big { margin: 10px 0 4px; color: var(--ink-3); font-size
 .bm-card-ours .bm-card-big b { color: var(--red); }
 main .bm-card p.bm-card-tag { margin: 0 0 14px; color: var(--ink-3); font-size: 12px; }
 .bm-card-ours .bm-card-tag { color: var(--red-ink); font-weight: 600; }
-.bm-card dl { margin: 0; }
+.bm-card dl { margin: auto 0 0; }
 .bm-card dl > div { display: flex; justify-content: space-between; gap: 10px; padding: 7px 0; font-size: 13px; }
 .bm-card dl > div:nth-child(odd) { margin: 0 -10px; padding: 7px 10px; border-radius: 6px; background: var(--panel-2); }
 .bm-card dt { color: var(--ink-3); }

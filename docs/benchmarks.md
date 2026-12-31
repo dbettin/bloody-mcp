@@ -7,7 +7,7 @@
 <div class="bm-cards">
 <div class="bm-card bm-card-ours"><p class="bm-card-name">Bloody MCP</p><p class="bm-card-big"><b>54,604</b> req/s</p><p class="bm-card-tag">1.7× rmcp · 38× TypeScript</p>
 <dl><div><dt>1 connection</dt><dd>8,659 req/s</dd></div><div><dt>p99 latency</dt><dd>1.97 ms</dd></div><div><dt>Peak memory</dt><dd>4.2 MB</dd></div><div><dt>Ready</dt><dd>12 ms</dd></div><div><dt>Size</dt><dd>1.9 MB binary</dd></div></dl></div>
-<div class="bm-card"><p class="bm-card-name">Rust rmcp 3.17.1</p><p class="bm-card-big"><b>32,406</b> req/s</p><p class="bm-card-tag">Tokio, release build with LTO</p>
+<div class="bm-card"><p class="bm-card-name">Rust rmcp 3.17.1</p><p class="bm-card-big"><b>32,406</b> req/s</p><p class="bm-card-tag">Tokio, LTO build</p>
 <dl><div><dt>1 connection</dt><dd>6,939 req/s</dd></div><div><dt>p99 latency</dt><dd>2.04 ms</dd></div><div><dt>Peak memory</dt><dd>11.1 MB</dd></div><div><dt>Ready</dt><dd>10 ms</dd></div><div><dt>Size</dt><dd>3.8 MB binary</dd></div></dl></div>
 <div class="bm-card"><p class="bm-card-name">TypeScript SDK 2.6.0</p><p class="bm-card-big"><b>1,428</b> req/s</p><p class="bm-card-tag">Node 26.15.1</p>
 <dl><div><dt>1 connection</dt><dd>1,113 req/s</dd></div><div><dt>p99 latency</dt><dd>47.61 ms</dd></div><div><dt>Peak memory</dt><dd>291.5 MB</dd></div><div><dt>Ready</dt><dd>234 ms</dd></div><div><dt>Size</dt><dd>26 MB node_modules</dd></div></dl></div>
