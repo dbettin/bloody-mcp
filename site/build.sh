@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds the docs site into site/dist: the README, the guides, every package's API, and an MCP
 # page for the server mcp.blooddocs.dev runs at /docs/mcp.
-# Needs Bloodroot (https://github.com/dbettin/bloodroot) with --mcp-url on the PATH, or in $BLOODROOT.
+# Needs Bloodroot (https://github.com/dbettin/blood-root) with --mcp-url on the PATH, or in $BLOODROOT.
 set -eu
 cd "$(dirname "$0")/.."
 "${BLOODROOT:-bloodroot}" . "${1:-site/dist}" --rev "${REV:-v0.2.0}" --repo https://github.com/dbettin/bloody-mcp --style site/style --logo docs/assets/logo.svg --card docs/assets/card.png --url https://mcp.blooddocs.dev \
