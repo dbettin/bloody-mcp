@@ -1,9 +1,10 @@
 #!/bin/sh
-# Builds the docs site into site/dist: the README, the guides and every package's API.
-# Needs hemopedia (from https://github.com/dbettin/blood-docs) on the PATH.
+# Builds the docs site into site/dist: the README, the guides, every package's API, and an MCP
+# page for the server mcp.blooddocs.dev runs at /docs/mcp.
+# Needs hemopedia (https://github.com/dbettin/hemopedia) with --mcp-url on the PATH, or in $HEMOPEDIA.
 set -eu
 cd "$(dirname "$0")/.."
 "${HEMOPEDIA:-hemopedia}" . "${1:-site/dist}" --rev "${REV:-v0.2.0}" --repo https://github.com/dbettin/bloody-mcp --style site/style \
   --guide docs/installation.md --guide docs/servers.md --guide docs/clients.md --guide docs/http.md \
   --guide docs/extensions.md --guide docs/testing.md --guide docs/benchmarks.md --guide docs/blood-mcp.md \
-  --foot docs/about.md
+  --foot docs/about.md --mcp-url https://mcp.blooddocs.dev/docs/mcp
