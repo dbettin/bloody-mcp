@@ -32,7 +32,7 @@ In 2026-07-28 there's no `initialize` handshake. Each request carries its protoc
 - [tour.blooddocs.dev](https://tour.blooddocs.dev) is the tour: 26 short lessons and 28 deep dives, each with a program you can run.
 - [vials.blooddocs.dev](https://vials.blooddocs.dev) is Vials, the Blood package browser. It searches Blood packages and shows each one's API docs and source.
 - [mcp.blooddocs.dev](https://mcp.blooddocs.dev) has the docs for Bloody MCP, an SDK for MCP servers and clients in Blood. Its `/mcp` is the docs MCP server.
-- [hemopedia.blooddocs.dev](https://hemopedia.blooddocs.dev) is hemopedia, which builds API docs for any Blood project.
+- [bloodroot.blooddocs.dev](https://bloodroot.blooddocs.dev) is Bloodroot, which builds API docs for any Blood project.
 
 ## Dave's other MCP projects
 
@@ -40,5 +40,5 @@ In 2026-07-28 there's no `initialize` handshake. Each request carries its protoc
   <a class="mail" href="https://mcpbits.substack.com"><b>MCP Bits</b><span>A weekly newsletter on accepted SEPs, SDK releases and security fixes.</span><small>mcpbits.substack.com</small></a>
   <a class="board" href="https://mcpspecyet.org"><b>MCP spec yet?</b><span>Every MCP feature by stage, from open SEP to core spec, and the official SDKs that support it. Rechecked every Sunday and Wednesday.</span><small>mcpspecyet.org</small></a>
   <a class="server" href="https://blooddocs.dev/mcp.html"><b>Blood docs MCP server</b><span>Runs on this SDK. Agents search the Blood docs there and compile and run Blood programs.</span><small>mcp.blooddocs.dev/mcp</small></a>
-  <a class="book" href="https://hemopedia.blooddocs.dev"><b>hemopedia</b><span>Builds these pages. <code>hemopedia mcp</code> serves any Blood project's API docs to an agent.</span><small>hemopedia.blooddocs.dev</small></a>
+  <a class="book" href="https://bloodroot.blooddocs.dev"><b>Bloodroot</b><span>Builds these pages. <code>bloodroot mcp</code> serves any Blood project's API docs to an agent.</span><small>bloodroot.blooddocs.dev</small></a>
 </div>

@@ -1,4 +1,4 @@
-/* Bloody MCP's look on top of hemopedia's pages, which bring the Blood docs' colors and OpenMono type. */
+/* Bloody MCP's look on top of Bloodroot's pages, which bring the Blood docs' colors and OpenMono type. */
 @font-face { font-family: Anton; src: url(fonts/anton.woff2) format("woff2"); font-display: swap; }
 
 .brand { display: flex; align-items: center; gap: 0; color: var(--red); font: 400 26px/1 Anton, Impact, "Arial Narrow Bold", sans-serif; text-transform: uppercase; }
