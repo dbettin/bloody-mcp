@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 # Builds the Blood, TypeScript and Rust servers, loads each with `tools/call add` over Streamable
 # HTTP using oha, and prints a Markdown table. Needs blood, node, cargo and oha on PATH.
+# Each server runs RUNS times in a fresh process, taking turns with the others; the table shows
+# the median of each column and the lowest and highest req/s over 32 connections.
 #
-#     bench/run.sh            # 10 s per run
-#     SECONDS_PER_RUN=30 bench/run.sh
+#     bench/run.sh                    # 3 runs of 10 s per load
+#     RUNS=5 SECONDS_PER_RUN=30 bench/run.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
 duration="${SECONDS_PER_RUN:-10}s"
+runs="${RUNS:-3}"
 out="$(mktemp -d)"
 
 blood build demo_server.main -o "$out/blood-server" >/dev/null
@@ -44,15 +47,31 @@ run() {
   read -r many_rps many_p50 many_p99 < <(load "$port" 32)
   local loaded; loaded=$(mb "$pid" VmHWM)
   kill "$pid"; wait "$pid" 2>/dev/null || true
-  echo "| $name | $many_rps | $many_p50 | $many_p99 | $one_rps | $one_p50 | $ready | $idle | $loaded | $size |"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$many_rps" "$many_p50" "$many_p99" \
+    "$one_rps" "$one_p50" "$ready" "$idle" "$loaded" "$size" >> "$out/runs.tsv"
 }
 
-echo "| Server | req/s (32 conn) | p50 ms | p99 ms | req/s (1 conn) | p50 ms | ready ms | RSS idle MB | peak RSS MB | size |"
-echo "|---|---:|---:|---:|---:|---:|---:|---:|---:|---|"
 threads=$(nproc)
-run "Blood, $threads threads (bloody-mcp)" 8101 "$(du -h "$out/blood-server" | cut -f1) binary" "$out/blood-server" --http 8101
-run "Blood, $threads threads, workers: 0 (bloody-mcp)" 8105 "$(du -h "$out/blood-server" | cut -f1) binary" env DEMO_WORKERS=0 "$out/blood-server" --http 8105
-run "Blood, 1 server thread (bloody-mcp)" 8104 "$(du -h "$out/blood-server" | cut -f1) binary" env DEMO_THREADS=1 "$out/blood-server" --http 8104
+rmcp=$(awk '/^name = "rmcp"/ { getline; gsub(/[^0-9.]/, ""); print }' bench/rust/Cargo.lock)
+for _ in $(seq "$runs"); do
+run "Bloody MCP, $threads threads" 8101 "$(du -h "$out/blood-server" | cut -f1) binary" "$out/blood-server" --http 8101
+run "Bloody MCP, $threads threads, workers: 0" 8105 "$(du -h "$out/blood-server" | cut -f1) binary" env DEMO_WORKERS=0 "$out/blood-server" --http 8105
+run "Bloody MCP, 1 server thread" 8104 "$(du -h "$out/blood-server" | cut -f1) binary" env DEMO_THREADS=1 "$out/blood-server" --http 8104
 run "TypeScript SDK 2.6.0 (Node $(node -v))" 8102 "$(du -sh bench/ts/node_modules | cut -f1) node_modules" node bench/ts/server.mjs 8102
-run "Rust rmcp 3.17.0" 8103 "$(du -h bench/rust/target/release/bench-server | cut -f1) binary" bench/rust/target/release/bench-server 8103
+run "Rust rmcp $rmcp" 8103 "$(du -h bench/rust/target/release/bench-server | cut -f1) binary" bench/rust/target/release/bench-server 8103
+done
+
+echo "| Server | req/s (32 conn) | range | p50 ms | p99 ms | req/s (1 conn) | p50 ms | ready ms | RSS idle MB | peak RSS MB | size |"
+echo "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|"
+node -e '
+  const rows = require("fs").readFileSync(process.argv[1], "utf8").trim().split("\n").map((l) => l.split("\t"));
+  const median = (xs) => { xs = xs.map(Number).sort((a, b) => a - b); const m = xs.length >> 1; return xs.length % 2 ? xs[m] : (xs[m - 1] + xs[m]) / 2; };
+  const fmt = (x, like) => like.includes(".") ? x.toFixed(like.split(".")[1].length) : String(Math.round(x));
+  for (const name of [...new Set(rows.map((r) => r[0]))]) {
+    const mine = rows.filter((r) => r[0] === name);
+    const col = (i) => fmt(median(mine.map((r) => r[i])), mine[0][i]);
+    const rps = mine.map((r) => Number(r[1]));
+    console.log(`| ${name} | ${col(1)} | ${Math.min(...rps)}–${Math.max(...rps)} | ${[2, 3, 4, 5, 6, 7, 8].map(col).join(" | ")} | ${mine[0][9]} |`);
+  }
+' "$out/runs.tsv"
 rm -rf "$out"

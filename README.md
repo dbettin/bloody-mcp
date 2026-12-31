@@ -30,7 +30,7 @@
   <a href="#examples"><b>Examples</b></a>
 </p>
 
-MCP lets AI apps call tools and read data that your program provides. This SDK passes the [official conformance suite](docs/testing.md#conformance-suite) and served 58,724 requests per second on four cores, in under 10 MB of memory ([benchmarks](docs/benchmarks.md)).
+MCP lets AI apps call tools and read data that your program provides. This SDK passes the [official conformance suite](docs/testing.md#conformance-suite) and served 54,604 requests per second on four vCPUs, in under 5 MB of memory ([benchmarks](docs/benchmarks.md)).
 
 ## Quick start
 
