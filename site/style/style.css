@@ -1,11 +1,5 @@
-/* Bloody MCP's look on top of hemopedia's pages. */
-@font-face { font-family: "Plex Mono"; src: url(fonts/plex-mono-400-normal.woff2) format("woff2"); font-weight: 400; font-display: swap; }
-@font-face { font-family: "Plex Mono"; src: url(fonts/plex-mono-400-italic.woff2) format("woff2"); font-weight: 400; font-style: italic; font-display: swap; }
-@font-face { font-family: "Plex Mono"; src: url(fonts/plex-mono-500-normal.woff2) format("woff2"); font-weight: 500; font-display: swap; }
-@font-face { font-family: "Plex Mono"; src: url(fonts/plex-mono-700-normal.woff2) format("woff2"); font-weight: 600 700; font-display: swap; }
+/* Bloody MCP's look on top of hemopedia's pages, which bring the Blood docs' colors and OpenMono type. */
 @font-face { font-family: Anton; src: url(fonts/anton.woff2) format("woff2"); font-display: swap; }
-
-:root { --mono: "Plex Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
 
 .brand { display: flex; align-items: center; gap: 0; color: var(--red); font: 400 26px/1 Anton, Impact, "Arial Narrow Bold", sans-serif; text-transform: uppercase; }
 .brand span { padding-top: 5px; font: 500 13px/1 var(--mono); letter-spacing: .1em; }
