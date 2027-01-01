@@ -592,12 +592,8 @@ priv fn get(url: str, accept: str) -> str needs { http.Tls, std.sys.Net, std.sys
     let config: http.StreamConfig = http.StreamConfig { allow_http: local, allow_private_ips: local, max_body_bytes: .Some(MAX_DOCUMENT_BYTES) }
     let s: http.HttpStream = http.HttpStream.open(req.with_timeout(http.ClientTimeout { connect_ms: 10_000, headers_ms: 30_000, total_ms: 60_000, idle_ms: 30_000 }), config)?
     defer http.HttpStream.close(move s)
-    let body: std.bytes.Bytes = std.bytes.Bytes.new()
-    loop {
-        let .Some(chunk) = s.next_chunk()? else { break }
-        body.push_bytes(chunk)
-    }
+    let body: Vec<u8> = s.read_all_bytes()?
     let status: u16 = s.status()
     if status < 200 || status >= 300 { fail bad("`$url` answered HTTP $status") }
-    body.to_str() ?? fail bad("`$url` answered with a body that isn't UTF-8")
+    std.text.from_utf8(body) ?? fail bad("`$url` answered with a body that isn't UTF-8")
 }

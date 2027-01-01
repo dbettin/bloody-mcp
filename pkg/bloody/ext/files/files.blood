@@ -401,8 +401,7 @@ pub fn is_safe_path(p: str) -> bool {
 priv fn is_token(name: str) -> bool {
     if name.is_empty() { return false }
     for b in std.bytes.of_str(name) {
-        let ok: bool = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || "!#$$%&'*+-.^_`|~".contains(std.text.from_utf8_lossy([b]))
-        if !ok { return false }
+        if !http.is_tchar(b) { return false }
     }
     true
 }
@@ -496,12 +495,9 @@ pub fn fetch(t: DownloadTarget, at: Where, credential: Option<str> = .None) -> V
     defer http.HttpStream.close(move s)
     let status: u16 = s.status()
     if status != 200 { fail refuse("the target answered HTTP $status") }
-    let body: Vec<u8> = []
-    loop {
-        let .Some(chunk) = s.next_chunk()? else { break }
-        if body.len() + chunk.len() > t.size { fail refuse("the download is larger than the ${t.size} bytes the target declares") }
-        for b in chunk { body.push(b) }
-    }
+    // The stream's cap is one byte over the declared size, so a larger download stops there.
+    let body: Vec<u8> = s.read_all_bytes()?
+    if body.len() > t.size { fail refuse("the download is larger than the ${t.size} bytes the target declares") }
     check_download(t, body)?
     body
 }
