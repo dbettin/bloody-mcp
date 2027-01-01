@@ -193,7 +193,7 @@ priv fn verify_endpoint(hook: HookInfo) needs { Store, std.sys.Clock, std.sys.Ra
     let challenge: str = bloody.random_token(32)
     let webhook_id: str = "msg_verification_${bloody.random_token(16)}"
     if !Store.verify(hook.sub.principal, hook.id, hook.url, hook.secret, webhook_id, "{\"type\":\"verification\",\"challenge\":\"$challenge\"}", challenge) {
-        fail error(ERR_RESOURCE_EXHAUSTED, "Too many webhook verifications under way; try again shortly", "{\"limit\":\"verifications\",\"max\":$MAX_VERIFYING}")
+        fail error(ERR_RESOURCE_EXHAUSTED, "Too many webhook verifications under way; try again shortly", limit_json("verifications", MAX_VERIFYING))
     }
     let waited: u64 = 0
     let outcome: str = loop {
@@ -203,7 +203,7 @@ priv fn verify_endpoint(hook: HookInfo) needs { Store, std.sys.Clock, std.sys.Ra
         waited += 5
     }
     if !outcome.is_empty() {
-        fail error(ERR_CALLBACK_ENDPOINT, "Webhook endpoint verification failed: $outcome", "{\"reason\":\"$outcome\"}")
+        fail error(ERR_CALLBACK_ENDPOINT, "Webhook endpoint verification failed: $outcome", strings_json([("reason", outcome.clone())]))
     }
     Store.mark_verified(hook.sub.principal, hook.url)
 }

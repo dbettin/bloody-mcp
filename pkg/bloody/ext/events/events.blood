@@ -27,6 +27,25 @@ pub fn error(code: i32, message: str, data: str = "") -> jsonrpc.RpcError {
     jsonrpc.RpcError { code, message: message.clone(), data: if data.is_empty() { .None } else { .Some(data.clone()) } }
 }
 
+/// Error data: an object of string members, in order.
+priv fn strings_json(members: [(str, str)]) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    for m in members { w.field_str(m.0, m.1) }
+    w.end_object()
+    w.finish()
+}
+
+/// Error data for a limit named `limit` of `max`.
+priv fn limit_json(limit: str, max: u64) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("limit", limit)
+    w.field_u64("max", max)
+    w.end_object()
+    w.finish()
+}
+
 /// Whether an error from [[Source.check]] ends the subscription rather than being reported
 /// and retried: `NotFound`, `Forbidden` and `Unsupported`.
 pub fn ends_subscription(e: jsonrpc.RpcError) -> bool {

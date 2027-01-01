@@ -289,25 +289,18 @@ pub fn Context.needs_input(c: Context) -> bool {
 
 /// The `input_required` result for what the handler asked.
 pub fn Context.input_required(c: Context) -> str {
-    let out: str = "{\"resultType\":\"input_required\""
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("resultType", "input_required")
     if !c.asked.is_empty() {
-        out.push(",\"inputRequests\":{")
-        let first: bool = true
-        for a in c.asked {
-            if !first { out.push(",") }
-            first = false
-            out.push(std.json.encode(a.0))
-            out.push(":")
-            out.push(std.json.encode(a.1))
-        }
-        out.push("}")
+        w.key("inputRequests")
+        w.begin_object()
+        for a in c.asked { w.field(a.0, a.1) }
+        w.end_object()
     }
-    if c.state_out is .Some(s) {
-        out.push(",\"requestState\":")
-        out.push(std.json.encode(s))
-    }
-    out.push("}")
-    out
+    if c.state_out is .Some(s) { w.field_str("requestState", s) }
+    w.end_object()
+    w.finish()
 }
 
 /// Tells listening clients that the tool list changed.
@@ -417,17 +410,32 @@ pub fn Context.reply_with(mut c: Context, result: str) {
 /// The error for a request that needs the extension `id`, or its `setting` when there is one,
 /// which the client didn't declare.
 pub fn missing_extension(id: str, setting: Option<str> = .None) -> jsonrpc.RpcError {
-    let key: str = std.json.encode(id)
     let .Some(s) = setting else {
-        return jsonrpc.RpcError { code: ERR_MISSING_REQUIRED_CLIENT_CAPABILITY, message: "Missing required client capability: extension $id", data: .Some("{\"requiredCapabilities\":{\"extensions\":{$key:{}}}}") }
+        return jsonrpc.RpcError { code: ERR_MISSING_REQUIRED_CLIENT_CAPABILITY, message: "Missing required client capability: extension $id", data: .Some(required_capabilities(["extensions", id.clone()])) }
     }
-    jsonrpc.RpcError { code: ERR_MISSING_REQUIRED_CLIENT_CAPABILITY, message: "Missing required client capability: extension $id $s", data: .Some("{\"requiredCapabilities\":{\"extensions\":{$key:{${std.json.encode(s)}:{}}}}}") }
+    jsonrpc.RpcError { code: ERR_MISSING_REQUIRED_CLIENT_CAPABILITY, message: "Missing required client capability: extension $id $s", data: .Some(required_capabilities(["extensions", id.clone(), s.clone()])) }
 }
 
 /// The error for a request that needs a client capability the client didn't declare.
 pub fn missing_client_capability(capability: str) -> jsonrpc.RpcError {
-    let key: str = std.json.encode(capability)
-    jsonrpc.RpcError { code: ERR_MISSING_REQUIRED_CLIENT_CAPABILITY, message: "Missing required client capability: $capability", data: .Some("{\"requiredCapabilities\":{$key:{}}}") }
+    jsonrpc.RpcError { code: ERR_MISSING_REQUIRED_CLIENT_CAPABILITY, message: "Missing required client capability: $capability", data: .Some(required_capabilities([capability.clone()])) }
+}
+
+/// `{"requiredCapabilities":…}` holding `path` as nested empty objects, such as
+/// `{"requiredCapabilities":{"extensions":{"x":{}}}}` for `["extensions", "x"]`.
+priv fn required_capabilities(path: [str]) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.key("requiredCapabilities")
+    w.begin_object()
+    for k in path {
+        w.key(k)
+        w.begin_object()
+    }
+    for _ in path { w.end_object() }
+    w.end_object()
+    w.end_object()
+    w.finish()
 }
 
 /// A log severity, least severe first (RFC 5424).

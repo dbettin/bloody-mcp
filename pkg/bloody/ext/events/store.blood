@@ -272,7 +272,7 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
                 if old.input_schema == t.input_schema && old.payload_schema == t.payload_schema { return [] }
                 drop_events(mut s, t.name)
                 let feature: str = if old.input_schema != t.input_schema { "inputSchema" } else { "payloadSchema" }
-                let e: jsonrpc.RpcError = error(ERR_UNSUPPORTED, "Event type $feature changed", "{\"feature\":\"$feature\",\"reason\":\"schema_changed\"}")
+                let e: jsonrpc.RpcError = error(ERR_UNSUPPORTED, "Event type $feature changed", strings_json([("feature", feature.clone()), ("reason", "schema_changed")]))
                 return end_subscriptions(mut s, t.name, e, .None)
             }
             s.types.push(t.clone())
@@ -942,7 +942,7 @@ priv fn check_room(principal: str) needs { Store } fails { jsonrpc.RpcError } {
 }
 
 priv fn exhausted(max: u64) -> jsonrpc.RpcError {
-    error(ERR_RESOURCE_EXHAUSTED, "Subscription limit reached", "{\"limit\":\"subscriptions\",\"max\":$max}")
+    error(ERR_RESOURCE_EXHAUSTED, "Subscription limit reached", limit_json("subscriptions", max))
 }
 
 /// A new store epoch: 4 random bytes as hex.

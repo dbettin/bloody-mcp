@@ -53,14 +53,24 @@ pub fn View.contents(v: View) -> bloody.Resource.Contents {
 
 /// `_meta` with the view's `ui` settings, or empty when it has none.
 priv fn View.meta(v: View) -> str {
-    let ui: Vec<str> = []
-    let csp: Vec<str> = []
-    if !v.connect_to.is_empty() { csp.push("\"connectDomains\":${std.json.encode(v.connect_to)}") }
-    if !v.load_from.is_empty() { csp.push("\"resourceDomains\":${std.json.encode(v.load_from)}") }
-    if !v.frame.is_empty() { csp.push("\"frameDomains\":${std.json.encode(v.frame)}") }
-    if !v.base_uris.is_empty() { csp.push("\"baseUriDomains\":${std.json.encode(v.base_uris)}") }
-    if !csp.is_empty() { ui.push("\"csp\":{${std.text.join(csp, ",")}}") }
+    let csp: bool = !v.connect_to.is_empty() || !v.load_from.is_empty() || !v.frame.is_empty() || !v.base_uris.is_empty()
+    if !csp && v.permissions.is_empty() && v.domain.is_none() && v.border.is_none() { return "" }
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.key("ui")
+    w.begin_object()
+    if csp {
+        w.key("csp")
+        w.begin_object()
+        if !v.connect_to.is_empty() { w.field("connectDomains", v.connect_to) }
+        if !v.load_from.is_empty() { w.field("resourceDomains", v.load_from) }
+        if !v.frame.is_empty() { w.field("frameDomains", v.frame) }
+        if !v.base_uris.is_empty() { w.field("baseUriDomains", v.base_uris) }
+        w.end_object()
+    }
     if !v.permissions.is_empty() {
+        w.key("permissions")
+        w.begin_object()
         let names: Vec<str> = []
         for p in v.permissions {
             let name: str = match p {
@@ -69,13 +79,19 @@ priv fn View.meta(v: View) -> str {
                 .Geolocation => "geolocation",
                 .ClipboardWrite => "clipboardWrite",
             }
-            if !names.contains("\"$name\":{}") { names.push("\"$name\":{}") }
+            if names.contains(name) { continue }
+            names.push(name.clone())
+            w.key(name)
+            w.begin_object()
+            w.end_object()
         }
-        ui.push("\"permissions\":{${std.text.join(names, ",")}}")
+        w.end_object()
     }
-    if v.domain is .Some(d) { ui.push("\"domain\":${std.json.encode(d)}") }
-    if v.border is .Some(b) { ui.push("\"prefersBorder\":$b") }
-    if ui.is_empty() { "" } else { "{\"ui\":{${std.text.join(ui, ",")}}}" }
+    if v.domain is .Some(d) { w.field_str("domain", d) }
+    if v.border is .Some(b) { w.field_bool("prefersBorder", b) }
+    w.end_object()
+    w.end_object()
+    w.finish()
 }
 
 /// `tool` showing the view at `view_uri` with its results. The model can call it as usual.

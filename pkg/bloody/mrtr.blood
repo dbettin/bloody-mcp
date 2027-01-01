@@ -19,13 +19,33 @@ pub fn InputRequest.elicit(message: str, requested_schema: str) -> InputRequest 
 /// Asks the user to open `url`, for something the client shouldn't see, such as a payment or a
 /// password. The client must declare `elicitation.url`.
 pub fn InputRequest.elicit_url(message: str, url: str) -> InputRequest {
-    InputRequest { method: "elicitation/create", params: "{\"mode\":\"url\",\"message\":${std.json.encode(message)},\"url\":${std.json.encode(url)}}" }
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("mode", "url")
+    w.field_str("message", message)
+    w.field_str("url", url)
+    w.end_object()
+    InputRequest { method: "elicitation/create", params: w.finish() }
 }
 
 /// Asks the client's model to answer `prompt` in at most `max_tokens` tokens.
 pub fn InputRequest.sample(prompt: str, max_tokens: u64) -> InputRequest {
-    let text: str = std.json.encode(prompt)
-    InputRequest { method: "sampling/createMessage", params: "{\"messages\":[{\"role\":\"user\",\"content\":{\"type\":\"text\",\"text\":$text}}],\"maxTokens\":$max_tokens}" }
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.key("messages")
+    w.begin_array()
+    w.begin_object()
+    w.field_str("role", "user")
+    w.key("content")
+    w.begin_object()
+    w.field_str("type", "text")
+    w.field_str("text", prompt)
+    w.end_object()
+    w.end_object()
+    w.end_array()
+    w.field_u64("maxTokens", max_tokens)
+    w.end_object()
+    InputRequest { method: "sampling/createMessage", params: w.finish() }
 }
 
 /// Asks for the client's roots.

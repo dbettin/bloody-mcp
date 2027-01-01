@@ -159,16 +159,18 @@ priv fn challenge(status: u16, error: str, description: str, auth: Auth) -> Repl
 
 priv fn challenge_with(status: u16, error: str, description: str, auth: Auth, scopes: Vec<str>) -> Reply {
     let value: str = "Bearer "
-    let body: str = "{"
+    let body: std.json.Writer = std.json.Writer.new()
+    body.begin_object()
     if !error.is_empty() {
         value.push("error=\"${quoted(error)}\", error_description=\"${quoted(description)}\", ")
-        body.push("\"error\":${std.json.encode(error)},")
+        body.field_str("error", error)
     }
     let asked: Vec<str> = without_offline(scopes)
     if !asked.is_empty() { value.push("scope=\"${quoted(std.text.join(asked, " "))}\", ") }
     value.push("resource_metadata=\"${quoted(metadata_url(auth))}\"")
-    body.push("\"error_description\":${std.json.encode(description)}}")
-    Reply { status, body, headers: [("WWW-Authenticate", value)] }
+    body.field_str("error_description", description)
+    body.end_object()
+    Reply { status, body: body.finish(), headers: [("WWW-Authenticate", value)] }
 }
 
 /// `value` safe inside a quoted header parameter.
