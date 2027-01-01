@@ -15,7 +15,7 @@
 
 <p align="center">
   <a href="https://github.com/dbettin/bloody-mcp/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/dbettin/bloody-mcp/actions/workflows/ci.yml/badge.svg"></a>
-  <a href="docs/installation.md"><img alt="Version 0.2.0" src="https://img.shields.io/badge/version-0.2.0-dc2626"></a>
+  <a href="docs/installation.md"><img alt="Version 0.3.1" src="https://img.shields.io/badge/version-0.3.1-dc2626"></a>
   <a href="https://modelcontextprotocol.io/specification/2026-07-28"><img alt="MCP 2026-07-28" src="https://img.shields.io/badge/MCP-2026--07--28-b91c1c"></a>
   <a href="https://github.com/anomalyco/blood"><img alt="Blood 0.0.29" src="https://img.shields.io/badge/Blood-0.0.29-7f1d1d"></a>
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-444"></a>
@@ -135,7 +135,7 @@ Each package has a reference page with every type and function, built by [Bloodr
 
 ## Examples
 
-The [Blood docs](https://blooddocs.dev/mcp.html) run their MCP server on this SDK. Connect an agent to `https://blooddocs.dev/mcp` to try it, or read [its source](https://github.com/dbettin/blood-docs/blob/main/apps/docsmcp/sdk.blood).
+The [Blood docs](https://blooddocs.dev/mcp.html) run their MCP server on this SDK. Connect an agent to `https://blooddocs.dev/mcp` to try it, or read [its source](https://github.com/dbettin/blood-docs/blob/main/apps/server/sdk.blood).
 
 | Example | What it shows |
 |---|---|
@@ -151,7 +151,7 @@ Run `blood test` from the repository root. Report security problems by email, as
 
 A Bloody MCP SDK is released under the [MIT License](LICENSE).
 
-Hemo-chan, at the top, is a character from [Blood's website](https://github.com/anomalyco/blood) and is used under [its MIT License](docs/assets/LICENSE).
+Hemo-chan, at the top, is a character from [Blood's website](https://blood-lang.org) and is used under [its MIT License](docs/assets/LICENSE).
 
 ---
 
