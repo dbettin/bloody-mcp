@@ -149,15 +149,13 @@ priv fn LiveKeys.begin(mut k: LiveKeys, missing: bool, now: u64) -> bool {
 
 /// Whether `token` names a supported algorithm and a key `keys` doesn't have.
 priv fn lacks_key(keys: KeySet, token: str) -> bool {
-    if token.len() > MAX_TOKEN { return false }
-    let dot: u64 = std.text.find_byte_from(token, 0, { b => b == '.' }) ?? return false
-    let header: std.json.Value = json_segment(token[..dot].clone()) ?? return false
-    let alg: str = str_member(header, "alg") ?? return false
-    let supported: Vec<str> = ["ES256", "ES384", "RS256", "RS384", "RS512", "PS256", "PS384", "PS512"]
-    if !supported.contains(alg) { return false }
-    let kid: Option<str> = str_member(header, "kid")
-    !(keys.keys.any { k => signs(k, kid, alg) })
+    let header: jwt.RawHeader = (try jwt.peek_raw_header_with(token)).ok() ?? return false
+    if !algorithms().contains(header.alg) { return false }
+    !(keys.keys.any { k => signs(k, header.kid, header.alg) })
 }
+
+/// The algorithms the keys in a [[KeySet]] can check.
+priv fn algorithms() -> Vec<str> { ["ES256", "ES384", "RS256", "RS384", "RS512", "PS256", "PS384", "PS512"] }
 
 /// What `token` grants now. `expires_at` carries the leeway, since the endpoint compares it with
 /// the clock too.
@@ -167,60 +165,31 @@ priv fn jwt_now(token: str, trust: Trust) -> bloody.AuthInfo needs { std.sys.Clo
     bloody.AuthInfo { expires_at: if info.expires_at > std.i64.MAX - leeway { std.i64.MAX } else { info.expires_at + leeway }, ..info }
 }
 
-priv const MAX_TOKEN: u64 = 16_384
-
-/// What `token` grants at `now`, in seconds since 1970, or why it is refused.
+/// What `token` grants at `now`, in seconds since 1970, or why it is refused. `jwt.verify_with`
+/// checks the framing, header, signature and registered claims; the keys and the access token
+/// `typ` values are checked here.
 priv fn verify_jwt(token: str, trust: Trust, now: i64) -> bloody.AuthInfo fails { Tokens.Error } {
-    if token.len() > MAX_TOKEN { fail refused("Token is too large") }
-    let parts: Vec<str> = []
-    for p in token.split(".") { parts.push(p.clone()) }
-    if parts.len() != 3 { fail refused("Token is not a signed JWT") }
-    let header: std.json.Value = json_segment(parts[0]) ?? fail refused("Token header is malformed")
-    let claims: std.json.Value = json_segment(parts[1]) ?? fail refused("Token claims are malformed")
-    let sig: Vec<u8> = b64(parts[2]) ?? fail refused("Token signature is malformed")
-    let alg: str = str_member(header, "alg") ?? fail refused("Token has no algorithm")
-    if header.get_view("crit") is .Some(_) { fail refused("Token has critical header parameters") }
-    if str_member(header, "typ") is .Some(t) {
+    let header: jwt.RawHeader = try { jwt.peek_raw_header_with(token)? } catch { e => fail refusal(e) }
+    if header.typ is .Some(t) {
         let lt: str = std.text.ascii_lower_str(t)
         if lt != "jwt" && lt != "at+jwt" && lt != "application/at+jwt" { fail refused("Token is not an access token") }
     }
-    let kid: Option<str> = str_member(header, "kid")
-    let signed: str = "${parts[0]}.${parts[1]}"
-    let ok: bool = false
-    let candidates: u64 = 0
-    for k in trust.keys.keys {
-        if !signs(k, kid, alg) { continue }
-        candidates += 1
-        if signature_ok(k, alg, signed, sig) {
-            ok = true
-            break
-        }
-    }
-    if candidates == 0 { fail refused("Token was signed with an unknown key or algorithm") }
-    if !ok { fail refused("Token signature is invalid") }
-
-    if str_member(claims, "iss") != .Some(trust.issuer.clone()) { fail refused("Token was issued by another authorization server") }
-    let aud_ok: bool = match claims.get_view("aud") {
-        .Some(a) => if a.is_array() {
-            let found: bool = false
-            for i in 0..a.len() {
-                if (a.at_view(i) ?? std.json.Value.Null).as_str() == .Some(trust.audience.clone()) { found = true }
-            }
-            found
-        } else { a.as_str() == .Some(trust.audience.clone()) },
-        .None => false,
-    }
-    if !aud_ok { fail refused("Token was not issued for this resource") }
+    if !(trust.keys.keys.any { k => signs(k, header.kid, header.alg) }) { fail refused("Token was signed with an unknown key or algorithm") }
     let leeway: i64 = trust.leeway.ns / 1_000_000_000
-    let exp: i64 = int_member(claims, "exp") ?? fail refused("Token has no expiry")
-    // `now - leeway` can't overflow the way `exp + leeway` can for an `exp` near the maximum.
-    if now - leeway > exp { fail refused("Token has expired") }
-    // A time claim that isn't an integer, such as `1e18`, is refused rather than skipped.
-    for key in ["nbf", "iat"] {
-        if claims.get_view(key).is_some() && int_member(claims, key).is_none() { fail refused("Token claims are malformed") }
+    let validation: jwt.Validation = jwt.Validation {
+        allowed_algorithms: jwt.AlgorithmSet.empty(),
+        now,
+        leeway: if leeway > 0 { leeway.to_u64() } else { 0 },
+        reject_future_iat: true,
+        issuer: .Some(trust.issuer.clone()),
+        audience: .Contains(trust.audience.clone()),
     }
-    if int_member(claims, "nbf") is .Some(nbf) && now + leeway < nbf { fail refused("Token is not valid yet") }
-    if int_member(claims, "iat") is .Some(iat) && now + leeway < iat { fail refused("Token was issued in the future") }
+    let verified: jwt.RawToken = try {
+        jwt.verify_with(token, algorithms(), validation, jwt.MAX_EXTERNAL_SIG_BYTES) { h, signed, sig =>
+            trust.keys.keys.any { k => signs(k, h.kid, h.alg) && signature_ok(k, h.alg, signed, sig.to_vec()) }
+        }?
+    } catch { e => fail refusal(e) }
+    let claims: std.json.Value = (try std.json.Value.parse(verified.payload_json)).ok() ?? fail refused("Token claims are malformed")
 
     let scopes: Vec<str> = []
     if str_member(claims, "scope") is .Some(s) {
@@ -235,11 +204,32 @@ priv fn verify_jwt(token: str, trust: Trust, now: i64) -> bloody.AuthInfo fails 
     bloody.AuthInfo {
         token: token.clone(),
         client_id: str_member(claims, "client_id") ?? (str_member(claims, "azp") ?? ""),
-        subject: str_member(claims, "sub") ?? "",
+        subject: verified.claims.sub ?? "",
         scopes,
-        expires_at: exp,
+        expires_at: verified.claims.exp ?? 0,
         resource: .Some(trust.audience.clone()),
     }
+}
+
+/// The message for a token `jwt` refused.
+priv fn refusal(e: jwt.Error) -> Tokens.Error {
+    refused(match e {
+        .MalformedToken => "Token is not a signed JWT",
+        .TokenTooLarge { .. } => "Token is too large",
+        .InvalidBase64 { segment: .Signature } => "Token signature is malformed",
+        .InvalidBase64 { segment: .Header } | .InvalidJson { segment: .Header, .. } | .DuplicateKey { segment: .Header } | .InvalidHeader => "Token header is malformed",
+        .UnsupportedHeaderParam => "Token has unsupported header parameters",
+        .UnsupportedAlgorithm | .EmptyAlgorithmPolicy | .AlgorithmNotAllowed { .. } | .KeyAlgorithmMismatch { .. } => "Token was signed with an unknown key or algorithm",
+        .InvalidSignature => "Token signature is invalid",
+        .InvalidType => "Token is not an access token",
+        .MissingClaim { claim: .Exp } | .InvalidClaimType { claim: .Exp } => "Token has no expiry",
+        .MissingClaim { claim: .Iss } | .InvalidIssuer => "Token was issued by another authorization server",
+        .MissingClaim { claim: .Aud } | .InvalidAudience => "Token was not issued for this resource",
+        .Expired { .. } => "Token has expired",
+        .NotYetValid { .. } => "Token is not valid yet",
+        .IssuedInFuture { .. } => "Token was issued in the future",
+        _other => "Token claims are malformed",
+    })
 }
 
 priv fn refused(message: str) -> Tokens.Error { Tokens.Error { message: message.clone() } }
@@ -260,8 +250,7 @@ priv fn fits(k: PublicKey, alg: str) -> bool {
     }
 }
 
-priv fn signature_ok(k: PublicKey, alg: str, signed: str, sig: Vec<u8>) -> bool {
-    let msg: [u8] = std.bytes.of_str(signed)
+priv fn signature_ok(k: PublicKey, alg: str, msg: [u8], sig: Vec<u8>) -> bool {
     let hash: tls.HashAlg = if alg.ends_with("256") { .Sha256 } else if alg.ends_with("384") { .Sha384 } else { .Sha512 }
     let digest: Vec<u8> = []
     match hash {
@@ -318,28 +307,6 @@ priv fn b64_member(v: std.json.Value, key: str) -> Option<Vec<u8>> {
     b64(str_member(v, key) ?? return .None)
 }
 
-/// The JSON object in a base64url segment. Objects with a repeated member are refused, so
-/// the signer and this check can't read different values.
-priv fn json_segment(s: str) -> Option<std.json.Value> {
-    let bytes: Vec<u8> = b64(s) ?? return .None
-    let v: std.json.Value = (try std.json.Value.parse_bytes(bytes)).ok() ?? return .None
-    match v {
-        .Object { keys, .. } => {
-            for i in 0..keys.len() {
-                for j in i + 1..keys.len() {
-                    if keys[i] == keys[j] { return .None }
-                }
-            }
-        },
-        _other => return .None,
-    }
-    .Some(v)
-}
-
 priv fn str_member(v: std.json.Value, key: str) -> Option<str> {
     (v.get_view(key) ?? return .None).as_str()
-}
-
-priv fn int_member(v: std.json.Value, key: str) -> Option<i64> {
-    (v.get_view(key) ?? return .None).as_i64()
 }
