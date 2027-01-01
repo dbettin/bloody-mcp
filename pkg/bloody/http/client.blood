@@ -149,7 +149,7 @@ priv fn Client.param_values(c: Client, name: str, arguments: str) -> Vec<(str, s
 /// Reads the tool list up to `name`, for its current `x-mcp-header` arguments.
 priv fn Client.learn_tool(mut c: Client, name: str) needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Random, bloody.ClientHandler } fails { jsonrpc.Error, http.ClientError } {
     let cursor: Option<str> = .None
-    for _ in 0..MAX_TOOL_PAGES {
+    for _ in 0..bloody.MAX_PAGES {
         let page: bloody.Tool.Page = c.list_tools(cursor)?
         if page.next_cursor.is_none() || page.tools.any({ t => t.name == name }) { return }
         cursor = page.next_cursor.clone()

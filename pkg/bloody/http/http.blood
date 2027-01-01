@@ -491,24 +491,17 @@ priv fn header_mismatch(head: bloody.RequestHead, headers: Headers) -> Option<st
 }
 
 /// The `x-mcp-header` arguments of `tool`, from the handler's tool list, or why the list can't be
-/// read. Reads at most `MAX_TOOL_PAGES` pages, and stops early if a cursor repeats.
+/// read. Follows the pages as [[bloody.Pages]] does.
 priv fn declared_params(tool: str, mut ctx: bloody.Context) -> Result<Vec<ParamHeader>, jsonrpc.RpcError> needs { bloody.Handler } {
-    let cursor: Option<str> = .None
-    let seen: Vec<str> = []
-    for _ in 0..MAX_TOOL_PAGES {
-        let page: bloody.Tool.Page = try { bloody.Handler.list_tools(cursor, mut ctx)? } catch { jsonrpc.RpcError { code, message, data } => return .Err(jsonrpc.RpcError { code, message, data }) }
+    let pages: bloody.Pages = bloody.Pages.new()
+    loop {
+        let page: bloody.Tool.Page = try { bloody.Handler.list_tools(pages.cursor(), mut ctx)? } catch { jsonrpc.RpcError { code, message, data } => return .Err(jsonrpc.RpcError { code, message, data }) }
         for t in page.tools {
             if t.name == tool { return .Ok(match param_headers(t.input_schema) { .Ok(ps) => ps, .Err(_) => [] }) }
         }
-        let .Some(next) = page.next_cursor else { return .Ok([]) }
-        if seen.contains(next) { return .Ok([]) }
-        seen.push(next.clone())
-        cursor = .Some(next.clone())
+        if !pages.advance(page.next_cursor) { return .Ok([]) }
     }
-    .Ok([])
 }
-
-priv const MAX_TOOL_PAGES: u64 = 100
 
 /// Why the `Mcp-Param-*` headers don't carry the `declared` arguments of the request `body`.
 priv fn params_mismatch(body: [u8], declared: Vec<ParamHeader>, headers: Headers, repeated: Vec<str>) -> Option<str> {

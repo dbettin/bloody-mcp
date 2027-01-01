@@ -1,0 +1,15 @@
+namespace bloody
+
+test "Pages stops when a server repeats a cursor" {
+    let pages: Pages = Pages.new()
+    assert pages.advance(.Some("a"))
+    assert pages.advance(.Some("b"))
+    assert !pages.advance(.Some("a"))
+}
+
+test "Pages stops after MAX_PAGES pages of fresh cursors" {
+    let pages: Pages = Pages.new()
+    let read: u64 = 1
+    while pages.advance(.Some("page $read")) { read += 1 }
+    assert read == MAX_PAGES
+}

@@ -602,6 +602,40 @@ pub struct ListParams {
     pub cursor: Option<str> = .None
 }
 
+/// The most pages of one list a lookup reads.
+pub const MAX_PAGES: u64 = 100
+
+/// Where a lookup that reads a paginated list has got to: the cursor to ask for next. It stops
+/// after [[MAX_PAGES]] pages, or when a server sends a cursor it sent before, so a server can't
+/// keep the lookup reading forever.
+pub struct Pages {
+    priv cursor: Option<str> = .None
+    priv seen: Vec<str> = []
+    priv read: u64 = 0
+}
+
+/// Before the first page.
+pub fn Pages.new() -> Pages {
+    Pages {}
+}
+
+/// The cursor of the next page to read; `.None` for the first.
+pub fn Pages.cursor(p: Pages) -> Option<str> {
+    p.cursor.clone()
+}
+
+/// Moves on past a page whose `nextCursor` was `next`. Returns whether there is another page to
+/// read.
+pub fn Pages.advance(mut p: Pages, next: Option<str>) -> bool {
+    p.read += 1
+    if p.read >= MAX_PAGES { return false }
+    let .Some(n) = next else { return false }
+    if p.seen.contains(n) { return false }
+    p.seen.push(n.clone())
+    p.cursor = .Some(n.clone())
+    true
+}
+
 /// The result of `server/discover`.
 @derive(std.Json, Eq, Show)
 @std.Json(rename_all: "camelCase")
