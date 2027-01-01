@@ -8,15 +8,23 @@
 /// `{"action":"accept","content":{...}}`.
 namespace stdio_client
 
+/// Starts a stdio server, lists what it offers, and calls a tool.
+@derive(cli.Command)
+@cli.Command(name: "stdio-client", after_help: "$$MCP_ELICIT answers an elicitation with that JSON.")
+pub struct Args {
+    @cli.Command(positional: true, value_name: "SERVER", help: "The server program to start")
+    pub server: str
+    @cli.Command(positional: true, value_name: "TOOL", help: "A tool to call after listing them")
+    pub tool: Option<str>
+    @cli.Command(positional: true, value_name: "ARGUMENTS_JSON", help: "The tool's arguments [default: {}]")
+    pub arguments: Option<str>
+}
+
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Process } {
-    let args: Vec<str> = std.os.args()
-    let .Some(server) = args.get_cloned(0) else {
-        std.sys.Stdio.eprintln("usage: stdio-client SERVER [TOOL] [ARGUMENTS_JSON]")
-        return 2
-    }
-    let tool: str = args.get_cloned(1) ?? ""
-    let arguments: str = args.get_cloned(2) ?? "{}"
-    let cmd: std.sys.Command = std.sys.command(server)
+    let args = cli.try_parse_env_as<Args>("stdio-client", "") catch { u => return cli.report(u) }
+    let tool: str = args.tool.clone() ?? ""
+    let arguments: str = args.arguments.clone() ?? "{}"
+    let cmd: std.sys.Command = std.sys.command(args.server)
     let info = bloody.Implementation { name: "blood-stdio-client", version: "0.1.0" }
     let elicit: Option<str> = std.sys.Env.var("MCP_ELICIT")
     let capabilities: str = if elicit.is_some() { r#"{"elicitation":{}}"# } else { "{}" }

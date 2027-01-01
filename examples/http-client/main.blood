@@ -2,38 +2,44 @@
 ///
 ///     blood run http_client.main -- URL                    # list tools, resources and prompts
 ///     blood run http_client.main -- URL TOOL [ARGS_JSON]   # call a tool, printing its progress
-///     blood run http_client.main -- URL --listen [COUNT]   # print list-change notifications
+///     blood run http_client.main -- URL --listen[=COUNT]   # print list-change notifications
 ///
 /// Set `MCP_TOKEN` to send `Authorization: Bearer $MCP_TOKEN`, and `MCP_ELICIT` to the JSON result
 /// to give elicitation requests, such as `{"action":"accept","content":{...}}`.
 namespace http_client
 
+/// Lists a server's tools and calls one, or listens for its notifications.
+@derive(cli.Command)
+@cli.Command(name: "http-client", after_help: "$$MCP_TOKEN sends a bearer token, and $$MCP_ELICIT answers an elicitation with that JSON.")
+pub struct Args {
+    @cli.Command(positional: true, value_name: "URL", help: "The server's MCP endpoint")
+    pub url: str
+    @cli.Command(positional: true, value_name: "TOOL", help: "A tool to call after listing them")
+    pub tool: Option<str>
+    @cli.Command(positional: true, value_name: "ARGS_JSON", help: "The tool's arguments [default: {}]")
+    pub arguments: Option<str>
+    @cli.Command(value_name: "COUNT", default_missing: "1", conflicts: "tool", help: "Wait for COUNT notifications instead [default: 1]")
+    pub listen: Option<u64>
+}
+
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Dns, std.sys.Random } {
-    let args: Vec<str> = std.os.args()
-    let .Some(url) = args.get_cloned(0) else {
-        std.sys.Stdio.eprintln("usage: http-client URL [TOOL [ARGS_JSON] | --listen [COUNT]]")
-        return 2
-    }
-    let what: str = args.get_cloned(1) ?? ""
-    let extra: str = args.get_cloned(2) ?? ""
+    let args = cli.try_parse_env_as<Args>("http-client", "") catch { u => return cli.report(u) }
+    let url = args.url.clone()
     let c = bloody.http.Client.new(url, bloody.Implementation { name: "blood-http-client", version: "0.1.0" })
     if std.sys.Env.var("MCP_TOKEN") is .Some(token) { c = c.with_header("Authorization", "Bearer $token") }
     let elicit: Option<str> = std.sys.Env.var("MCP_ELICIT")
     if elicit.is_some() { c = c.with_capabilities(r#"{"elicitation":{}}"#) }
     let ran: Result<(), str> = try {
         provide { bloody.http.Plain, Elicit(move elicit) } {
-            if what == "--listen" {
-                let count: u64 = if extra.is_empty() { 1 } else { std.num.parse_u64(extra)? }
+            if args.listen is .Some(count) {
                 listen(mut c, count)?
             } else {
-                list_and_call(mut c, what, if extra.is_empty() { "{}" } else { extra.clone() })?
+                list_and_call(mut c, args.tool.clone() ?? "", args.arguments.clone() ?? "{}")?
             }
         }
         .Ok(())
     } catch {
         jsonrpc.Error { message, code, .. } => .Err(if code == 0 { message } else { "$message (code $code)" }),
-        std.Malformed { .. } => .Err("COUNT must be a number"),
-        std.Overflow { .. } => .Err("COUNT is too large"),
         _ => .Err("the HTTP request failed"),
     }
     if ran is .Err(message) {
