@@ -108,7 +108,7 @@ pub layer Store.Memory(ttl: Option<std.time.Duration>, poll_interval: std.time.D
 
     fn create(kind: str, input: str, principal: str, capabilities: str) -> Option<str> {
         let now: i64 = std.time.wall_ns()
-        let id: str = new_task_id()
+        let id: str = bloody.random_token(16)
         let r: Record = Record { id: id.clone(), principal: principal.clone(), capabilities: capabilities.clone(), created_ns: now, updated_ns: now, ttl, poll_interval }
         let json: str = task_json(r)
         let kept: bool = tables.with_mutex { t =>
@@ -291,13 +291,6 @@ priv fn purge(mut t: Tables, now: i64) {
     if gone.is_empty() { return }
     t.records.retain { r => !gone.contains(r.id) }
     t.jobs.retain { j => !gone.contains(j.task_id) }
-}
-
-priv fn new_task_id() -> str needs { std.sys.Random } {
-    // A guessable task ID would let another client read the task; stop instead.
-    let bytes: Vec<u8> = (try std.sys.Random.bytes(16)).ok() ?? []
-    assert bytes.len() == 16
-    std.enc.base64_str(bytes, .UrlNoPad)
 }
 
 /// `d` in whole milliseconds, as the wire counts time.
