@@ -39,7 +39,7 @@ test "a token is refused when its signature, key or algorithm doesn't match" {
     let parts: Vec<str> = []
     for p in es.split(".") { parts.push(p.clone()) }
     let none: str = "${std.enc.base64_str(std.bytes.of_str(r#"{"alg":"none"}"#), .UrlNoPad)}.${parts[1]}."
-    assert jwt_refusal(none, api(), 1_800_000_000) == "Token was signed with an unknown key or algorithm"
+    assert jwt_refusal(none, api(), 1_800_000_000) == "Token is not a signed JWT"
     let other_claims: str = std.enc.base64_str(std.bytes.of_str(r#"{"iss":"https://as.example.com","aud":"https://api.example.com/mcp","exp":2000000000,"sub":"admin"}"#), .UrlNoPad)
     assert jwt_refusal("${parts[0]}.$other_claims.${parts[2]}", api(), 1_800_000_000) == "Token signature is invalid"
 }
