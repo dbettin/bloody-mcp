@@ -173,7 +173,7 @@ priv fn take_line(line: [u8], jobs: std.sync.Channel<Job>, out: std.sync.Channel
     }
     if head is .Some(h) && h.method == "notifications/cancelled" {
         Listening.cancel(payload)
-        if cancelled_request(payload) is .Some(id) {
+        if bloody.cancelled_request(payload) is .Some(id) {
             for r in running {
                 if r.id == id { r.stop.cancel() }
             }
@@ -216,16 +216,6 @@ priv fn forget_finished(done: std.sync.Channel<jsonrpc.Id>, mut running: Vec<InF
         let r: InFlight = try { running.swap_remove(i)? } catch { std.NotFound { .. } => return }
         let InFlight { id: _, stop } = move r
         stop.close()
-    }
-}
-
-/// The request a `notifications/cancelled` names.
-priv fn cancelled_request(payload: [u8]) -> Option<jsonrpc.Id> {
-    try {
-        .Some(jsonrpc.parse_id_bytes(std.json.Cursor.new(payload).field("params")?.field("requestId")?.raw()?)?)
-    } catch {
-        std.json.Bad { .. } => .None,
-        jsonrpc.Error { .. } => .None,
     }
 }
 

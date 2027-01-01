@@ -1,0 +1,10 @@
+namespace bloody
+
+test "missing_extension names the extension, and the setting when there is one" {
+    let bare: jsonrpc.RpcError = missing_extension("x/files")
+    assert bare.message == "Missing required client capability: extension x/files"
+    assert bare.data == .Some(r#"{"requiredCapabilities":{"extensions":{"x/files":{}}}}"#)
+    let setting: jsonrpc.RpcError = missing_extension("x/files", .Some("download"))
+    assert setting.message == "Missing required client capability: extension x/files download"
+    assert setting.data == .Some(r#"{"requiredCapabilities":{"extensions":{"x/files":{"download":{}}}}}"#)
+}

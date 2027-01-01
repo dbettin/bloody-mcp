@@ -308,24 +308,16 @@ priv fn call_revised(options: Options, params: str, mut ctx: bloody.Context) -> 
     }
 }
 
-/// The most pages of `tools/list`, `prompts/list` or `resources/list` a lookup reads.
-priv const MAX_PAGES: u64 = 100
-
-/// The tool `name`, as `2027-03-30` lists it, from at most `MAX_PAGES` pages.
+/// The tool `name`, as `2027-03-30` lists it, following the pages as [[bloody.Pages]] does.
 priv fn find_tool(options: Options, name: str, mut ctx: bloody.Context) -> Option<Tool> needs { Tools } {
-    let cursor: Option<str> = .None
-    let seen: Vec<str> = []
-    for _ in 0u64..MAX_PAGES {
-        let page: Tool.Page = try { Tools.list_tools(cursor, mut ctx)? } catch { jsonrpc.RpcError { .. } => return .None }
+    let pages: bloody.Pages = bloody.Pages.new()
+    loop {
+        let page: Tool.Page = try { Tools.list_tools(pages.cursor(), mut ctx)? } catch { jsonrpc.RpcError { .. } => return .None }
         for t in page.tools {
             if t.name == name { return .Some(if options.auto_tags && t.version_tag.is_none() { t.clone().tagged() } else { t.clone() }) }
         }
-        let .Some(next) = page.next_cursor else { return .None }
-        if seen.contains(next) { return .None }
-        seen.push(next.clone())
-        cursor = .Some(next.clone())
+        if !pages.advance(page.next_cursor) { return .None }
     }
-    .None
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -444,49 +436,35 @@ priv fn check_tag(options: Options, method: str, params: str, mut ctx: bloody.Co
 }
 
 priv fn find_prompt(name: str, mut ctx: bloody.Context) -> Option<bloody.Prompt> needs { bloody.Handler } {
-    let cursor: Option<str> = .None
-    let seen: Vec<str> = []
-    for _ in 0u64..MAX_PAGES {
-        let page: bloody.Prompt.Page = try { bloody.Handler.list_prompts(cursor, mut ctx)? } catch { jsonrpc.RpcError { .. } => return .None }
+    let pages: bloody.Pages = bloody.Pages.new()
+    loop {
+        let page: bloody.Prompt.Page = try { bloody.Handler.list_prompts(pages.cursor(), mut ctx)? } catch { jsonrpc.RpcError { .. } => return .None }
         for p in page.prompts {
             if p.name == name { return .Some(p.clone()) }
         }
-        let .Some(next) = page.next_cursor else { return .None }
-        if seen.contains(next) { return .None }
-        seen.push(next.clone())
-        cursor = .Some(next.clone())
+        if !pages.advance(page.next_cursor) { return .None }
     }
-    .None
 }
 
 /// The tag of the definition `uri` resolves to: a listed resource, else the first template that
 /// matches it. `.None` when nothing does; `.Some("")` when tags are off.
 priv fn find_resource_tag(options: Options, uri: str, mut ctx: bloody.Context) -> Option<str> needs { bloody.Handler } {
-    let cursor: Option<str> = .None
-    let seen: Vec<str> = []
-    for _ in 0u64..MAX_PAGES {
-        let page: bloody.Resource.Page = try { bloody.Handler.list_resources(cursor, mut ctx)? } catch { jsonrpc.RpcError { .. } => break }
+    let pages: bloody.Pages = bloody.Pages.new()
+    loop {
+        let page: bloody.Resource.Page = try { bloody.Handler.list_resources(pages.cursor(), mut ctx)? } catch { jsonrpc.RpcError { .. } => break }
         for r in page.resources {
             if r.uri == uri { return .Some(if options.auto_tags { resource_tag(r) } else { "" }) }
         }
-        let .Some(next) = page.next_cursor else { break }
-        if seen.contains(next) { break }
-        seen.push(next.clone())
-        cursor = .Some(next.clone())
+        if !pages.advance(page.next_cursor) { break }
     }
-    cursor = .None
-    seen = []
-    for _ in 0u64..MAX_PAGES {
-        let page: bloody.Resource.Template.Page = try { bloody.Handler.list_resource_templates(cursor, mut ctx)? } catch { jsonrpc.RpcError { .. } => return .None }
+    let templates: bloody.Pages = bloody.Pages.new()
+    loop {
+        let page: bloody.Resource.Template.Page = try { bloody.Handler.list_resource_templates(templates.cursor(), mut ctx)? } catch { jsonrpc.RpcError { .. } => return .None }
         for t in page.resource_templates {
             if template_matches(t.uri_template, uri) { return .Some(if options.auto_tags { template_tag(t) } else { "" }) }
         }
-        let .Some(next) = page.next_cursor else { return .None }
-        if seen.contains(next) { return .None }
-        seen.push(next.clone())
-        cursor = .Some(next.clone())
+        if !templates.advance(page.next_cursor) { return .None }
     }
-    .None
 }
 
 /// Whether `uri` is one of the URIs the RFC 6570 `template` expands to. A `{name}` expression

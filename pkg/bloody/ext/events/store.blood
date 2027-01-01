@@ -262,7 +262,7 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
     fn options() -> Options { options.clone() }
 
     fn register(t: EventType) -> Vec<Subscriber> {
-        let epoch: str = random_token(4)
+        let epoch: str = new_epoch()
         state.with_mutex { s =>
             if s.epoch.is_empty() { s.epoch = epoch.clone() }
             for i in 0..s.types.len() {
@@ -335,7 +335,7 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
 
     fn append(name: str, event: Event) {
         let now: i64 = std.time.wall_ns()
-        let epoch: str = random_token(4)
+        let epoch: str = new_epoch()
         state.with_mutex { s =>
             if s.epoch.is_empty() { s.epoch = epoch.clone() }
             let at: u64 = ring_of(mut s, name)
@@ -348,7 +348,7 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
 
     fn buffer_read(name: str, cursor: Option<str>, max_age: Option<std.time.Duration>) -> BufferRead {
         let now: i64 = std.time.wall_ns()
-        let epoch: str = random_token(4)
+        let epoch: str = new_epoch()
         state.with_mutex { s =>
             if s.epoch.is_empty() { s.epoch = epoch.clone() }
             let at: u64 = ring_of(mut s, name)
@@ -375,7 +375,7 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
     }
 
     fn buffer_head(name: str) -> str {
-        let epoch: str = random_token(4)
+        let epoch: str = new_epoch()
         state.with_mutex { s =>
             if s.epoch.is_empty() { s.epoch = epoch.clone() }
             let at: u64 = ring_of(mut s, name)
@@ -385,7 +385,7 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
 
     fn lease(key: str, sub: Subscriber) -> Lease {
         let now: i64 = std.time.wall_ns()
-        let id: str = random_token(16)
+        let id: str = bloody.random_token(16)
         let expires: i64 = after(now, options.poll_lease)
         state.with_mutex { s =>
             expire(mut s, now)
@@ -604,9 +604,9 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
         let now: i64 = std.time.wall_ns()
         let next: i64 = after(now, options.check_interval)
         let ids: Vec<str> = []
-        for _ in done.messages { ids.push("msg_${random_token(16)}") }
-        let gap_id: str = "msg_gap_${random_token(16)}"
-        let end_id: str = "msg_terminated_${random_token(16)}"
+        for _ in done.messages { ids.push("msg_${bloody.random_token(16)}") }
+        let gap_id: str = "msg_gap_${bloody.random_token(16)}"
+        let end_id: str = "msg_terminated_${bloody.random_token(16)}"
         state.with_mutex { s =>
             for i in 0..s.hooks.len() {
                 if s.hooks[i].info.id != id { continue }
@@ -766,7 +766,7 @@ pub layer Store.Memory(options: Options): Store needs { std.sys.Clock, std.sys.R
     }
 
     fn restart() -> u64 {
-        let epoch: str = random_token(4)
+        let epoch: str = new_epoch()
         state.with_mutex { s =>
             s.generation += 1
             s.epoch = epoch.clone()
@@ -821,7 +821,7 @@ priv fn end_subscriptions(mut s: EventsState, name: str, error: jsonrpc.RpcError
             if h.info.watched {
                 s.deliveries.push(Delivery {
                     hook: h.info.id.clone(), url: h.info.url.clone(), secrets: [h.info.secret.clone()],
-                    webhook_id: "msg_terminated_${random_token(16)}", body: "{\"type\":\"terminated\",\"error\":${error_json(error)}}",
+                    webhook_id: "msg_terminated_${bloody.random_token(16)}", body: "{\"type\":\"terminated\",\"error\":${error_json(error)}}",
                     event: false, first_ns: now, next_ns: now,
                 })
             }
@@ -945,11 +945,9 @@ priv fn exhausted(max: u64) -> jsonrpc.RpcError {
     error(ERR_RESOURCE_EXHAUSTED, "Subscription limit reached", "{\"limit\":\"subscriptions\",\"max\":$max}")
 }
 
-priv fn random_token(bytes: u64) -> str needs { std.sys.Random } {
-    // IDs and secrets an attacker could guess are worse than stopping.
-    let raw: Vec<u8> = (try std.sys.Random.bytes(bytes)).ok() ?? []
-    assert raw.len() == bytes
-    if bytes == 4 { std.enc.hex_str(raw) } else { std.enc.base64_str(raw, .UrlNoPad) }
+/// A new store epoch: 4 random bytes as hex.
+priv fn new_epoch() -> str needs { std.sys.Random } {
+    std.enc.hex_str(bloody.random_bytes(4))
 }
 
 /// `null`, or the cursor as a JSON string.

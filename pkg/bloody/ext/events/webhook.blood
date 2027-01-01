@@ -41,9 +41,7 @@ priv fn webhook_secret_key(secret: str) -> Option<Vec<u8>> {
 
 /// A new Standard Webhooks secret: `whsec_` and base64 of 32 random bytes.
 pub fn new_webhook_secret() -> str needs { std.sys.Random } {
-    let raw: Vec<u8> = (try std.sys.Random.bytes(32)).ok() ?? []
-    assert raw.len() == 32
-    "whsec_${std.enc.base64_str(raw, .Standard)}"
+    "whsec_${std.enc.base64_str(bloody.random_bytes(32), .Standard)}"
 }
 
 /// The `webhook-signature` header for a delivery: `v1,` and the base64 HMAC-SHA256 of
@@ -192,8 +190,8 @@ priv fn check_callback(url: str) needs { Store } fails { jsonrpc.RpcError } {
 /// echo, unless this principal already verified this URL.
 priv fn verify_endpoint(hook: HookInfo) needs { Store, std.sys.Clock, std.sys.Random } fails { jsonrpc.RpcError } {
     if Store.verified(hook.sub.principal, hook.url) { return }
-    let challenge: str = random_token(32)
-    let webhook_id: str = "msg_verification_${random_token(16)}"
+    let challenge: str = bloody.random_token(32)
+    let webhook_id: str = "msg_verification_${bloody.random_token(16)}"
     if !Store.verify(hook.sub.principal, hook.id, hook.url, hook.secret, webhook_id, "{\"type\":\"verification\",\"challenge\":\"$challenge\"}", challenge) {
         fail error(ERR_RESOURCE_EXHAUSTED, "Too many webhook verifications under way; try again shortly", "{\"limit\":\"verifications\",\"max\":$MAX_VERIFYING}")
     }

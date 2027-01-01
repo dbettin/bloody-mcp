@@ -1,0 +1,15 @@
+/// Random IDs and secrets that must not be guessable.
+namespace bloody
+
+/// `n` random bytes. Traps when the system has none to give: an ID or secret an attacker could
+/// guess is worse than stopping.
+pub fn random_bytes(n: u64) -> Vec<u8> needs { std.sys.Random } {
+    let bytes: Vec<u8> = (try std.sys.Random.bytes(n)).ok() ?? []
+    assert bytes.len() == n
+    bytes
+}
+
+/// `n` random bytes as unpadded base64url text, for IDs. Traps like [[random_bytes]].
+pub fn random_token(n: u64) -> str needs { std.sys.Random } {
+    std.enc.base64_str(random_bytes(n), .UrlNoPad)
+}

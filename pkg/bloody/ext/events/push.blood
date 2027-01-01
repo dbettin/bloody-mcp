@@ -14,7 +14,7 @@ priv fn open_push(params: str, principal: str, request_id: str) -> u64 needs { S
     let longest: u64 = millis_of(options.heartbeat)
     let asked: u64 = suggested ?? longest
     let grant: u64 = std.num.min(std.num.max(asked, HEARTBEAT_FLOOR_MS), longest)
-    let sub: Subscriber = Subscriber { name: t.name.clone(), id: "str_${random_token(16)}", principal: principal.clone(), mode: "push", arguments: args.clone() }
+    let sub: Subscriber = Subscriber { name: t.name.clone(), id: "str_${bloody.random_token(16)}", principal: principal.clone(), mode: "push", arguments: args.clone() }
     Source.on_subscribe(sub)?
     let floor: Option<i64> = replay_floor(t, cursor, max_age)
     let read: StreamRead = StreamRead { sub: sub.clone(), request_id: request_id.clone(), position: cursor.clone(), floor_ns: floor }

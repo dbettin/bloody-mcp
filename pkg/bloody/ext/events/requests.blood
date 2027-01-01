@@ -71,7 +71,7 @@ pub fn terminate(name: str, error: jsonrpc.RpcError, id: Option<str> = .None) ne
 /// gets a random one, an empty `timestamp` the current time.
 pub fn emit(name: str, event: Event) needs { Store, std.sys.Clock, std.sys.Random } {
     let e: Event = event.clone()
-    if e.event_id.is_empty() { e.event_id = "evt_${random_token(16)}" }
+    if e.event_id.is_empty() { e.event_id = "evt_${bloody.random_token(16)}" }
     if e.timestamp.is_empty() { e.timestamp = now_rfc3339() }
     Store.append(name, e)
 }

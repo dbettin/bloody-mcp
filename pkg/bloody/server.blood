@@ -203,6 +203,19 @@ pub fn peek_request(payload: [u8]) -> Option<RequestHead> {
     .Some(RequestHead { method, version, name, id })
 }
 
+/// The request a `notifications/cancelled` in `payload` names; `.None` when `payload` is another
+/// message or names no valid request ID.
+pub fn cancelled_request(payload: [u8]) -> Option<jsonrpc.Id> {
+    try {
+        let root: std.json.Cursor = std.json.Cursor.new(payload)
+        if root.field("method")?.as_str()? != "notifications/cancelled" { return .None }
+        .Some(jsonrpc.parse_id_bytes(root.field("params")?.field("requestId")?.raw()?)?)
+    } catch {
+        std.json.Bad { .. } => .None,
+        jsonrpc.Error { .. } => .None,
+    }
+}
+
 /// Answers one JSON-RPC message, appending the response (without a trailing newline) to `out`.
 /// Batches are refused: MCP sends one message at a time. Use [[handle_with]] to send what a tool
 /// reports through its [[Context]].
