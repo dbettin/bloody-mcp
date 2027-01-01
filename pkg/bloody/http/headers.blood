@@ -78,8 +78,7 @@ priv fn walk(c: std.json.Cursor, path: Vec<str>, reachable: bool, mut found: Vec
 priv fn is_token(name: str) -> bool {
     if name.is_empty() { return false }
     for b in std.bytes.of_str(name) {
-        let ok: bool = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || std.bytes.find_byte(std.bytes.of_str("!#$%&'*+-.^_`|~"), 0, 15, b) < 15
-        if !ok { return false }
+        if !http.is_tchar(b) { return false }
     }
     true
 }
