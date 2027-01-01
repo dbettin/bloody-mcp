@@ -17,7 +17,7 @@
   <a href="https://github.com/dbettin/bloody-mcp/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/dbettin/bloody-mcp/actions/workflows/ci.yml/badge.svg"></a>
   <a href="docs/installation.md"><img alt="Version 0.2.0" src="https://img.shields.io/badge/version-0.2.0-dc2626"></a>
   <a href="https://modelcontextprotocol.io/specification/2026-07-28"><img alt="MCP 2026-07-28" src="https://img.shields.io/badge/MCP-2026--07--28-b91c1c"></a>
-  <a href="https://github.com/anomalyco/blood"><img alt="Blood 0.0.29" src="https://img.shields.io/badge/Blood-0.0.29-7f1d1d"></a>
+  <a href="https://github.com/anomalyco/blood"><img alt="Blood 0.0.30" src="https://img.shields.io/badge/Blood-0.0.30-7f1d1d"></a>
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-444"></a>
   <a href="https://lab.blooddocs.dev/#z=lVVRcts2EP3XKXZgz0RsZNBW2qTlxHZSTdwkkyYe29N8tB4FoqAQDQmwAGhFo-GdcoacLLsQaYlSm9r8kCgAu2_x3ttVHMNVJuGfSqWfwHlh_QMHcyl8Ji04aW-k5eHEGzGBTDjQBo9NlR6AM_ChEEp_gFI4J10vjkF58HMD3pgcUpHnDoSeQmmV9g4wJ7y-fPf24OJ8BFa6KveO955NpVU3so9Z-WtnMPEkN2a64M_tRxf1MPYGEW2VejgzVqbCeVj2AJ84XhWfKr9ASJg12zzs0mpCkb26dx-QK3MmMit1JvEyS0hl7lTlElCPfwTMFI7mYoH0vF_RlLS5XuJdc1xfVTfToPTM9CM4OGlPXAZCX-Fyc4ienT2u5bzPGhHYANgRP-SHLOJz5bMxcev6UQjHehqoXDnfbI3TyjqDZb0rvTL6Kd7rZABF5WGc-s-31Y6M9vKz3yzvCuP5ufgoYSYUareEv5ErW6b8okxfWGss1LuFr6PWW_SEahL4s7O4HTezphgLFOFpK-5Jn7VC0t1_k41z2kV6ARHkZdHgjsk3RUUAb8az29-EgmQg-YhEITBaab6d_nr9s96in7we6O_TW9KpYoQr9-D_IjTG3RQohE-zAM61KLYFWPMIx_-GwQm_zy4rrRfoVdhfhkxKl5XfkCM65UR2vU3HFouEsdyRI5ceSAE4ho3kXTmi0--q2Cl2f0nZeNOV8AP8AjH8BA_h0bCGr1_OWNTJVXdLHlORxGwLUOlP2sz1WrrAY7QrdNv5qdFowd9fXD0PswWvZfcYGxfSC5YsmTK8MFOZpytxS2u8SU0ety9_SOuwJ1nChofDxweHTw6GP7PBf4aluZLaj0QpJipXXkmHIHXN9rCaakLGowGMI0ZLOSW30HxzC8cvcUQbtErronb9lemaiORZzenjjUbFKy1ZYzwqFYcP1jhlydGA4U0zg68stHdMwbhZCisKKo4Rf7i7bmGGglUFXiNsh7ZN2BvlJkhDPWB7g_-HHd4Zdquxt7Cbtk6GR2vg6_CJjN-oKTZQO9Q7bUYThxCpSVZsdY1OLBrs7-PA82ThpeO_hk-a5NHOWbRha8As_GegrynvPvkK5V1NC8zYDe2Iy-dWeTnGQ9QU-MXx7uhINMPpKTBW_6XZRmOtffwN&n=Weather&deps=bloody&run" title="Run the quick start's weather server in the Blood Lab"><img alt="Lab results" src="https://blooddocs.dev/assets/lab-badge.svg"></a>
   <a href="https://vials.blooddocs.dev/docs/"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/dbettin/blood-root/main/docs/assets/made-with-vials-docs-dark.svg"><img src="https://raw.githubusercontent.com/dbettin/blood-root/main/docs/assets/made-with-vials-docs.svg" height="32" alt="Made with Vials Docs"></picture></a>
@@ -34,7 +34,7 @@ MCP lets AI apps call tools and read data that your program provides. This SDK p
 
 ## Quick start
 
-You need Blood 0.0.29 and Clang 16 or later. Create a project and add the SDK:
+You need Blood 0.0.30 and Clang 16 or later. Create a project and add the SDK:
 
 ```sh
 blood new weather && cd weather
