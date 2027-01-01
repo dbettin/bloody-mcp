@@ -571,15 +571,7 @@ pub fn Subscription.notification(s: Subscription, change: Change) -> Option<str>
 
 /// Whether `payload` is a `notifications/cancelled` for this stream's request.
 pub fn Subscription.cancelled_by(s: Subscription, payload: [u8]) -> bool {
-    let cancelled: Option<jsonrpc.Id> = try {
-        let root: std.json.Cursor = std.json.Cursor.new(payload)
-        if root.field("method")?.as_str()? != "notifications/cancelled" { return false }
-        .Some(jsonrpc.parse_id_bytes(root.field("params")?.field("requestId")?.raw()?)?)
-    } catch {
-        std.json.Bad { .. } => .None,
-        jsonrpc.Error { .. } => .None,
-    }
-    cancelled == .Some(s.id.clone())
+    cancelled_request(payload) == .Some(s.id.clone())
 }
 
 /// `"_meta":{…subscriptionId…}`, naming this stream.
