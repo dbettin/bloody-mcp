@@ -65,12 +65,12 @@ pub struct SubscribeResult {
 /// Whether the server's capabilities declare the events extension. A client must not send
 /// `events/*` requests otherwise.
 pub fn offered(capabilities: bloody.ServerCapabilities) -> bool {
-    member_raw(capabilities.extensions, EXTENSION).is_some()
+    capabilities.extension(EXTENSION).is_some()
 }
 
 /// Whether the server announces `notifications/events/list_changed`.
 pub fn announces_changes(capabilities: bloody.ServerCapabilities) -> bool {
-    let .Some(settings) = member_raw(capabilities.extensions, EXTENSION) else { return false }
+    let .Some(settings) = capabilities.extension(EXTENSION) else { return false }
     member_raw(settings, "listChanged") == .Some("true")
 }
 

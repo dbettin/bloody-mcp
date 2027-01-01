@@ -43,9 +43,9 @@ pub fn client_capabilities(download: bool) -> str {
 /// The largest total of inline files the server behind `discovered` accepts in one request;
 /// `0` when it accepts none or didn't advertise the extension.
 pub fn max_inline_bytes(discovered: bloody.DiscoverResult) -> u64 {
+    let .Some(settings) = discovered.capabilities.extension(EXTENSION) else { return 0 }
     try {
-        let .Some(ext) = std.json.Cursor.new(discovered.capabilities.extensions).opt_field(EXTENSION)? else { return 0 }
-        ext.opt_u64("maxInlineBytes")? ?? 0
+        std.json.Cursor.new(settings).opt_u64("maxInlineBytes")? ?? 0
     } catch {
         std.json.Bad { .. } => 0,
     }
@@ -53,10 +53,9 @@ pub fn max_inline_bytes(discovered: bloody.DiscoverResult) -> u64 {
 
 /// Whether the request behind `ctx` declared the `download` setting.
 pub fn accepts_downloads(ctx: bloody.Context) -> bool {
+    let .Some(settings) = ctx.extension(EXTENSION) else { return false }
     try {
-        let .Some(ext) = std.json.Cursor.new(ctx.client_capabilities()).opt_field("extensions")? else { return false }
-        let .Some(files) = ext.opt_field(EXTENSION)? else { return false }
-        files.opt_field("download")?.is_some()
+        std.json.Cursor.new(settings).opt_field("download")?.is_some()
     } catch {
         std.json.Bad { .. } => false,
     }
@@ -302,10 +301,7 @@ pub fn DownloadTarget.at(url: str, name: str, mime_type: str, size: u64, digest:
 /// Missing required client capability (`-32021`) when the request didn't declare `download`.
 /// The tool must also describe the result in its content, without the targets.
 pub fn offer_downloads(mut ctx: bloody.Context, targets: Vec<DownloadTarget>) fails { jsonrpc.RpcError } {
-    if !accepts_downloads(ctx) {
-        let key: str = std.json.encode(EXTENSION)
-        fail jsonrpc.RpcError { code: bloody.ERR_MISSING_REQUIRED_CLIENT_CAPABILITY, message: "Missing required client capability: extension $EXTENSION download", data: .Some("{\"requiredCapabilities\":{\"extensions\":{$key:{\"download\":{}}}}}") }
-    }
+    if !accepts_downloads(ctx) { fail bloody.missing_extension(EXTENSION, .Some("download")) }
     for t in targets {
         try { check_target(t, Where.Server)? } catch { e => fail jsonrpc.RpcError.internal_error("invalid download target: ${e.message}") }
     }

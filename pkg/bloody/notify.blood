@@ -378,11 +378,18 @@ pub fn Context.client_capabilities(c: Context) -> str {
 
 /// Whether the request declared the extension `id` in its client capabilities.
 pub fn Context.declares_extension(c: Context, id: str) -> bool {
+    c.extension(id).is_some()
+}
+
+/// The settings the request declared for the extension `id` in its client capabilities, as JSON
+/// text; `.None` when it didn't declare the extension.
+pub fn Context.extension(c: Context, id: str) -> Option<str> {
     try {
-        let .Some(ext) = std.json.Cursor.new(c.client_capabilities).opt_field("extensions")? else { return false }
-        ext.opt_field(id)?.is_some()
+        let .Some(ext) = std.json.Cursor.new(c.client_capabilities).opt_field("extensions")? else { return .None }
+        let .Some(settings) = ext.opt_field(id)? else { return .None }
+        .Some(std.text.from_utf8_lossy(settings.raw()?))
     } catch {
-        std.json.Bad { .. } => false,
+        std.json.Bad { .. } => .None,
     }
 }
 
@@ -407,10 +414,14 @@ pub fn Context.reply_with(mut c: Context, result: str) {
     c.reply = .Some(result.clone())
 }
 
-/// The error for a request that needs the extension `id`, which the client didn't declare.
-pub fn missing_extension(id: str) -> jsonrpc.RpcError {
+/// The error for a request that needs the extension `id`, or its `setting` when there is one,
+/// which the client didn't declare.
+pub fn missing_extension(id: str, setting: Option<str> = .None) -> jsonrpc.RpcError {
     let key: str = std.json.encode(id)
-    jsonrpc.RpcError { code: ERR_MISSING_REQUIRED_CLIENT_CAPABILITY, message: "Missing required client capability: extension $id", data: .Some("{\"requiredCapabilities\":{\"extensions\":{$key:{}}}}") }
+    let .Some(s) = setting else {
+        return jsonrpc.RpcError { code: ERR_MISSING_REQUIRED_CLIENT_CAPABILITY, message: "Missing required client capability: extension $id", data: .Some("{\"requiredCapabilities\":{\"extensions\":{$key:{}}}}") }
+    }
+    jsonrpc.RpcError { code: ERR_MISSING_REQUIRED_CLIENT_CAPABILITY, message: "Missing required client capability: extension $id $s", data: .Some("{\"requiredCapabilities\":{\"extensions\":{$key:{${std.json.encode(s)}:{}}}}}") }
 }
 
 /// The error for a request that needs a client capability the client didn't declare.

@@ -116,6 +116,17 @@ pub struct ServerCapabilities {
     pub experimental: str = ""
 }
 
+/// The settings the server declared for the extension `id`, as JSON text; `.None` when it
+/// doesn't offer the extension.
+pub fn ServerCapabilities.extension(c: ServerCapabilities, id: str) -> Option<str> {
+    try {
+        let .Some(settings) = std.json.Cursor.new(if c.extensions.is_empty() { "{}" } else { c.extensions }).opt_field(id)? else { return .None }
+        .Some(std.text.from_utf8_lossy(settings.raw()?))
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+}
+
 /// What a server reports about itself in `server/discover`.
 pub struct ServerInfo {
     pub implementation: Implementation

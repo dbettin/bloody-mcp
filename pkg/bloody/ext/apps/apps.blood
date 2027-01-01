@@ -108,10 +108,9 @@ priv fn set_ui(move tool: bloody.Tool, ui: str) -> bloody.Tool {
 /// Whether the client said it can show app views. Offer a text-only tool when it can't; a
 /// tool with a view must return useful content either way.
 pub fn supported(ctx: bloody.Context) -> bool {
+    let .Some(settings) = ctx.extension(EXTENSION) else { return false }
     try {
-        let caps: std.json.Value = std.json.Value.parse(ctx.client_capabilities())?
-        let .Some(ext) = caps.get_view("extensions") else { return false }
-        let .Some(ui) = ext.get_view(EXTENSION) else { return false }
+        let ui: std.json.Value = std.json.Value.parse(settings)?
         let .Some(types) = ui.get_view("mimeTypes") else { return false }
         for i in 0..types.len() {
             if (types.at_view(i) ?? std.json.Value.Null).as_str() == .Some(MIME_TYPE) { return true }
