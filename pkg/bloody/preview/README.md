@@ -8,4 +8,4 @@ provide { Weather, WeatherTools, bloody.preview.Revision(bloody.preview.Options 
 
 Write tools once in a `Tools` layer that returns a `Tool.Result`. Clients call `with_protocol_version(bloody.preview.PROTOCOL_VERSION)` and then this package's `list_tools` and `call_tool`.
 
-Install it with the command in [Installation](https://github.com/dbettin/bloody-mcp/blob/main/docs/installation.md#extensions). Guide: [The 2027-03-30 revision](https://github.com/dbettin/bloody-mcp/blob/main/docs/extensions.md#the-2027-03-30-revision).
+Install it with the command in [Installation](https://mcp.blooddocs.dev/installation.html#extensions). Guide: [The 2027-03-30 revision](https://mcp.blooddocs.dev/extensions.html#the-2027-03-30-revision).

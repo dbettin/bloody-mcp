@@ -9,4 +9,4 @@ let tool = bloody.ext.apps.with_view(bloody.Tool.new("forecast", "Gets the forec
 
 Serve `view.resource()` and `view.contents()` from your resource handlers. The page gets no network access unless the view lists the origins it needs.
 
-Install it with the command in [Installation](https://github.com/dbettin/bloody-mcp/blob/main/docs/installation.md#extensions). Guide: [Apps](https://github.com/dbettin/bloody-mcp/blob/main/docs/extensions.md#apps).
+Install it with the command in [Installation](https://mcp.blooddocs.dev/installation.html#extensions). Guide: [Apps](https://mcp.blooddocs.dev/extensions.html#apps).

@@ -8,4 +8,4 @@ let card = bloody.ext.cards.ServerCard.from_info("weather", info, "https://weath
 
 The `Serve` layer answers both documents above `bloody.http`. On the client, `discover(origin)` reads a domain's catalog and its cards.
 
-Install it with the command in [Installation](https://github.com/dbettin/bloody-mcp/blob/main/docs/installation.md#extensions). Guide: [Server Cards](https://github.com/dbettin/bloody-mcp/blob/main/docs/extensions.md#server-cards).
+Install it with the command in [Installation](https://mcp.blooddocs.dev/installation.html#extensions). Guide: [Server Cards](https://mcp.blooddocs.dev/extensions.html#server-cards).

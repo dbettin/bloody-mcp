@@ -10,9 +10,9 @@ That serves the handler `Notes` at `http://127.0.0.1:8000/mcp`. `Options.threads
 
 HTTPS and token signatures use Blood's own cryptography, which is pre-alpha and unaudited. See [SECURITY.md](https://github.com/dbettin/bloody-mcp/blob/main/SECURITY.md).
 
-Install it with the commands in [Installation](https://github.com/dbettin/bloody-mcp/blob/main/docs/installation.md#http). Do the [core step](https://github.com/dbettin/bloody-mcp/blob/main/docs/installation.md#core-and-stdio) first.
+Install it with the commands in [Installation](https://mcp.blooddocs.dev/installation.html#http). Do the [core step](https://mcp.blooddocs.dev/installation.html#core-and-stdio) first.
 
 Guides:
 
-- [HTTP and authorization](https://github.com/dbettin/bloody-mcp/blob/main/docs/http.md)
-- [Clients](https://github.com/dbettin/bloody-mcp/blob/main/docs/clients.md#over-http)
+- [HTTP and authorization](https://mcp.blooddocs.dev/http.html)
+- [Clients](https://mcp.blooddocs.dev/clients.html#over-http)
