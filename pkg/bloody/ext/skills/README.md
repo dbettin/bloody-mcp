@@ -10,4 +10,4 @@ let skills = bloody.ext.skills.Catalog.new([
 
 `Catalog` checks the names and frontmatter and answers `skills/*` requests. On the client, `Entry.verify` checks each file's size and digest before the model sees it.
 
-Install it with the command in [Installation](https://github.com/dbettin/bloody-mcp/blob/main/docs/installation.md#extensions). Guide: [Skills](https://github.com/dbettin/bloody-mcp/blob/main/docs/extensions.md#skills).
+Install it with the command in [Installation](https://mcp.blooddocs.dev/installation.html#extensions). Guide: [Skills](https://mcp.blooddocs.dev/extensions.html#skills).

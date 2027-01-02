@@ -8,4 +8,4 @@ let files = bloody.ext.files.receive(call.arguments, input_schema, 1_000_000)?
 
 `receive` checks each file's size, type and digest. `offer_downloads` lists download targets in a result, and the client's `fetch` downloads one and checks it.
 
-Install it with the command in [Installation](https://github.com/dbettin/bloody-mcp/blob/main/docs/installation.md#extensions). Guide: [Files](https://github.com/dbettin/bloody-mcp/blob/main/docs/extensions.md#files).
+Install it with the command in [Installation](https://mcp.blooddocs.dev/installation.html#extensions). Guide: [Files](https://mcp.blooddocs.dev/extensions.html#files).

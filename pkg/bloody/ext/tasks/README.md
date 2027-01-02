@@ -8,4 +8,4 @@ if bloody.ext.tasks.wanted(ctx) { return bloody.ext.tasks.start(mut ctx, "report
 
 `start` queues a job. Your `bloody.ext.tasks.Work` layer runs it on a worker and reports with `status`, `input`, `complete` and `error`. `Store.Memory` keeps tasks for as long as you tell it to; they don't survive a restart.
 
-Install it with the command in [Installation](https://github.com/dbettin/bloody-mcp/blob/main/docs/installation.md#extensions). Guide: [Tasks](https://github.com/dbettin/bloody-mcp/blob/main/docs/extensions.md#tasks).
+Install it with the command in [Installation](https://mcp.blooddocs.dev/installation.html#extensions). Guide: [Tasks](https://mcp.blooddocs.dev/extensions.html#tasks).

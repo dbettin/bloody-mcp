@@ -8,4 +8,4 @@ provide { std.tasks.PoolTasks, Notes, Guards, bloody.ext.interceptors.Enforce } 
 
 `Guards` is your `Interceptors` layer, which lists the interceptors and runs them. `Enforce` applies them to your own server, and `Server` offers them to other programs. To use another server's interceptors, call `discover`, build a `Chain` and `run` it for each message.
 
-Install it with the command in [Installation](https://github.com/dbettin/bloody-mcp/blob/main/docs/installation.md#extensions). Guide: [Interceptors](https://github.com/dbettin/bloody-mcp/blob/main/docs/extensions.md#interceptors).
+Install it with the command in [Installation](https://mcp.blooddocs.dev/installation.html#extensions). Guide: [Interceptors](https://mcp.blooddocs.dev/extensions.html#interceptors).
