@@ -44,7 +44,14 @@ pub fn SigningKey.public_jwk(k: SigningKey) -> str {
         x.push(p[1 + i])
         y.push(p[33 + i])
     }
-    "{\"crv\":\"P-256\",\"kty\":\"EC\",\"x\":\"${std.enc.base64_str(x, .UrlNoPad)}\",\"y\":\"${std.enc.base64_str(y, .UrlNoPad)}\"}"
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("crv", "P-256")
+    w.field_str("kty", "EC")
+    w.field_str("x", std.enc.base64_str(x, .UrlNoPad))
+    w.field_str("y", std.enc.base64_str(y, .UrlNoPad))
+    w.end_object()
+    w.finish()
 }
 
 /// `header` and `claims`, both JSON objects, signed with ES256 as a compact JWS.
@@ -62,8 +69,16 @@ pub fn SigningKey.sign_jwt(k: SigningKey, header: str, claims: str) -> str {
 /// `issuer`, valid for five minutes.
 priv fn client_assertion(k: SigningKey, client_id: str, issuer: str) -> str needs { std.sys.Clock, std.sys.Random } fails { jsonrpc.Error } {
     let now: i64 = std.time.wall_ns() / 1_000_000_000
-    let id: str = std.json.encode(client_id)
-    k.sign_jwt(r#"{"alg":"ES256","typ":"JWT"}"#, "{\"iss\":$id,\"sub\":$id,\"aud\":${std.json.encode(issuer)},\"iat\":$now,\"exp\":${now + 300},\"jti\":\"${random_text(16)?}\"}")
+    let claims: std.json.Writer = std.json.Writer.new()
+    claims.begin_object()
+    claims.field_str("iss", client_id)
+    claims.field_str("sub", client_id)
+    claims.field_str("aud", issuer)
+    claims.field_i64("iat", now)
+    claims.field_i64("exp", now + 300)
+    claims.field_str("jti", random_text(16)?)
+    claims.end_object()
+    k.sign_jwt(r#"{"alg":"ES256","typ":"JWT"}"#, claims.finish())
 }
 
 /// A DPoP proof (RFC 9449 section 4) for `method` on `url`, bound to `access_token` when there
@@ -71,11 +86,16 @@ priv fn client_assertion(k: SigningKey, client_id: str, issuer: str) -> str need
 priv fn dpop_proof(k: SigningKey, method: str, url: str, access_token: Option<str>, nonce: Option<str>) -> str needs { std.sys.Clock, std.sys.Random } fails { jsonrpc.Error } {
     let now: i64 = std.time.wall_ns() / 1_000_000_000
     let end: u64 = std.text.find_byte_from(url, 0, { b => b == '?' }) ?? (std.text.find_byte_from(url, 0, { b => b == '#' }) ?? url.len())
-    let claims: str = "{\"jti\":\"${random_text(16)?}\",\"htm\":${std.json.encode(method)},\"htu\":${std.json.encode(url[..end])},\"iat\":$now"
-    if access_token is .Some(t) { claims.push(",\"ath\":\"${std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(t)), .UrlNoPad)}\"") }
-    if nonce is .Some(n) { claims.push(",\"nonce\":${std.json.encode(n)}") }
-    claims.push("}")
-    k.sign_jwt("{\"typ\":\"dpop+jwt\",\"alg\":\"ES256\",\"jwk\":${k.public_jwk()}}", claims)
+    let claims: std.json.Writer = std.json.Writer.new()
+    claims.begin_object()
+    claims.field_str("jti", random_text(16)?)
+    claims.field_str("htm", method)
+    claims.field_str("htu", url[..end])
+    claims.field_i64("iat", now)
+    if access_token is .Some(t) { claims.field_str("ath", std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(t)), .UrlNoPad)) }
+    if nonce is .Some(n) { claims.field_str("nonce", n) }
+    claims.end_object()
+    k.sign_jwt("{\"typ\":\"dpop+jwt\",\"alg\":\"ES256\",\"jwk\":${k.public_jwk()}}", claims.finish())
 }
 
 priv fn scalar(d: Vec<u8>) -> [u8; 32] {

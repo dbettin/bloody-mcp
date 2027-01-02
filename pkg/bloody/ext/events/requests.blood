@@ -165,7 +165,7 @@ priv fn check_arguments(t: EventType, arguments: str) fails { jsonrpc.RpcError }
 }
 
 priv fn not_offered(message: str, mode: str) -> jsonrpc.RpcError {
-    error(ERR_UNSUPPORTED, message, "{\"feature\":\"deliveryMode\",\"value\":\"$mode\"}")
+    error(ERR_UNSUPPORTED, message, strings_json([("feature", "deliveryMode"), ("value", mode.clone())]))
 }
 
 priv fn poll_events(params: str, principal: str) -> str needs { Store, Source, std.sys.Clock } fails { jsonrpc.RpcError } {

@@ -30,14 +30,31 @@ pub const EXTENSION: str = "io.modelcontextprotocol/files"
 /// The extension's settings for `ServerInfo.with_extension`: files up to `max_inline_bytes` in
 /// total per request accepted inline (none when `0`).
 pub fn settings(max_inline_bytes: u64) -> str {
-    "{\"maxInlineBytes\":$max_inline_bytes}"
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_u64("maxInlineBytes", max_inline_bytes)
+    w.end_object()
+    w.finish()
 }
 
 /// The client capabilities of a client that sends files inline and, with `download`, accepts
 /// download targets: a JSON object for `with_capabilities`.
 pub fn client_capabilities(download: bool) -> str {
-    let settings: str = if download { "{\"download\":{}}" } else { "{}" }
-    "{\"extensions\":{${std.json.encode(EXTENSION)}:$settings}}"
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.key("extensions")
+    w.begin_object()
+    w.key(EXTENSION)
+    w.begin_object()
+    if download {
+        w.key("download")
+        w.begin_object()
+        w.end_object()
+    }
+    w.end_object()
+    w.end_object()
+    w.end_object()
+    w.finish()
 }
 
 /// The largest total of inline files the server behind `discovered` accepts in one request;
@@ -114,13 +131,12 @@ pub fn FileInput.inline(id: str, name: str, mime_type: str, bytes: [u8]) -> File
 /// extensions (`.pdf`); `max_size` limits each file (0 for no limit); with `require_digest`, the
 /// tool requires a SHA-256 digest, which [[receive]] then checks.
 pub fn file_schema(accept: Vec<str>, max_size: u64, require_digest: bool) -> str {
-    let marker: str = "{"
-    if !accept.is_empty() { marker.push("\"accept\":${std.json.encode(accept)}") }
-    if max_size > 0 {
-        if !accept.is_empty() { marker.push(",") }
-        marker.push("\"maxSize\":$max_size")
-    }
-    marker.push("}")
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    if !accept.is_empty() { w.field("accept", accept) }
+    if max_size > 0 { w.field_u64("maxSize", max_size) }
+    w.end_object()
+    let marker: str = w.finish()
     let required: str = if require_digest { r#"["id","mimeType","size","digest"]"# } else { r#"["id","mimeType","size"]"# }
     let out: str = r#"{"type":"object","x-mcp-file":"#
     out.push(marker)
@@ -305,7 +321,11 @@ pub fn offer_downloads(mut ctx: bloody.Context, targets: Vec<DownloadTarget>) fa
     for t in targets {
         try { check_target(t, Where.Server)? } catch { e => fail jsonrpc.RpcError.internal_error("invalid download target: ${e.message}") }
     }
-    ctx.add_result_meta(EXTENSION, "{\"downloads\":${std.json.encode(targets)}}")
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field("downloads", targets)
+    w.end_object()
+    ctx.add_result_meta(EXTENSION, w.finish())
 }
 
 /// Why a target is refused.

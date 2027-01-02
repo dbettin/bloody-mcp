@@ -299,7 +299,11 @@ pub layer Server: bloody.Handler needs { bloody.Handler, Interceptors } {
                 }
             }
         }
-        info.with_extension(EXTENSION, "{\"supportedEvents\":${std.json.encode(events)}}")
+        let w: std.json.Writer = std.json.Writer.new()
+        w.begin_object()
+        w.field("supportedEvents", events)
+        w.end_object()
+        info.with_extension(EXTENSION, w.finish())
     }
 
     fn extension_request(method: str, params: str, mut ctx: bloody.Context) -> Option<str> fails { jsonrpc.RpcError } {
@@ -518,7 +522,7 @@ pub struct Chain.Run {
     priv blocked: Option<jsonrpc.RpcError> = .None
     priv results: Vec<Interceptor.Result> = []
     priv audit: Vec<Interceptor.Result> = []
-    priv validation_errors: Vec<str> = []
+    priv validation_errors: Vec<ValidationError> = []
     priv waiting: bool = false
     priv sinks: Vec<Chain.Call> = []
 }
@@ -612,15 +616,15 @@ pub fn Chain.Run.feed(mut r: Chain.Run, outcome: Result<str, str>) {
             if !(res.kind is .Validation) { return r.failed(step, "a validator returned a ${std.text.show(res.kind)} result") }
             if step.audit { r.audit.push(res.clone()) } else {
                 if res.blocks() {
-                    for m in res.messages { r.validation_errors.push("{\"interceptor\":${std.json.encode(i.name)},\"severity\":${std.json.encode(res.severity ?? m.severity)},\"message\":${std.json.encode(m.message)}}") }
-                    if res.messages.is_empty() { r.validation_errors.push("{\"interceptor\":${std.json.encode(i.name)},\"severity\":\"error\",\"message\":\"validation failed\"}") }
+                    for m in res.messages { r.validation_errors.push(ValidationError { interceptor: i.name.clone(), severity: res.severity ?? m.severity, message: m.message.clone() }) }
+                    if res.messages.is_empty() { r.validation_errors.push(ValidationError { interceptor: i.name.clone(), message: "validation failed" }) }
                 }
                 r.results.push(res.clone())
             }
         },
         .Mutation => {
             if res.kind is .Validation && res.blocks() && !step.audit {
-                r.validation_errors.push("{\"interceptor\":${std.json.encode(i.name)},\"severity\":\"error\",\"message\":\"the mutator rejected the payload\"}")
+                r.validation_errors.push(ValidationError { interceptor: i.name.clone(), message: "the mutator rejected the payload" })
                 r.blocked = .Some(validation_failed(r.validation_errors))
                 return
             }
@@ -639,7 +643,12 @@ pub fn Chain.Run.feed(mut r: Chain.Run, outcome: Result<str, str>) {
 priv fn Chain.Run.failed(mut r: Chain.Run, step: Step, why: str) {
     if step.audit || step.fail_open { return }
     let i: Interceptor = step.entry.interceptor
-    let data: str = "{\"failedInterceptor\":${std.json.encode(i.name)},\"reason\":${std.json.encode(why)}}"
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("failedInterceptor", i.name)
+    w.field_str("reason", why)
+    w.end_object()
+    let data: str = w.finish()
     let message: str = if i.kind is .Mutation { "Interceptor mutation failed" } else { "Interceptor execution failed" }
     r.blocked = .Some(jsonrpc.RpcError { code: jsonrpc.ERR_INTERNAL_ERROR, message, data: .Some(data) })
 }
@@ -650,14 +659,22 @@ priv fn Chain.Run.decide_validations(mut r: Chain.Run) -> bool {
     r.blocked.is_some()
 }
 
-priv fn validation_failed(errors: Vec<str>) -> jsonrpc.RpcError {
-    let list: str = "["
-    for i in 0..errors.len() {
-        if i > 0 { list.push(",") }
-        list.push(errors[i])
-    }
-    list.push("]")
-    jsonrpc.RpcError { code: jsonrpc.ERR_INVALID_PARAMS, message: "Interceptor validation failed", data: .Some("{\"validationErrors\":$list}") }
+/// One entry of `validationErrors` in a blocked request's error data.
+@derive(std.Json)
+priv struct ValidationError {
+    interceptor: str
+    severity: Severity = .Error
+    message: str
+}
+
+@derive(std.Json)
+priv struct ValidationFailed {
+    @std.Json(rename: "validationErrors")
+    validation_errors: Vec<ValidationError>
+}
+
+priv fn validation_failed(errors: Vec<ValidationError>) -> jsonrpc.RpcError {
+    jsonrpc.RpcError { code: jsonrpc.ERR_INVALID_PARAMS, message: "Interceptor validation failed", data: .Some(std.json.encode(ValidationFailed { validation_errors: errors.clone() })) }
 }
 
 /// What a chain decided.
@@ -707,7 +724,11 @@ pub fn Chain.Run.finish(mut r: Chain.Run) -> Chain.Report {
 
 /// The interceptors server `c` offers, optionally only those hooked on `event`.
 pub fn discover<T: ?Discard + bloody.Transport>(mut c: bloody.Client<T>, event: Option<str> = .None) -> Vec<Interceptor> needs { bloody.ClientHandler } fails { jsonrpc.Error, std.sys.IoError } {
-    let params: str = if event is .Some(e) { "{\"event\":${std.json.encode(e)}}" } else { "{}" }
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    if event is .Some(e) { w.field_str("event", e) }
+    w.end_object()
+    let params: str = w.finish()
     c.request<T, Interceptor.Page>("interceptors/list", params)?.interceptors
 }
 
