@@ -281,8 +281,10 @@ pub shareable service Interceptors {
     fn list() -> Vec<Interceptor>
 
     /// Runs interceptor `params.name` on `params.payload`. Return the [[Verdict]] that matches
-    /// its kind. A sink should return at once and do slower work elsewhere. Fail for a payload
-    /// it can't handle; the invoker then applies the interceptor's `failOpen`.
+    /// its kind.
+    ///
+    /// A sink should return at once and do slower work elsewhere. Fail for a payload it can't
+    /// handle; the invoker then applies the interceptor's `failOpen`.
     fn invoke(params: Interceptor.Call, interceptor: Interceptor, mut ctx: bloody.Context) -> Verdict fails { jsonrpc.RpcError }
 }
 

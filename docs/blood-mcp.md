@@ -171,7 +171,9 @@ Blood leaves those scenarios out on purpose, and [its test program's README](htt
 
 ## Security
 
-Both use Blood's own TLS and cryptography for HTTPS. Blood calls them pre-alpha and unaudited, and says not to use them in production. Bloody MCP hasn't had an independent audit either. Read [SECURITY.md](../SECURITY.md) before you put a server on the internet.
+Both use Blood's own TLS and cryptography for HTTPS. Blood calls them pre-alpha and unaudited, and says not to use them in production.
+
+Bloody MCP hasn't had an independent audit either. Read [SECURITY.md](../SECURITY.md) before you put a server on the internet.
 
 ## Using both
 

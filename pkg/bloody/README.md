@@ -17,4 +17,10 @@ priv layer Greeter: bloody.Handler {
 
 `bloody.handle` answers one message in memory, so you can test a handler without a transport.
 
-Install it with the command in [Installation](https://github.com/dbettin/bloody-mcp/blob/main/docs/installation.md). Guides: [Servers](https://github.com/dbettin/bloody-mcp/blob/main/docs/servers.md), [Clients](https://github.com/dbettin/bloody-mcp/blob/main/docs/clients.md), [Testing](https://github.com/dbettin/bloody-mcp/blob/main/docs/testing.md).
+Install it with the command in [Installation](https://github.com/dbettin/bloody-mcp/blob/main/docs/installation.md).
+
+Guides:
+
+- [Servers](https://github.com/dbettin/bloody-mcp/blob/main/docs/servers.md)
+- [Clients](https://github.com/dbettin/bloody-mcp/blob/main/docs/clients.md)
+- [Testing](https://github.com/dbettin/bloody-mcp/blob/main/docs/testing.md)

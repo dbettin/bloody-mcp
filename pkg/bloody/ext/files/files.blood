@@ -1,8 +1,9 @@
 /// File uploads and downloads (SEP-3635): files go to and come from tools outside model context.
 ///
 /// For an upload, a tool marks a file argument with [[file_schema]]. A client sends a small file
-/// inline in the call ([[FileInput.inline]]). The server checks it with [[receive]] before the
-/// tool uses the bytes. [[receive]] checks these:
+/// inline in the call ([[FileInput.inline]]).
+///
+/// The server checks it with [[receive]] before the tool uses the bytes. [[receive]] checks these:
 ///
 /// - the declared size against the decoded bytes.
 /// - `maxSize`.
@@ -11,13 +12,16 @@
 /// - the digest, when the tool requires one.
 ///
 /// Out-of-band uploads (an `input_required` result naming upload targets, then a retry) are not
-/// implemented. A server built on this package advertises no `upload` setting. Clients therefore
-/// send every file inline. [[receive]] refuses a non-empty file that comes without its bytes.
+/// implemented.
+///
+/// A server built on this package advertises no `upload` setting, so clients send every file
+/// inline. [[receive]] refuses a non-empty file that comes without its bytes.
 ///
 /// For a download, a tool lists files the client can fetch with [[offer_downloads]]. It lists
-/// them only to a client that declared `download`. A client reads them with [[downloads]], which
-/// applies every rule the extension sets for a target. The client fetches one with [[fetch]],
-/// which checks its size and digest.
+/// them only to a client that declared `download`.
+///
+/// A client reads them with [[downloads]], which applies every rule the extension sets for a
+/// target. The client fetches one with [[fetch]], which checks its size and digest.
 namespace bloody.ext.files
 
 /// The extension identifier.

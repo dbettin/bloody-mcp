@@ -44,9 +44,12 @@ pub fn Client.with_config(move c: Client, config: http.StreamConfig) -> Client {
 }
 
 /// The client, waiting at most `timeout` for a response to start and for each piece of
-/// one that streams, so progress restarts the wait; `.None` waits forever. A request that times out
-/// fails and its connection closes, which cancels it. Without this the waits are 120 and 60
-/// seconds. [[Client.listen]] and [[Client.stream]] keep their own.
+/// one that streams, so progress restarts the wait; `.None` waits forever.
+///
+/// A request that times out fails and its connection closes, which cancels it.
+///
+/// Without this the waits are 120 and 60 seconds. [[Client.listen]] and [[Client.stream]] keep
+/// their own.
 pub fn Client.with_timeout(move c: Client, timeout: Option<std.time.Duration>) -> Client {
     let ms: u64 = if timeout is .Some(d) { timeout_ms(d) } else { 0 }
     Client { headers_ms: ms, idle_ms: ms, ..c }

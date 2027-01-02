@@ -112,7 +112,9 @@ curl http://127.0.0.1:8000/mcp \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"add","arguments":{"a":2,"b":3},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}'
 ```
 
-Header values must be printable ASCII. Anything else arrives base64-encoded as `=?base64?…?=`. Integer arguments match their header by value (`42` and `42.0`). Strings and booleans must match exactly.
+Header values must be printable ASCII. Anything else arrives base64-encoded as `=?base64?…?=`.
+
+Integer arguments match their header by value (`42` and `42.0`). Strings and booleans must match exactly.
 
 ## Limits
 
@@ -261,7 +263,9 @@ A tool that needs more than the endpoint's `required_scopes` asks for them itsel
 },
 ```
 
-When the token lacks one, the endpoint responds with `403` and an `insufficient_scope` challenge. Its `scope` lists the endpoint's required scopes, the token's current scopes and the missing ones. A client that requests a new token with them keeps the access it had. The Blood OAuth client handles this and retries once.
+When the token lacks one, the endpoint responds with `403` and an `insufficient_scope` challenge. Its `scope` lists the endpoint's required scopes, the token's current scopes and the missing ones.
+
+A client that requests a new token with them keeps the access it had. The Blood OAuth client handles this and retries once.
 
 Check scopes before the tool reports progress. Once progress has gone out on an SSE stream, the client gets the error in the stream instead of a `403`.
 

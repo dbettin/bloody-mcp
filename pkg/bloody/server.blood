@@ -22,16 +22,21 @@ pub shareable service Handler {
     fn info() -> ServerInfo
 
     /// Runs before each request is answered, whatever its method or protocol version. `params` is
-    /// the request's `params` as JSON text. Return new params to replace them, `.None` to keep
-    /// them, or fail to refuse the request. Asking for input through `ctx` also stops the request
-    /// until the client answers. `subscriptions/listen` goes to [[listen]] instead.
+    /// the request's `params` as JSON text.
+    ///
+    /// Return new params to replace them, `.None` to keep them, or fail to refuse the request.
+    /// Asking for input through `ctx` also stops the request until the client answers.
+    ///
+    /// `subscriptions/listen` goes to [[listen]] instead.
     fn on_request(_method: str, _params: str, mut _ctx: Context) -> Option<str> fails { jsonrpc.RpcError } {
         .None
     }
 
     /// Runs on each successful result before it is sent. `result` is a JSON object as text, without
-    /// the server's own `_meta`. Return a new one to replace it, `.None` to keep it, or fail to
-    /// withhold it. Errors and requests for input don't come here.
+    /// the server's own `_meta`.
+    ///
+    /// Return a new one to replace it, `.None` to keep it, or fail to withhold it. Errors and
+    /// requests for input don't come here.
     fn on_result(_method: str, _result: str, mut _ctx: Context) -> Option<str> fails { jsonrpc.RpcError } {
         .None
     }
@@ -44,9 +49,10 @@ pub shareable service Handler {
     }
 
     /// `tools/call`: runs one tool. A tool that fails returns [[Tool.Result.error]] so the
-    /// model sees why; fail with an `RpcError` only for an unknown tool. Arguments read with
-    /// [[Tool.Call.input]], or refused with [[invalid_arguments]], are answered as a tool
-    /// error too. Report progress, or changes to the server's tools, prompts and resources,
+    /// model sees why; fail with an `RpcError` only for an unknown tool.
+    ///
+    /// Arguments read with [[Tool.Call.input]], or refused with [[invalid_arguments]], are
+    /// answered as a tool error too. Report progress, or changes to the server's tools, prompts and resources,
     /// through `ctx`.
     fn call_tool(call: Tool.Call, mut _ctx: Context) -> Tool.Result fails { jsonrpc.RpcError } {
         fail unknown_tool(call.name)
@@ -84,10 +90,12 @@ pub shareable service Handler {
     }
 
     /// `subscriptions/listen`: what the caller may hear about, out of `asked`, which holds only
-    /// notifications the client asked for and the capabilities offer. Leave out resources the
-    /// caller may not read, or fail to refuse the subscription, such as with
-    /// [[Context.require_scopes]]. By default everyone hears everything they ask for. Over stdio
-    /// this runs between reading messages, so keep it quick.
+    /// notifications the client asked for and the capabilities offer.
+    ///
+    /// Leave out resources the caller may not read, or fail to refuse the subscription, such as
+    /// with [[Context.require_scopes]]. By default everyone hears everything they ask for.
+    ///
+    /// Over stdio this runs between reading messages, so keep it quick.
     fn listen(asked: Subscription.Filter, mut _ctx: Context) -> Subscription.Filter fails { jsonrpc.RpcError } {
         asked.clone()
     }
