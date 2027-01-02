@@ -38,10 +38,10 @@ You need Blood 0.0.30 and Clang 16 or later. Create a project and add the SDK:
 
 ```sh
 blood new weather && cd weather
-blood pkg add github:dbettin/bloody-mcp@v0.3.1 --path=pkg/bloody --name=bloody \
+blood pkg add github:dbettin/bloody-mcp@v0.3.2 --path=pkg/bloody --name=bloody \
   --caps=.Clock --caps=.Random --caps=.Scheduler
 blood pkg add jsonrpc
-blood pkg add github:dbettin/bloody-mcp@v0.3.1 --path=pkg/bloody/stdio --name=bloody.stdio \
+blood pkg add github:dbettin/bloody-mcp@v0.3.2 --path=pkg/bloody/stdio --name=bloody.stdio \
   --caps=.Clock --caps=.Process --caps=.Random --caps=.Scheduler --caps=.Stdio
 ```
 
