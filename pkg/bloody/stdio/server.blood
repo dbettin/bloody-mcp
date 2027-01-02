@@ -14,8 +14,9 @@ priv const WORKERS: u64 = 16
 /// stdout carries only MCP messages.
 ///
 /// Requests run at once, up to [[WORKERS]], so answers can come out of order. A tool's
-/// progress is written while it runs, ahead of its result. `notifications/cancelled` cancels the
-/// request it names: [[Context.cancelled]] turns true and no result is sent. It also closes a
+/// progress is written while it runs, ahead of its result.
+///
+/// `notifications/cancelled` cancels the request it names: [[Context.cancelled]] turns true and no result is sent. It also closes a
 /// `subscriptions/listen` stream, which otherwise hears about every change a tool reports or
 /// [[Handler.watch]] announces.
 pub fn serve() needs { bloody.Handler, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {

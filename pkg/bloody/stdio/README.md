@@ -11,4 +11,9 @@ provide { bloody.ClientHandler.Refuse } {
 
 A server's stdout carries only messages, so log to stderr.
 
-Install it with the command in [Installation](https://mcp.blooddocs.dev/installation.html). Guides: [Servers](https://mcp.blooddocs.dev/servers.html), [Clients](https://mcp.blooddocs.dev/clients.html).
+Install it with the command in [Installation](https://mcp.blooddocs.dev/installation.html).
+
+Guides:
+
+- [Servers](https://mcp.blooddocs.dev/servers.html)
+- [Clients](https://mcp.blooddocs.dev/clients.html)

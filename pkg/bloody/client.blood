@@ -204,8 +204,9 @@ pub service ClientHandler default ClientHandler.Refuse {
 
     /// Stores what an HTTP client got from an authorization server, so the next run can pass it
     /// to `bloody.http.OAuth.with_saved` instead of signing in again. Called after each new
-    /// or refreshed token; `saved` replaces what was stored before. It holds secrets, so keep it
-    /// where you'd keep a password. Does nothing by default.
+    /// or refreshed token; `saved` replaces what was stored before.
+    ///
+    /// It holds secrets, so keep it where you'd keep a password. Does nothing by default.
     fn save_tokens(_saved: str) {}
 }
 

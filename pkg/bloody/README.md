@@ -17,4 +17,10 @@ priv layer Greeter: bloody.Handler {
 
 `bloody.handle` answers one message in memory, so you can test a handler without a transport.
 
-Install it with the command in [Installation](https://mcp.blooddocs.dev/installation.html). Guides: [Servers](https://mcp.blooddocs.dev/servers.html), [Clients](https://mcp.blooddocs.dev/clients.html), [Testing](https://mcp.blooddocs.dev/testing.html).
+Install it with the command in [Installation](https://mcp.blooddocs.dev/installation.html).
+
+Guides:
+
+- [Servers](https://mcp.blooddocs.dev/servers.html)
+- [Clients](https://mcp.blooddocs.dev/clients.html)
+- [Testing](https://mcp.blooddocs.dev/testing.html)

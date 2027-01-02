@@ -7,8 +7,9 @@ namespace bloody
 /// fieldless enum.
 ///
 /// A struct is an object with one property per field, named as the field is (so leave out
-/// `@std.Json(rename..)`). Fields are required unless they are `Option` or have a default. A
-/// field's doc comment is its `description`. A literal default is its `default`.
+/// `@std.Json(rename..)`). Fields are required unless they are `Option` or have a default.
+///
+/// A field's doc comment is its `description`. A literal default is its `default`.
 ///
 /// A field's type sets its schema:
 ///

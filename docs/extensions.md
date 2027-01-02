@@ -1,6 +1,8 @@
 # Extensions
 
-MCP extensions add features outside the core 2026-07-28 spec. This SDK supports the ones below. Each is opt-in: nothing changes until you turn it on. Support for them is unofficial and their APIs may change as the extensions do.
+MCP extensions add features outside the core 2026-07-28 spec. This SDK supports the ones below.
+
+Each is opt-in: nothing changes until you turn it on. Support for them is unofficial and their APIs may change as the extensions do.
 
 | Extension | Side | Where | Conformance |
 |---|---|---|---|
@@ -367,7 +369,9 @@ A program that uses another server's interceptors builds a `Chain` from the ones
 
 Set the order with `with_priority`.
 
-The `Chain.Report` records whether the message was blocked. It also holds the final payload and lists the sink calls. Send those with `dispatch_sinks` after the message goes ahead. Their failures are ignored.
+The `Chain.Report` records whether the message was blocked. It also holds the final payload and lists the sink calls.
+
+Send the sink calls with `dispatch_sinks` after the message goes ahead. Their failures are ignored.
 
 The draft doesn't yet say when a failed validation blocks (working group issue #51). Here, `valid: false` blocks when its severity is `error`, or when it has no severity and either an error message or no messages at all.
 
